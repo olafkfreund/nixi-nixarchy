@@ -116,7 +116,11 @@ None yet.
 
 ## Evidence
 
-Pending implementation.
+- 1: `python3 tools/test_nixi.py` → all checks passed with the pinned title binding.
+- 2 red: `quickshell -p <isolated probe>` → twice, a freshly pinned window's compositor PID was missing and the bar count was zero. With a forced snapshot refresh, the count was one but Wayland activation left the other window focused.
+- 2: `quickshell -p <isolated probe>` → on Hyprland 0.57.0 and Quickshell 0.3.2, the new pinned window acquired the shell PID without an explicit test refresh. Pressing the button changed the active window from the test bar window to the pending Nixi conversation.
+- 2: `omarchy plugin validate button` → passed.
+- 2: Agent MCP reported the standard run and heavy retry succeeded. Manager acceptance failed on the first diff and passed on the retry.
 
 ## Review triage
 
