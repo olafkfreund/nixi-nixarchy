@@ -2011,7 +2011,7 @@ Item {
   FloatingWindow {
     id: pinnedWindow
     visible: root.opened && root.pinned
-    title: root.windowTitle
+    title: root.windowTitle + (root.pendingPermission.id !== "" ? " · Needs you" : "")
     color: root.background
     // The only unscaled pixel literals of consequence in the repo: they bypassed
     // both Style.space() and fontScale, so on a 4K panel this was a postage

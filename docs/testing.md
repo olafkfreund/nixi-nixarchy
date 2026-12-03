@@ -17,6 +17,7 @@ git diff --check
 check_dir=$(mktemp -d /tmp/nixi-check.XXXXXX)
 rsync -a --exclude .git --exclude node_modules ./ "$check_dir/"
 omarchy plugin validate "$check_dir"
+omarchy plugin validate "$check_dir/button"
 ```
 
 The clean copy is required because npm creates symlinks under
@@ -121,6 +122,80 @@ opposed to YOLO.
 5. Trigger a tool in YOLO and confirm ACP's allow option is selected without a
    dialog.
 6. Switch back to Ask and confirm the persisted setting changes.
+
+### Pinned permission attention
+
+Run the development harness from the checkout in an **isolated Hyprland
+session** with its own Wayland socket and Hyprland instance signature. Use the
+packaged Omarchy Shell imports and Quickshell on that session. The harness
+opens two real pinned conversations and the real bar widget, injects bridge
+events, and uses an inert process that discards input for the answer
+and exit checks. It does not start an agent.
+
+```sh
+probe=$(mktemp -d)
+for entry in "$OMARCHY_PATH"/shell/*; do
+  [ "${entry##*/}" = shell.qml ] || ln -s "$entry" "$probe/"
+done
+mkdir -p "$probe/nixi-source/button"
+cp ./*.qml ./*.js "$probe/nixi-source/"
+cp -R share "$probe/nixi-source/"
+cp button/BarWidget.qml "$probe/nixi-source/button/"
+cp tools/test_pinned_attention.qml "$probe/shell.qml"
+cat > "$probe/foreign.qml" <<'EOF'
+import Quickshell
+ShellRoot {
+  FloatingWindow { visible: true; title: "Nixi #99 · Needs you"; implicitWidth: 300; implicitHeight: 100 }
+}
+EOF
+quickshell -p "$probe/foreign.qml" &
+foreign_pid=$!
+quickshell -p "$probe/shell.qml" &
+probe_pid=$!
+attention() { quickshell ipc -p "$probe/shell.qml" call nixi-attention "$@"; }
+```
+
+Once IPC is available, run `attention run`. Check the QML log and
+`attention state` for `PASS pinned attention`. A failure names the check and
+reports live titles, PIDs, row names and the active address. For the negative
+control, start a fresh probe with the pending suffix removed from
+`$probe/nixi-source/Conversation.qml`, leaving the checkout untouched. The
+`pending title and count without focus or urgency` check should fail. Restore
+the copied file for the other checks.
+
+The following inputs can be checked with the same isolated shell after the
+automated run. Wait for `attention state` to show two rows after
+`attention pair`. Use `attention focusTarget` to focus a neutral toplevel.
+
+1. Use `attention press` to open the popout. Send
+   `wtype -s 100 -k Down -s 100` and inspect the selection, then send
+   `wtype -s 100 -k Return -s 100`. Check that the popup closes and the active
+   address matches the second row's address.
+2. Open it again from the neutral window. Send
+   `wtype -s 100 -k Escape -s 100` and confirm the popup closes and the neutral
+   window retains its address. Repeat with
+   an actual click outside the popup, then separately click a row and confirm
+   that row's address becomes active. The automated press calls the widget's
+   handler directly. Test actual bar clicks with both one and two pending rows.
+3. With two rows showing, open the popout and run `attention clearSelected`.
+   Wait for one row and selection `-1`. Press Return and confirm the
+   remaining window does not become active. Press Down then Return and check
+   its address becomes active.
+4. With Nixi #1 unfocused, run `attention complete 1`. Check the
+   `urgency` addresses in `attention state` for Nixi #1 and confirm focus is
+   unchanged. Focus Nixi #2 and run `attention complete 2`. Its address
+   should stay active without a new urgency event. See the native-attention
+   verification notes for the installed real-prompt check.
+   [Native attention verification](reviews/2026-09-04-native-attention.md)
+5. On a shell with the desktop notification service running, repeat a pinned
+   permission request with Do Not Disturb enabled. Confirm the bar marker
+   remains available and the request makes no sound or toast. With the
+   optional widget disabled, confirm the pending title is still visible in
+   the desktop's window navigation. Repeat completion in an unpinned card
+   and confirm no native urgency. These checks use the desktop integration.
+
+Stop the two test processes with `kill "$probe_pid" "$foreign_pid"` and
+remove the temporary directory when finished.
 
 ## Nixi checklist
 
