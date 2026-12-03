@@ -120,4 +120,9 @@ Pending implementation.
 
 ## Review triage
 
-Pending plan review.
+- agy-plan r1: not obtained (timed_out)
+
+The manager checked the installed Quickshell PID and reactive title bindings,
+the Omarchy KeyboardPanel and Dock activation patterns, and baseline validation
+for both plugin manifests. Live compositor behavior remains an implementation
+acceptance check.
