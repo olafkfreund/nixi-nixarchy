@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 239
 spec: spec/2026-12-03-239-pinned-conversation-attention.md
 coders:
