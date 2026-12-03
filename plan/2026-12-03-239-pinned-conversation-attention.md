@@ -122,6 +122,12 @@ None yet.
 - 2: `omarchy plugin validate button` → passed.
 - 2: Agent MCP reported the standard run and heavy retry succeeded. Manager acceptance failed on the first diff and passed on the retry.
 
+- 3 red: `quickshell -p <isolated harness>` with the title marker removed in the staged test copy → expected failure at the pending-title and count check.
+- 3: `quickshell -p <isolated harness>` → passed on Hyprland 0.57.0 and Quickshell 0.3.2 with packaged Omarchy imports, including duplicate queue requests, foreign PID exclusion, exact focus, stale selection, accept and deny, cancel, bridge exit, unpin, close, normal toggle, and native completion urgency.
+- 3: `wtype -s 100 -k Down -s 550 -k Return -s 100` and `wtype -s 100 -k Escape -s 100` → selected the exact second row and dismissed the test popout without activating a conversation on Escape.
+- 3: `node --test bridge/*.test.js` → 291 passed; `python3 tools/test_nixi.py`, staged plugin validation for both manifests, and `nix flake check` on x86_64-linux passed.
+- 3: Mouse row activation was observed in the isolated shell. Synthetic outside-click delivery was inconsistent. The installed shell's outside-click, Do Not Disturb, and widget-disabled window navigation checks remain in the manual checklist.
+
 ## Review triage
 
 - agy-plan r1: not obtained (timed_out)
