@@ -112,7 +112,10 @@ migration to undo.
 
 ## Deviations
 
-None yet.
+Step 2 initially focused the window without restoring Omarchy's minimized
+workspace. The review follow-up follows the Dock's restore and raise behavior
+so the selected request becomes visible. The original permission paths remain
+the authority for decisions.
 
 ## Evidence
 
@@ -121,11 +124,11 @@ None yet.
 - 2: `quickshell -p <isolated probe>` → on Hyprland 0.57.0 and Quickshell 0.3.2, the new pinned window acquired the shell PID without an explicit test refresh. Pressing the button changed the active window from the test bar window to the pending Nixi conversation.
 - 2: `omarchy plugin validate button` → passed.
 - 2: Agent MCP reported the standard run and heavy retry succeeded. Manager acceptance failed on the first diff and passed on the retry.
-
 - 3 red: `quickshell -p <isolated harness>` with the title marker removed in the staged test copy → expected failure at the pending-title and count check.
 - 3: `quickshell -p <isolated harness>` → passed on Hyprland 0.57.0 and Quickshell 0.3.2 with packaged Omarchy imports, including duplicate queue requests, foreign PID exclusion, exact focus, stale selection, accept and deny, cancel, bridge exit, unpin, close, normal toggle, and native completion urgency.
 - 3: `wtype -s 100 -k Down -s 550 -k Return -s 100` and `wtype -s 100 -k Escape -s 100` → selected the exact second row and dismissed the test popout without activating a conversation on Escape.
 - 3: `node --test bridge/*.test.js` → 291 passed; `python3 tools/test_nixi.py`, staged plugin validation for both manifests, and `nix flake check` on x86_64-linux passed.
+- 3: `quickshell -p <isolated harness>` after review → a minimized request returned from `special:minimized` to the active workspace on selection, and a request arriving in the focused conversation left focus and urgency unchanged.
 - 3: Mouse row activation was observed in the isolated shell. Synthetic outside-click delivery was inconsistent. The installed shell's outside-click, Do Not Disturb, and widget-disabled window navigation checks remain in the manual checklist.
 
 ## Review triage
@@ -136,3 +139,14 @@ The manager checked the installed Quickshell PID and reactive title bindings,
 the Omarchy KeyboardPanel and Dock activation patterns, and baseline validation
 for both plugin manifests. Live compositor behavior remains an implementation
 acceptance check.
+
+- claude-diff r1: 5 findings
+- claude-diff r1 F1 A minimized conversation can receive focus while still hidden => fixed (explicit Dock-style restore; regression passed in isolated Hyprland)
+- claude-diff r1 F2 Outside-click and Do Not Disturb checks remain => pending installed-shell verification in the draft PR. The manager ran the isolated harness and confirmed Escape and stale selection behavior.
+- claude-diff r1 F3 An already-focused conversation lacked an arrival check => fixed (isolated harness confirmed stable focus with no popup or native urgency)
+- claude-diff r1 F4 Each monitor can request a native refresh on window open => rejected: no measured regression, and the shared native state needs a refresh on window mapping
+- claude-diff r1 F5 List delegates recreate after model changes => rejected: selection stays attached to the live toplevel, and there is no evidence that occasional hover reset affects navigation
+
+The manager observed the passing isolated harness and the failing negative
+control and reran the package checks. The Claude review did not run the
+compositor tests.

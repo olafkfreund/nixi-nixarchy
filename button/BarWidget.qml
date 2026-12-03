@@ -74,8 +74,15 @@ BarWidget {
       if (toplevel.wayland !== window || !root.pendingName(toplevel)) continue
       const address = /^(?:0x)?([0-9a-f]+)$/i.exec(toplevel.address)
       if (!address) break
+      const target = 'window = "address:0x' + address[1] + '"'
+      if (toplevel.workspace?.name === "special:minimized") {
+        const workspace = Hyprland.focusedMonitor?.activeWorkspace?.id
+        if (!(workspace >= 1)) break
+        Hyprland.dispatch('hl.dsp.window.move({ workspace = "' + workspace + '", ' + target + ' })')
+      }
       root.close()
-      Hyprland.dispatch('hl.dsp.focus({ window = "address:0x' + address[1] + '" })')
+      Hyprland.dispatch('hl.dsp.focus({ ' + target + ' })')
+      Hyprland.dispatch('hl.dsp.window.alter_zorder({ mode = "top", ' + target + ' })')
       return
     }
     selectedWindow = null

@@ -173,14 +173,22 @@ ShellRoot {
       byTitle(marker) && widget.pendingCount === 1 && activeAddress() === focusTarget && !urgency.length]
     request(first, "queued")
     yield ["one row for two queued permissions", () => first.permissionQueue.length === 1 && widget.pendingCount === 1 && first.permissionSettled]
+    Hyprland.dispatch('hl.dsp.window.move({ workspace = "special:minimized", follow = false, window = "address:0x' + firstAddress + '" })')
+    yield ["minimized request remains in the bar", () =>
+      byTitle(marker)?.workspace?.name === "special:minimized" && widget.pendingCount === 1 && activeAddress() === focusTarget]
     widget.handlePress()
-    yield ["first press focuses the lone pending address", () =>
-      activeAddress() === firstAddress && !barHost.activePopout && !barHost.command]
+    yield ["first press restores and focuses the lone pending address", () =>
+      byTitle(marker)?.workspace?.id === Hyprland.focusedMonitor?.activeWorkspace?.id
+      && activeAddress() === firstAddress && !barHost.activePopout && !barHost.command]
     first.answerPermission("allow")
     yield ["next permission keeps the marker", () =>
       first.pendingPermission.id === "queued" && byTitle(marker) && widget.pendingCount === 1 && first.permissionSettled]
     first.answerPermission("deny")
     yield ["last answer restores original title", () => byTitle(first.windowTitle) && widget.pendingCount === 0]
+    request(first, "focused")
+    yield ["a focused conversation stays focused without a popup or urgency", () =>
+      widget.pendingCount === 1 && activeAddress() === firstAddress && !barHost.activePopout && !urgency.length]
+    cancel(first)
     focus(byTitle(baseline.title))
     yield ["focus away before completion", () => activeAddress() === focusTarget]
     send(first, {type: "done", stopReason: "end_turn"})
