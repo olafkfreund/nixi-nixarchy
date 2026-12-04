@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 241
 intent: intent/2026-12-04-241-companion-conversation-edge.md
 ---
