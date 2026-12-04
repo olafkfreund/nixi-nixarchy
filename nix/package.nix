@@ -251,7 +251,7 @@ stdenvNoCC.mkDerivation {
     plugin=$out/share/omarchy/plugins/${pluginId}
     for f in manifest.json Ask.qml Conversation.qml FilePreview.qml InlineResults.qml MenuSearch.qml ScrollPhysics.qml Tour.qml WindowShortcuts.qml TourModel.js TextFormat.js \
              MediaModel.js share/tour.json share/learn.json share/faq.json \
-             bridge/bridge.js bridge/chart.js bridge/grounding.js bridge/media.js \
+             bridge/bridge.js bridge/chart.js bridge/companion-attachment.js bridge/grounding.js bridge/media.js \
              bridge/trust-policy.js bridge/nixi-node; do
       test -s "$plugin/$f" || { echo "overlay plugin is missing $f"; exit 1; }
     done
