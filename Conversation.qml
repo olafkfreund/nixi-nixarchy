@@ -1200,12 +1200,96 @@ Item {
     stdout: SplitParser { onRead: function(line) { root.handleAgentLine(line) } }
   }
 
+  property var companionFace: null
+  property real companionTop: -1
+  property bool companionAttached: false
+  property string lastCompanionGeometry: ""
+
+  function resetCompanionPlacement() {
+    companionAttached = false
+    companionTop = -1
+    lastCompanionGeometry = ""
+  }
+
+  function negotiateCompanion() {
+    if (!panel.visible || !layoutReady || !companionFace) return
+    const minimumTop = companionFace.headroom + Style.gapsOut
+    const maximumTop = card.parent.height - Style.gapsOut - Style.space(160)
+    if (minimumTop > maximumTop) {
+      resetCompanionPlacement()
+      attachment.write('{"type":"detach"}\n')
+      return
+    }
+    companionTop = Math.max(minimumTop, Math.min(maximumTop, card.freeTop))
+    Qt.callLater(publishCompanionGeometry)
+  }
+
+  function publishCompanionGeometry() {
+    if (!panel.visible || companionTop < 0 || !panel.screen || !attachment.running) return
+    const payload = JSON.stringify({
+      type: "geometry",
+      output: panel.screen.name,
+      parent: [card.parent.width, card.parent.height],
+      card: [card.x, card.y, card.width, card.height]
+    })
+    if (payload === lastCompanionGeometry) return
+    lastCompanionGeometry = payload
+    attachment.write(payload + "\n")
+  }
+
+  function companionMessage(line) {
+    if (!panel.visible) return
+    const message = JSON.parse(line)
+    if (message.type === "measure") {
+      const headroomChanged = !companionFace || message.headroom !== companionFace.headroom
+      companionFace = message
+      lastCompanionGeometry = ""
+      if (headroomChanged || companionTop < 0) negotiateCompanion()
+      else Qt.callLater(publishCompanionGeometry)
+    } else if (message.type === "active") {
+      companionAttached = companionTop >= 0
+    } else {
+      if (message.type === "unavailable") companionFace = null
+      resetCompanionPlacement()
+    }
+  }
+
+  onLayoutReadyChanged: negotiateCompanion()
+
+  Process {
+    id: attachment
+    running: panel.visible
+    command: ["node", root.bridgeScript("companion-attachment.js")]
+    stdinEnabled: true
+    stdout: SplitParser { onRead: function(line) { root.companionMessage(line) } }
+    onExited: {
+      root.companionFace = null
+      root.resetCompanionPlacement()
+    }
+  }
+
+  Connections {
+    target: panel.contentItem
+    function onWidthChanged() { Qt.callLater(root.negotiateCompanion) }
+    function onHeightChanged() { Qt.callLater(root.negotiateCompanion) }
+  }
+
   ScrollPhysics { id: transcriptPhysics; flickable: surface; deceleration: root.keyboardDeceleration }
   ScrollPhysics { id: menuPhysics; flickable: inlineResults; deceleration: root.keyboardDeceleration }
 
   PanelWindow {
     id: panel
     visible: root.opened && !root.pinned
+    onVisibleChanged: {
+      if (!visible) {
+        root.companionFace = null
+        root.resetCompanionPlacement()
+      }
+    }
+    onScreenChanged: {
+      root.companionAttached = false
+      Qt.callLater(root.negotiateCompanion)
+    }
     anchors { top: true; bottom: true; left: true; right: true }
     color: "transparent"
     WlrLayershell.namespace: "nixi"
@@ -1238,7 +1322,8 @@ Item {
       // large the scale, nothing can exceed the screen.
           // #38: the ceiling follows the screen instead of a fixed 560, so a long
       // answer on a 1440p or 2160p panel is not squeezed into a third of it.
-      readonly property int maxHeight: Math.min(Math.round(parent.height * 0.85), parent.height - Style.gapsOut * 2)
+      readonly property int maxHeight: Math.min(Math.round(parent.height * 0.85),
+        parent.height - Style.gapsOut - Math.max(Style.gapsOut, root.companionTop))
       readonly property int compactWidth: Style.space(540) * root.fontScale
       readonly property int roomyWidth: Math.min(Style.space(1000) * root.fontScale,
                                                  Math.round(parent.width * 0.7))
@@ -1260,8 +1345,11 @@ Item {
       // gap beneath it more heavily than the gap above. Giving the top gap
       // the smaller share lifts it to where it looks centred.
       readonly property real opticalCentre: 0.38
-      y: root.pinned
-        ? 0
+      readonly property real freeTop: Math.max(Style.gapsOut,
+        Math.round((parent.height - Math.min(stack.height + frameInset,
+          Math.round(parent.height * 0.85), parent.height - Style.gapsOut * 2)) * opticalCentre))
+      y: root.pinned ? 0
+        : root.companionTop >= 0 ? root.companionTop
         : Math.max(Style.gapsOut, Math.round((parent.height - height) * opticalCentre))
       color: root.background
       visible: root.layoutReady
@@ -1273,10 +1361,26 @@ Item {
       padding: Style.spacing.panelPadding
       opacity: 0
       Behavior on height {
-        enabled: root.layoutReady
+        enabled: root.layoutReady && (root.companionTop < 0 || root.companionAttached)
         NumberAnimation { duration: 280; easing.type: Easing.OutCubic }
       }
-      onHeightChanged: root.keepIncomingResultsRevealed()
+      onHeightChanged: {
+        root.keepIncomingResultsRevealed()
+        Qt.callLater(root.publishCompanionGeometry)
+      }
+      onWidthChanged: Qt.callLater(root.publishCompanionGeometry)
+      onYChanged: Qt.callLater(root.publishCompanionGeometry)
+      onXChanged: Qt.callLater(root.publishCompanionGeometry)
+
+      Rectangle {
+        visible: root.companionAttached && !!root.companionFace
+        anchors { top: parent.top; horizontalCenter: parent.horizontalCenter }
+        width: root.companionFace ? Math.min(root.companionFace.gap, card.width / 2) : 0
+        height: card.borderTop + 1
+        color: card.color
+        z: 1
+      }
+
       MouseArea { anchors.fill: parent; onClicked: prompt.forceActiveFocus() }
 
       Flickable {
