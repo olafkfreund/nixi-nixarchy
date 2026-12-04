@@ -156,7 +156,18 @@ None.
 
 ## Evidence
 
-Pending implementation.
+- 1: `node --test bridge/companion-attachment.test.js` → 3 passed, including bounded frames, missing companion and stdin EOF.
+- 1 red: `node --test bridge/companion-attachment.test.js` → failed before the helper existed.
+- 2: `python3 -m unittest discover -s tests -p test_aside.py` → 8 passed.
+- 2: `python3 -m unittest discover -s tests -p test_window_room.py` → 50 passed, including legacy glide cancellation, stale replies and restoring the position.
+- 2: `python3 -m unittest discover -s tests -p test_character_fit.py -k attachment` → passed for Skull, Robot and scale changes.
+- 2 red: `python3 -m unittest discover -s tests -p test_aside.py` → new tests failed before the centered placement function existed.
+- 3: `nix flake check --print-build-logs` → all native Nixi checks passed on x86_64-linux.
+- 4: `nix build path:<worktree>#default` → both application packages built.
+- 4: `nixarchy vm run --detach nixi-attachment-241` → the disposable desktop showed the Skull and Robot attached. In four frames the Skull card's top stayed at y=270 through streaming, text zoom and keyboard scrolling. The Robot's full artwork remained visible with the 1.25× output alongside a 1× output.
+- 4: `hyprctl -j layers` → the VM companion returned to the original coordinates after pinning and after a Quickshell crash. After a companion crash, the conversation layer and its fixture answer remained visible. Reopening after restart attached again.
+- 4: `python3 -m unittest discover -s tests -p test_character_fit.py` → 9 of 10 passed in the broad run. The Skull meeting-tie clearance reported 0.96 units where it expects at least 1; the attachment-specific case passed.
+- 4: Companion implementation [PR #170](https://github.com/olafkfreund/nixoarchy-snowflake/pull/170).
 
 ## Review triage
 
@@ -172,3 +183,5 @@ Pending implementation.
 - claude-plan r1 F9 The package has no presence check for the helper => fixed (Step 1 extends the required-file list)
 - claude-plan r1 F10 Quickshell Socket could replace Node and the permissions contract was implicit => fixed (Step 1 states same-user access and why the existing Node path is used)
 - claude-plan r1 F11 Confirm reviewer routing => rejected: the Codex-led team policy selects Claude for the plan and a different provider from the implementer for diff review
+
+- claude-diff r1: not obtained (timed_out)
