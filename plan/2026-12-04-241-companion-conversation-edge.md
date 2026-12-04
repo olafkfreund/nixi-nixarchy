@@ -13,12 +13,15 @@ reviewers:
 files:
   - plan/2026-12-04-241-companion-conversation-edge.md
   - Conversation.qml
+  - nix/package.nix
   - bridge/companion-attachment.js
   - bridge/companion-attachment.test.js
   - nixoarchy-snowflake:app/aside.py
   - nixoarchy-snowflake:app/window.py
   - nixoarchy-snowflake:app/static/index.html
   - nixoarchy-snowflake:tests/test_aside.py
+  - nixoarchy-snowflake:tests/character_fit.mjs
+  - nixoarchy-snowflake:tests/test_character_fit.py
   - nixoarchy-snowflake:tests/test_window_room.py
 dependencies: []
 ---
@@ -44,61 +47,89 @@ operation.
 1. **Local transport and ownership.** Add `bridge/companion-attachment.js`
    as a child of the floating overlay, independent of the agent process.
    Reuse the packaged Node launcher and the separate stdin/stdout
-   pattern in `Conversation.qml` (near the existing bridge Process).
+   pattern in `Conversation.qml` (near the existing bridge Process). Tie
+   its running state to the floating panel's visibility. Add the helper
+   to the package's required-file list in `nix/package.nix`. Node's standard
+   library keeps the protocol and fake-socket test independent of Qt.
    In `nixoarchy-snowflake:app/window.py` add a versioned Unix socket in
    `XDG_RUNTIME_DIR` alongside the current window socket. Use its existing
-   private permissions convention. Keep the legacy command socket unchanged.
+   private permissions convention (same-user access, mode 0600, no /tmp
+   fallback). Keep the legacy command socket unchanged.
    Exchange bounded newline-delimited JSON with one live owner. The UI
    sends output name and parent/card rectangles in monitor-local logical
    pixels. The companion reports face width, height above the attachment
    point, and the top-border gap in the same units. Report the attachment
    as active only after the window accepts the geometry. Bind ownership to
    the connection and discard queued callbacks from a dead or superseded
-   owner. End on EOF or explicit release. An old version, short timeout,
+   owner. Exit the helper and close its socket on stdin EOF from Quickshell
+   and on explicit release. The companion releases ownership on socket EOF.
+   An old version, short timeout,
    invalid frame, or unavailable endpoint must be a normal fallback.
    Deps: none.
    Check: `node --test bridge/companion-attachment.test.js` uses a fake local
    socket to verify frames, bad sizes, bounded input, missing/legacy
-   endpoint, disconnect and reconnect. Companion tests verify old-owner
+   endpoint, stdin EOF with a live socket, disconnect and reconnect.
+   Companion tests verify old-owner
    callbacks cannot move a newer session.
 
 2. **Live placement and restore.** Extend `app/aside.py` and
    `app/window.py` near `aside_on`, `aside_off`, and `_remap`.
    Read the visible character bounds and face attachment point from
-   `app/static/index.html` using the live SVG transform. Use the underside
-   of the teeth for Skull and lower face bounds for other characters.
+   `app/static/index.html` from unanimated character geometry transformed
+   into window coordinates. Use the underside of the teeth at rest for Skull
+   and lower face bounds for other characters. Leave room for the small jaw
+   movement inside the overlap and keep reaction animation out of layout.
    Map CSS measurements through the current page zoom once. Reject geometry
    that cannot fit the companion and usable card on the same output.
    Reuse temporary placement and restacking, retaining the original home
    across geometry updates and any transition from legacy aside placement.
+   If the compositor event starts a legacy move first, adopt its original
+   home, cancel the old glide, and invalidate its pending callback before
+   accepting attachment. Resume legacy handling when attachment ends.
    Suspend legacy moves while attachment owns placement, avoid resaving the
    home during resize, and leave existing behavior available as fallback.
    Keep the overlapping area outside the companion's input region and keep
    the QML focus. Restore once on release, pin, close, disconnect, hide or
-   incompatible mode. Recheck on skin, zoom and output changes, and fail
+   incompatible mode. Compensate for `wide_shift` and `top_shift` as
+   companion panels resize the window. Recheck on skin, zoom and output
+   changes, and fail
    closed to separate placement if measurements are missing.
    Deps: 1.
    Check: companion `tests/test_aside.py` and `tests/test_window_room.py`
    cover fit and scale, matching and mismatched output, preserve-home
-   behavior, repeated updates, close before a move completes and stale
-   cleanup. Capture a pre-change failure for center placement and return.
+   behavior (including persisted position), repeated updates, legacy
+   openlayer arriving first with a glide underway, panel expansion, close
+   before a move completes, and stale cleanup. Extend the existing
+   `tests/test_character_fit.py` and `tests/character_fit.mjs` harness to
+   check the Skull rest point, another skin, and zoom mapping. Capture a
+   pre-change failure for center placement and return.
 
 3. **Conversation frame.** In `Conversation.qml`, update the floating
    `PanelWindow` and `BorderSurface` around lines 1206–1280.
-   While negotiation succeeds, reserve the face's headroom in the card
-   placement and maximum height. Keep the transcript scrollable and the
-   existing side margins. Publish resize and screen changes, with one
-   update per layout frame and measurement independent of card height
-   to avoid feedback. After placement is accepted, interrupt just the
+   On attachment, fix the card's top for the current output and face size.
+   Use the existing optical center at negotiation, clamped to the face's
+   required headroom and to room for a usable card below. If those bounds
+   cross, keep separate placement. The answer grows down from this fixed
+   point and the height cap is the space below it. Recompute the fixed top
+   on output or face-size changes only. Keep the transcript scrollable and
+   existing side margins. Publish only changed geometry once per layout
+   frame. After placement is accepted, interrupt just the
    centered top border for the reported face width. Clear the gap and
    geometry reservation when attachment ends. The same controls and
    keyboard paths work in floating, pinned, and no-companion users.
    Deps: 1, 2.
-   Check: `nix flake check --print-build-logs`, plus the short and
-   scrolling answer checks in Step 4.
+   Check: `nix flake check --print-build-logs` for syntax and packaging.
+   Step 4 verifies the rendered frame, stationary seam and focus behavior.
 
-4. **Disposable desktop VM.** Boot the paired builds using the existing
-   desktop harness. Capture Skull with a short answer and a scrolling
+4. **Disposable desktop VM.** Build both committed feature worktrees with
+   `nix build path:<worktree>#default`. Use the `nixarchy-desktop` template
+   with `nixarchy vm create` and `nixarchy vm run --detach`. Stage the built
+   Nixi plugin as the guest's Nixi plugin, and launch the companion from its
+   matching store path. Use the existing ai-mirror skill's `mirror-vm`
+   runner to drive the guest. When a combined Home Manager integration
+   build is needed, build from an isolated nixos_config worktree with
+   `--override-input nixi path:<nixi-worktree> --override-input nixi-companion path:<companion-worktree> --no-write-lock-file`;
+   the fleet pins live in nixos_config's flake.lock. Capture Skull with a short answer and a scrolling
    answer, then confirm one other character joins at its lower face.
    Exercise streaming, text zoom, rapid close and reopen, prompt focus,
    keyboard scrolling, trust, pinning, abrupt exit of either process,
@@ -129,4 +160,15 @@ Pending implementation.
 
 ## Review triage
 
-Pending plan review.
+- claude-plan r1: 11 findings
+- claude-plan r1 F1 [blocker] The moving optical center would pull the frame away from the face while streaming => fixed (Step 3 fixes the top for each output and face size)
+- claude-plan r1 F2 The animated jaw is an unstable measurement => fixed (Step 2 measures at rest and allows jaw motion inside the overlap)
+- claude-plan r1 F3 Companion panels can shift the face within the surface => fixed (Step 2 compensates for window offsets and checks panel expansion)
+- claude-plan r1 F4 A legacy glide can begin before attachment negotiation => fixed (Step 2 adopts its home and cancels it with regression coverage)
+- claude-plan r1 F5 Quickshell exit could leave the Node helper and owner alive => fixed (Step 1 ties the helper to panel visibility and tests stdin EOF)
+- claude-plan r1 F6 No automated face geometry check => fixed (Step 2 extends the browser character tests)
+- claude-plan r1 F7 The desktop harness and paired build were unspecified => fixed (Step 4 names the template, worktree builds, runner and pin overrides)
+- claude-plan r1 F8 The flake check gives limited QML behavior coverage => fixed (Steps 3 and 4 identify syntax and actual desktop checks)
+- claude-plan r1 F9 The package has no presence check for the helper => fixed (Step 1 extends the required-file list)
+- claude-plan r1 F10 Quickshell Socket could replace Node and the permissions contract was implicit => fixed (Step 1 states same-user access and why the existing Node path is used)
+- claude-plan r1 F11 Confirm reviewer routing => rejected: the Codex-led team policy selects Claude for the plan and a different provider from the implementer for diff review
