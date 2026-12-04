@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 241
 author: Olaf K. Freund
 ---
