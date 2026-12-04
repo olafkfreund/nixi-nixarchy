@@ -23,6 +23,7 @@ function readFrames(stream, receive, stop) {
   });
 }
 
+const validRevision = value => Number.isSafeInteger(value) && value >= 0;
 const dimension = value => Number.isFinite(value) && value >= 0 && value <= 32768;
 const values = (list, length) => Array.isArray(list) && list.length === length && list.every(dimension);
 
@@ -47,13 +48,13 @@ if (runtime && path.isAbsolute(runtime)) {
 
   readFrames(socket, message => {
     if (stopped) return;
-    if (message.type === 'measure' && dimension(message.headroom) && dimension(message.gap)
+    if (message.type === 'measure' && validRevision(message.revision) && dimension(message.headroom) && dimension(message.gap)
         && message.headroom > 0 && message.gap > 0) {
       clearTimeout(timeout);
-      write({ type: 'measure', headroom: message.headroom, gap: message.gap });
-    } else if (['active', 'separate'].includes(message.type)) {
+      write({ type: 'measure', revision: message.revision, headroom: message.headroom, gap: message.gap });
+    } else if (['active', 'separate'].includes(message.type) && validRevision(message.revision)) {
       clearTimeout(timeout);
-      write({ type: message.type });
+      write({ type: message.type, revision: message.revision });
     }
   }, stop);
 
@@ -64,11 +65,11 @@ if (runtime && path.isAbsolute(runtime)) {
       socket.write('{"type":"detach"}\n');
       return;
     }
-    if (message.type !== 'geometry' || typeof message.output !== 'string' || !message.output
+    if (message.type !== 'geometry' || !validRevision(message.revision) || typeof message.output !== 'string' || !message.output
         || message.output.length > 128 || !values(message.parent, 2) || !values(message.card, 4)
         || message.parent.includes(0) || message.card.slice(2).includes(0)) return;
-    const { output, parent, card } = message;
-    socket.write(JSON.stringify({ type: 'geometry', output, parent, card }) + '\n');
+    const { revision, output, parent, card } = message;
+    socket.write(JSON.stringify({ type: 'geometry', revision, output, parent, card }) + '\n');
   }, stop);
 } else {
   write({ type: 'unavailable' });

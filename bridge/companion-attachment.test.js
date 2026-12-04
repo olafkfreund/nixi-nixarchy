@@ -10,7 +10,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const helper = new URL('./companion-attachment.js', import.meta.url);
-const expected = { type: 'geometry', output: 'DP-1', parent: [1600, 900], card: [400, 200, 800, 300] };
+const expected = { type: 'geometry', revision: 7, output: 'DP-1', parent: [1600, 900], card: [400, 200, 800, 300] };
 
 async function fixture(t, listen = true) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'nixi-attach-'));
@@ -46,9 +46,9 @@ test('exchanges framed geometry, rejects bad sizes and closes on Quickshell EOF'
   const { child, exited, lines, connected } = await fixture(t);
   const [socket] = await connected;
   const serverLines = createInterface({ input: socket })[Symbol.asyncIterator]();
-  socket.write('{"type":"measure","head');
+  socket.write('{"type":"measure","revision":7,"head');
   socket.write('room":96,"gap":64}\n');
-  assert.deepEqual(JSON.parse((await lines.next()).value), { type: 'measure', headroom: 96, gap: 64 });
+  assert.deepEqual(JSON.parse((await lines.next()).value), { type: 'measure', revision: 7, headroom: 96, gap: 64 });
   child.stdin.write(JSON.stringify({ ...expected, card: [400, 200, -1, 300] }) + '\n');
   child.stdin.write(JSON.stringify(expected) + '\n');
   assert.deepEqual(JSON.parse((await serverLines.next()).value), expected);

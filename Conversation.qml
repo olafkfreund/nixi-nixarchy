@@ -1226,8 +1226,10 @@ Item {
 
   function publishCompanionGeometry() {
     if (!panel.visible || companionTop < 0 || !panel.screen || !attachment.running) return
+    if (card.y + card.height > card.parent.height) return
     const payload = JSON.stringify({
       type: "geometry",
+      revision: companionFace.revision,
       output: panel.screen.name,
       parent: [card.parent.width, card.parent.height],
       card: [card.x, card.y, card.width, card.height]
@@ -1240,6 +1242,8 @@ Item {
   function companionMessage(line) {
     if (!panel.visible) return
     const message = JSON.parse(line)
+    if (message.type !== "unavailable" && message.type !== "measure"
+        && companionFace && message.revision !== companionFace.revision) return
     if (message.type === "measure") {
       const headroomChanged = !companionFace || message.headroom !== companionFace.headroom
       companionFace = message
@@ -1248,6 +1252,7 @@ Item {
       else Qt.callLater(publishCompanionGeometry)
     } else if (message.type === "active") {
       companionAttached = companionTop >= 0
+      if (!companionAttached) attachment.write('{"type":"detach"}\n')
     } else {
       if (message.type === "unavailable") companionFace = null
       resetCompanionPlacement()
