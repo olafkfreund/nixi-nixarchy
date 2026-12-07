@@ -152,7 +152,8 @@ the companion's saved home.
 
 ## Deviations
 
-None.
+- The release review found that the centered placement could clip the companion's own controls. The companion now separates while its menu, input, or Now Playing panel is open and renegotiates when they close.
+- The Skull's tie anchor was lowered three SVG units to preserve the existing clearance through the full swing. The existing fit test still enforces the same clearance range.
 
 ## Evidence
 
@@ -187,3 +188,11 @@ None.
 - claude-plan r1 F11 Confirm reviewer routing => rejected: the Codex-led team policy selects Claude for the plan and a different provider from the implementer for diff review
 
 - claude-diff r1: not obtained (timed_out)
+
+- claude-diff r2: 6 findings
+- claude-diff r2 F1 [blocker] The branch failed Skull tie clearance and the cause was unverified => fixed (the rotating knot needs three extra SVG units of clearance, covered by the existing tie fit test)
+- claude-diff r2 F2 [blocker] The diff review was missing from the plan => fixed (this Claude review of the updated bases is recorded here)
+- claude-diff r2 F3 The body clip can obscure the companion menu and Now Playing controls => fixed (those surfaces suspend attachment, with a browser regression check)
+- claude-diff r2 F4 The transport tests miss server-initiated disconnect and reopen => fixed (bridge/companion-attachment.test.js)
+- claude-diff r2 F5 One silent local client could retain the listener => rejected: the socket is private to the user and the UI helper times out to the separate layout; no change to the single-client contract
+- claude-diff r2 F6 A pending lease can freeze the old output's zoom cap => fixed (freeze only while attached, with a window-room regression check)
