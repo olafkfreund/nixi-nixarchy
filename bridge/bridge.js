@@ -15,6 +15,7 @@ import { createLearnedFilter, appendLearned } from "./learned.js";
 import { blockMarkdown, prepareMediaDir } from "./media.js";
 import { createChartFilter } from "./chart.js";
 import { resolveTrust, trustPolicy, claudePermissions, opencodePermissions, isSecretPath, touchesSecret, isWhatsappRead } from "./trust-policy.js";
+import { leanOptions } from "./lean.js";
 import { isClickOnly, isGogSend, isWhatsapp, herdrWriteDetail, gogSendDetail } from "./send-policy.js";
 import { createAlways, isChained, keyOf, rememberable, storePath } from "./always.js";
 import { permissionDetail } from "./permission-detail.js";
@@ -659,6 +660,8 @@ async function start() {
         // configured alone. CLAUDE.md is unaffected -- measured, not assumed:
         // the tutor brief still loads under restricted sources.
         settingSources: ["user"],
+        // Light mode (snowflake#175): only removes tools; strict at this session's own Guide.
+        ...leanOptions(process.env, agentName, effectiveTrust()),
         settings: {
           ...(model ? { model, availableModels: [model] } : {}),
           permissions: claudePermissions(askBeforeReading, trust),
