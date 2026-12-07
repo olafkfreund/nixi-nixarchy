@@ -21,19 +21,24 @@ async function fixture(t, listen = true) {
     server.listen(address);
     await once(server, 'listening');
   }
-  const child = spawn(process.execPath, [fileURLToPath(helper)], {
-    env: { ...process.env, XDG_RUNTIME_DIR: dir },
-    stdio: ['pipe', 'pipe', 'inherit'],
-  });
-  const exited = once(child, 'exit');
-  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  function startClient() {
+    const child = spawn(process.execPath, [fileURLToPath(helper)], {
+      env: { ...process.env, XDG_RUNTIME_DIR: dir },
+      stdio: ['pipe', 'pipe', 'inherit'],
+    });
+    const exited = once(child, 'exit');
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    t.after(async () => {
+      if (child.exitCode === null) child.kill();
+      await exited;
+    });
+    return { child, exited, lines };
+  }
   t.after(async () => {
-    if (child.exitCode === null) child.kill();
-    await exited;
     server.close();
     await rm(dir, { recursive: true, force: true });
   });
-  return { child, exited, lines, connected };
+  return { ...startClient(), connected, startClient, server };
 }
 
 test('an absent endpoint leaves the UI in its normal layout', { timeout: 4000 }, async t => {
@@ -64,4 +69,20 @@ test('an oversized frame ends the connection and leaves fallback active', { time
   socket.write('x'.repeat(4096));
   assert.equal(JSON.parse((await lines.next()).value).type, 'unavailable');
   assert.equal((await exited)[0], 0);
+});
+
+test('server disconnect restores fallback and a reopened overlay reconnects', { timeout: 4000 }, async t => {
+  const { connected, exited, lines, startClient, server } = await fixture(t);
+  const [socket] = await connected;
+  socket.end();
+  assert.equal(JSON.parse((await lines.next()).value).type, 'unavailable');
+  assert.equal((await exited)[0], 0);
+
+  const nextConnection = once(server, 'connection');
+  const next = startClient();
+  const [nextSocket] = await nextConnection;
+  nextSocket.write('{"type":"measure","revision":1,"headroom":96,"gap":64}\n');
+  assert.deepEqual(JSON.parse((await next.lines.next()).value), { type: 'measure', revision: 1, headroom: 96, gap: 64 });
+  next.child.stdin.end();
+  assert.equal((await next.exited)[0], 0);
 });
