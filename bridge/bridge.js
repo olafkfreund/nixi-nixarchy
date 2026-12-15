@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { spawn, execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
@@ -20,6 +21,7 @@ import { isClickOnly, isGogSend, isWhatsapp, herdrWriteDetail, gogSendDetail } f
 import { createAlways, isChained, keyOf, rememberable, storePath } from "./always.js";
 import { permissionDetail } from "./permission-detail.js";
 import { createChanges } from "./changes.js";
+import { checkImages, scrub } from "./images.js";
 import {
   ClientSideConnection,
   PROTOCOL_VERSION,
@@ -302,9 +304,19 @@ function armStall() {
   }, toolsInProgress.size ? STALL_TOOL_MS : STALL_IDLE_MS);
 }
 
+// The companion's pictures (#244): the digests of this turn's, so an echo is never saved, and the last image turn's
+// data, so a late stderr line or error is still scrubbed. Never written anywhere.
+let sentImages = new Set();
+let lastSentData = [];
+const digest = (data) => createHash("sha256").update(String(data)).digest("hex");
+
 function messageText(content) {
   if (typeof content === "string") return content;
   if (content?.type === "text") return content.text || "";
+  if (content?.type === "image" && sentImages.has(digest(content.data))) {
+    emit({ type: "diagnostic", text: "Media skipped: the picture you sent" });
+    return "";
+  }
   // Media becomes markdown here, synchronously, so it keeps its place in the
   // stream. The text goes through the LEARNED filter like any other, but it
   // starts at a line break and its first character is "!" or "[", so it can
@@ -396,10 +408,18 @@ const child = spawn(agentCommand[0], agentCommand.slice(1), {
 });
 
 child.stderr.setEncoding("utf8");
+// Whole lines only, so a base64 run split across chunks is still scrubbed (#244).
+let stderrTail = "";
 child.stderr.on("data", (chunk) => {
-  for (const line of String(chunk).split("\n")) {
-    if (line.trim()) emit({ type: "diagnostic", text: line.trim() });
+  const lines = (stderrTail + String(chunk)).split("\n");
+  stderrTail = lines.pop();
+  for (const line of lines) {
+    if (line.trim()) emit({ type: "diagnostic", text: scrub(line.trim(), lastSentData) });
   }
+});
+child.stderr.on("end", () => {
+  if (stderrTail.trim()) emit({ type: "diagnostic", text: scrub(stderrTail.trim(), lastSentData) });
+  stderrTail = "";
 });
 
 const pendingPermissions = new Map();
@@ -437,6 +457,7 @@ async function guarded(toolCall, outcome, options) {
   return outcome;
 }
 let steeringSupported = false;
+let imagesSupported = false;
 let shuttingDown = false;
 // Settles when the child exits. A spawn error rejects once(); the exit path
 // only races this against a timeout, so a failed spawn just ends the wait.
@@ -626,7 +647,7 @@ async function start() {
     codexRefused = true;
     await killChild(); // the module-load spawn is kept; its exit is expected, not a fatal
     emit({ type: "notice", text: CODEX_GUIDE_REFUSAL });
-    emit({ type: "ready", steeringSupported: false, permissionMode, trust });
+    emit({ type: "ready", steeringSupported: false, images: false, permissionMode, trust });
     return;
   }
   const stream = ndJsonStream(
@@ -639,6 +660,7 @@ async function start() {
     clientCapabilities: { session: { configOptions: {} } },
   });
   steeringSupported = initialized?._meta?.steering?.supported === true;
+  imagesSupported = initialized?.agentCapabilities?.promptCapabilities?.image === true;
   const model = process.env.NIXI_MODEL;
   // Fixed for the life of the session: ACP has no way to attach or detach a
   // server afterwards. A session started at Guide therefore has no desktop
@@ -683,6 +705,7 @@ async function start() {
   emit({
     type: "ready",
     steeringSupported,
+    images: imagesSupported,
     permissionMode,
     trust,
   });
@@ -721,7 +744,7 @@ async function finishLearned() {
   }
 }
 
-async function prompt(text) {
+async function prompt(text, images = []) {
   if (!connection || !sessionId) throw new Error("ACP session is not ready");
   if (turnRunning) throw new Error("The agent is already handling a prompt");
   turnRunning = true;
@@ -737,9 +760,11 @@ async function prompt(text) {
     if (grounding.error) emit({ type: "diagnostic", text: `nixi-context unavailable: ${grounding.error}` });
     learned = createLearnedFilter();
     charts = createChartFilter(mediaDir);
+    sentImages = new Set(images.map((block) => digest(block.data)));
+    if (images.length) lastSentData = images.map((block) => block.data);
     const response = await connection.prompt({
       sessionId,
-      prompt: [{ type: "text", text: grounding.prompt }],
+      prompt: [{ type: "text", text: grounding.prompt }, ...images],
     });
     if (stalled) return; // the guard has ended the session
     await finishLearned();
@@ -749,6 +774,7 @@ async function prompt(text) {
     emit({ type: "done", stopReason: response.stopReason || "end_turn" });
   } finally {
     turnRunning = false;
+    sentImages.clear();
     armStall(); // clears the timer
     // A failed or cancelled turn skips the endTurn above; without this its change
     // set stays open and the next turn's edits join it. A no-op after success.
@@ -990,10 +1016,14 @@ input.on("line", (line) => {
     return;
   }
   if (message.type === "prompt") {
-    prompt(String(message.text || "")).catch((error) => {
+    // Pictures from the companion (#244). A refusal is an error alone, like any failed prompt: the companion ends
+    // its turn on it, so a done after it would answer the next prompt.
+    const checked = checkImages(message.images, imagesSupported);
+    if (checked.error) return emit({ type: "error", message: checked.error });
+    prompt(String(message.text || ""), checked.blocks).catch((error) => {
       if (stalled) return; // the guard already reported; the closed connection is its doing
       const fatal = needsNewSession(error);
-      emit({ type: fatal ? "fatal" : "error", message: explainHarnessError(error, agentName) });
+      emit({ type: fatal ? "fatal" : "error", message: scrub(explainHarnessError(error, agentName), lastSentData) });
       if (fatal) shutdown().finally(() => process.exit(1));
     });
   } else if (message.type === "steer") {
