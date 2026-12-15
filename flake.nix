@@ -4,7 +4,7 @@
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
   # One file of it, MenuModel.js, is copied into the store at build time for
   # MenuSearch.qml. nixarchy makes this follow its own.
-  inputs.omarchy = { url = "github:basecamp/omarchy/v4.0.4"; flake = false; };
+  inputs.omarchy = { url = "github:basecamp/omarchy/v4.6.1"; flake = false; };
 
   outputs = { self, nixpkgs, omarchy }:
     let
