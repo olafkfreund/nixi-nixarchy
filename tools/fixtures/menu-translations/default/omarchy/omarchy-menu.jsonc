@@ -1,0 +1,9 @@
+{
+  // The common ID prefix selects all visible rows in a single search.
+  "items": {
+    "nixitest-alpha": { "label": "Telescope", "action": "true" },
+    "nixitest-beta": { "label": "Meadow", "action": "true" },
+    "nixitest-gamma": { "label": "Lantern", "action": "true" },
+    "nixitest-hidden": { "label": "Cottage", "action": "true", "when": "false" },
+  },
+}

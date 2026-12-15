@@ -4,7 +4,7 @@
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
   # One file of it, MenuModel.js, is copied into the store at build time for
   # MenuSearch.qml. nixarchy makes this follow its own.
-  inputs.omarchy = { url = "github:basecamp/omarchy/v4.0.4"; flake = false; };
+  inputs.omarchy = { url = "github:basecamp/omarchy/v4.6.1"; flake = false; };
 
   outputs = { self, nixpkgs, omarchy }:
     let
@@ -61,6 +61,15 @@
           export HOME=$(mktemp -d) && mkdir -p "$HOME/.cache"
           git init -q . && git add -A
           python3 tools/test_nixi.py
+          touch $out
+        '';
+
+        menu-translations = pkgs.runCommand "nixi-menu-translations"
+          { nativeBuildInputs = [ pkgs.python3 pkgs.quickshell ]; } ''
+          export QML2_IMPORT_PATH=${pkgs.qt6.qtdeclarative}/lib/qt-6/qml
+          export QT_PLUGIN_PATH=${pkgs.qt6.qtbase}/lib/qt-6/plugins
+          python3 ${./tools}/menu_translation_check.py \
+            --package ${self.packages.${pkgs.stdenv.hostPlatform.system}.nixi}
           touch $out
         '';
 
