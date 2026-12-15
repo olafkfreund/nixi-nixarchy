@@ -64,6 +64,15 @@
           touch $out
         '';
 
+        menu-translations = pkgs.runCommand "nixi-menu-translations"
+          { nativeBuildInputs = [ pkgs.python3 pkgs.quickshell ]; } ''
+          export QML2_IMPORT_PATH=${pkgs.qt6.qtdeclarative}/lib/qt-6/qml
+          export QT_PLUGIN_PATH=${pkgs.qt6.qtbase}/lib/qt-6/plugins
+          python3 ${./tools}/menu_translation_check.py \
+            --package ${self.packages.${pkgs.stdenv.hostPlatform.system}.nixi}
+          touch $out
+        '';
+
         # The agents default and its capability probe (#16). CI already builds
         # the module's activation package (.github/workflows/ci.yml), including
         # one configuration that sets no `agents` and so uses the default -- but

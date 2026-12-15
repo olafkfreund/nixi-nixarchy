@@ -1,0 +1,5 @@
+{
+  "nixitest-alpha": { "label": "Fernrohr" },
+  "nixitest-beta": { "label": "Wiese" },
+  "nixitest-gamma": { "label": "Laterne" }
+}
