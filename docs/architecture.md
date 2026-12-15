@@ -215,6 +215,31 @@ unchanged and emits a diagnostic; it never blocks the turn. The agent runs in
 `~/.config/nixi` when it exists, so its `CLAUDE.md`/`AGENTS.md` is the tutor
 brief.
 
+**Pictures from the companion** (`bridge/images.js`, #244).
+- **Sending.** A `prompt` message may carry `images: [{ mimeType, data }]`, with `data` in base64. The bridge sends
+  them to the agent as ACP image blocks after the text.
+- **`ready.images`** says whether the agent's `promptCapabilities.image` is true. Codex at Guide has no session, so its
+  `ready` says `false`.
+- **Refusals.** A prompt with images is refused when:
+  - the agent can't take them;
+  - there are more than 4;
+  - an image is not JPEG, PNG or WebP;
+  - an image is not valid base64;
+  - an image is over 1 MB decoded.
+
+  A refusal is an `error` event alone, like any failed prompt, and nothing reaches the agent. Its messages are fixed
+  and never repeat what was sent.
+- **Not kept.** Pictures are not grounded, written or logged. An image block the agent sends back that matches one it
+  was given is not saved to the media folder.
+- **Scrubbed.** Stderr diagnostics and prompt errors are cleaned before they are sent, replacing these with
+  "[image data omitted]":
+  - the data of the last 4 image turns;
+  - any fragment of that data 16 or more characters long;
+  - any base64 run of 200 or more characters.
+
+  Stderr is scrubbed by whole lines. A line over 64 KB is dropped with a notice, and the last line is flushed before
+  `fatal`.
+
 **Trust** (`bridge/trust-policy.js`). `guide` or `mechanic`, stored beside the
 permission mode in `nixi.json`; anything else is Guide.
 

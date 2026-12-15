@@ -4,9 +4,10 @@
 // Every request is appended as one JSON line to $FAKE_AGENT_LOG.
 //
 // Lives in bridge/testing/, outside the bridge/*.js the package ships.
+import { createHash } from "node:crypto";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
-import { AgentSideConnection, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprotocol/sdk";
+import { AgentSideConnection, ndJsonStream, PROTOCOL_VERSION, RequestError } from "@agentclientprotocol/sdk";
 
 const log = (entry) => appendFileSync(process.env.FAKE_AGENT_LOG, JSON.stringify(entry) + "\n");
 
@@ -30,7 +31,9 @@ const permissionOptions = () => process.env.FAKE_AGENT_OPTIONS === "always" ? [
 
 new AgentSideConnection((conn) => ({
   async initialize() {
-    return { protocolVersion: PROTOCOL_VERSION, agentCapabilities: {} };
+    // FAKE_AGENT_IMAGES=1: say pictures may come in a prompt (#244).
+    return { protocolVersion: PROTOCOL_VERSION,
+      agentCapabilities: process.env.FAKE_AGENT_IMAGES === "1" ? { promptCapabilities: { image: true } } : {} };
   },
   async newSession(params) {
     log({ method: "newSession", cwd: params.cwd, mcpServers: params.mcpServers ?? [], meta: params._meta ?? null,
@@ -80,7 +83,37 @@ new AgentSideConnection((conn) => ({
   async cancel() { log({ method: "cancel" }); stopTurn(); },
   async prompt(params) {
     const text = (params.prompt || []).map((block) => block.text || "").join("");
-    log({ method: "prompt", text });
+    // Block types, and for images their type and digest: never the picture itself (#244).
+    const images = (params.prompt || []).filter((block) => block.type === "image");
+    log({ method: "prompt", text, blocks: (params.prompt || []).map((block) => block.type),
+      images: images.map((block) => ({ mimeType: block.mimeType,
+        sha256: createHash("sha256").update(Buffer.from(block.data, "base64")).digest("hex") })) });
+    // FAKE_AGENT_ECHO_IMAGE=1: send the first picture straight back, as an image chunk.
+    if (process.env.FAKE_AGENT_ECHO_IMAGE === "1" && images[0]) {
+      await conn.sessionUpdate({ sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: images[0] } });
+      return { stopReason: "end_turn" };
+    }
+    // FAKE_AGENT_LEAK=cut: die halfway through printing the picture, with no newline.
+    if (process.env.FAKE_AGENT_LEAK === "cut" && images[0]) {
+      process.stderr.write("LEAKDIAG " + images[0].data.slice(0, Math.floor(images[0].data.length / 2)), () => process.exit(3));
+      return new Promise(() => {});
+    }
+    // FAKE_AGENT_LEAK=flood: one 100 KB stderr line, then a short one.
+    if (process.env.FAKE_AGENT_LEAK === "flood") {
+      for (let i = 0; i < 10; i++) process.stderr.write("x".repeat(10_000));
+      process.stderr.write("\nAFTERFLOOD\n");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return { stopReason: "end_turn" };
+    }
+    // FAKE_AGENT_LEAK=1: print the first picture on stderr, split across two writes, then fail with it in the message.
+    if (process.env.FAKE_AGENT_LEAK === "1" && images[0]) {
+      const data = images[0].data, half = Math.floor(data.length / 2);
+      process.stderr.write("LEAKDIAG " + data.slice(0, half));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      process.stderr.write(data.slice(half) + "\n");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      throw new RequestError(-32603, "LEAKERR " + data);
+    }
     if (text.startsWith("PLEASE_OCREAD ")) {
       const path = text.slice("PLEASE_OCREAD ".length);
       const toolCall = { toolCallId: "read1", title: path, kind: "read", locations: [{ path }] };
