@@ -47,6 +47,9 @@ Item {
   // fallback, matching the shell: missing rows are better than wrong ones.
   readonly property string omarchyPath: Quickshell.env("OMARCHY_PATH") || ""
   readonly property string defaultMenuPath: omarchyPath + "/default/omarchy/omarchy-menu.jsonc"
+  property string language: "en"
+  property var menuCatalog: ({})
+  readonly property string languagePath: Quickshell.env("OMARCHY_LANGUAGE_FILE") || ((Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/omarchy/language")
 
   FileView {
     path: Qt.resolvedUrl("share/faq.json")
@@ -101,7 +104,7 @@ Item {
   signal pathActionRequested(string path, bool repository, string verb)
 
   function rebuild() {
-    var merged = MenuModel.mergeMenuSources(root.defaultMenuItems, root.userMenuItems)
+    var merged = MenuModel.mergeMenuSources(MenuModel.applyTranslations(root.defaultMenuItems, root.menuCatalog), root.userMenuItems)
     root.items = merged.items
     root.itemOrder = merged.itemOrder
     evaluateGuards()
@@ -533,6 +536,26 @@ Item {
     printErrors: false
     onLoaded: { root.userMenuItems = MenuModel.parseMenuJsonc(text()); root.rebuild() }
     onLoadFailed: { root.userMenuItems = []; root.rebuild() }
+    onFileChanged: reload()
+  }
+
+  FileView {
+    id: languageFile
+    path: root.languagePath
+    watchChanges: true
+    printErrors: false
+    onLoaded: { root.language = String(text()).trim() || "en"; menuCatalogFile.reload() }
+    onLoadFailed: { root.language = "en"; menuCatalogFile.reload() }
+    onFileChanged: reload()
+  }
+
+  FileView {
+    id: menuCatalogFile
+    path: root.omarchyPath + "/default/i18n/" + root.language + "/menu.json"
+    watchChanges: true
+    printErrors: false
+    onLoaded: { try { root.menuCatalog = JSON.parse(text()) || ({}) } catch (error) { root.menuCatalog = ({}) }; root.rebuild() }
+    onLoadFailed: { root.menuCatalog = ({}); root.rebuild() }
     onFileChanged: reload()
   }
 
