@@ -231,8 +231,14 @@ brief.
   and never repeat what was sent.
 - **Not kept.** Pictures are not grounded, written or logged. An image block the agent sends back that matches one it
   was given is not saved to the media folder.
-- **Scrubbed.** Stderr diagnostics, scrubbed by whole lines, and prompt errors have the last image turn's data, and
-  any base64 run of 200 or more characters, replaced with "[image data omitted]".
+- **Scrubbed.** Stderr diagnostics and prompt errors are cleaned before they are sent, replacing these with
+  "[image data omitted]":
+  - the data of the last 4 image turns;
+  - any fragment of that data 16 or more characters long;
+  - any base64 run of 200 or more characters.
+
+  Stderr is scrubbed by whole lines. A line over 64 KB is dropped with a notice, and the last line is flushed before
+  `fatal`.
 
 **Trust** (`bridge/trust-policy.js`). `guide` or `mechanic`, stored beside the
 permission mode in `nixi.json`; anything else is Guide.
