@@ -30,6 +30,8 @@ test("each refusal has its own fixed message", () => {
     [[{ mimeType: "image/jpeg" }], true, "Bad image entry."],
     [[{ mimeType: 1, data: JPEG }], true, "Bad image entry."],
     [[null], true, "Bad image entry."],
+    [null, true, "Bad image entry."],
+    [[jpeg("AB==")], true, "Image data is not valid base64."],
     [[{ mimeType: "image/gif", data: JPEG }], true, "Unsupported image type."],
     [[jpeg("not base64!")], true, "Image data is not valid base64."],
     [[jpeg("abc")], true, "Image data is not valid base64."],
@@ -63,4 +65,7 @@ test("scrub blanks long base64 runs and the exact sent strings", () => {
   const small = "Q".repeat(120);
   assert.equal(scrub(`saw ${small}!`, [small]), "saw [image data omitted]!");
   assert.equal(scrub("plain", ["", null]), "plain");
+  const pic = "Zm9vYmFyYmF6cXV4cXV1eA" + "B".repeat(50);
+  assert.equal(scrub(`cut ${pic.slice(3, 23)}`, [pic]), "cut [image data omitted]");        // a fragment of a sent picture
+  assert.equal(scrub("path /nix/store/abcdefghijklmnopqrst", [pic]), "path /nix/store/abcdefghijklmnopqrst");
 });

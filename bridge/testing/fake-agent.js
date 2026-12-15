@@ -93,6 +93,18 @@ new AgentSideConnection((conn) => ({
       await conn.sessionUpdate({ sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: images[0] } });
       return { stopReason: "end_turn" };
     }
+    // FAKE_AGENT_LEAK=cut: die halfway through printing the picture, with no newline.
+    if (process.env.FAKE_AGENT_LEAK === "cut" && images[0]) {
+      process.stderr.write("LEAKDIAG " + images[0].data.slice(0, Math.floor(images[0].data.length / 2)), () => process.exit(3));
+      return new Promise(() => {});
+    }
+    // FAKE_AGENT_LEAK=flood: one 100 KB stderr line, then a short one.
+    if (process.env.FAKE_AGENT_LEAK === "flood") {
+      for (let i = 0; i < 10; i++) process.stderr.write("x".repeat(10_000));
+      process.stderr.write("\nAFTERFLOOD\n");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return { stopReason: "end_turn" };
+    }
     // FAKE_AGENT_LEAK=1: print the first picture on stderr, split across two writes, then fail with it in the message.
     if (process.env.FAKE_AGENT_LEAK === "1" && images[0]) {
       const data = images[0].data, half = Math.floor(data.length / 2);

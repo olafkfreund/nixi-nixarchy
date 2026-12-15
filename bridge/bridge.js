@@ -307,7 +307,7 @@ function armStall() {
 // The companion's pictures (#244): the digests of this turn's, so an echo is never saved, and the last image turn's
 // data, so a late stderr line or error is still scrubbed. Never written anywhere.
 let sentImages = new Set();
-let lastSentData = [];
+let lastSentData = [];        // the last 4 image turns' data: a line begun in one turn can end in the next
 const digest = (data) => createHash("sha256").update(String(data)).digest("hex");
 
 function messageText(content) {
@@ -408,19 +408,29 @@ const child = spawn(agentCommand[0], agentCommand.slice(1), {
 });
 
 child.stderr.setEncoding("utf8");
-// Whole lines only, so a base64 run split across chunks is still scrubbed (#244).
-let stderrTail = "";
+// Whole lines only, so a base64 run split across chunks is still scrubbed (#244). A line that never ends (a
+// progress bar) is dropped past 64 KB, with a fixed notice, rather than held or sent in pieces.
+const STDERR_LINE_MAX = 64 * 1024;
+let stderrTail = "", stderrDropping = false;
 child.stderr.on("data", (chunk) => {
   const lines = (stderrTail + String(chunk)).split("\n");
   stderrTail = lines.pop();
   for (const line of lines) {
+    if (stderrDropping) { stderrDropping = false; continue; }      // the end of a dropped line
     if (line.trim()) emit({ type: "diagnostic", text: scrub(line.trim(), lastSentData) });
   }
+  if (stderrTail.length > STDERR_LINE_MAX) {
+    if (!stderrDropping) emit({ type: "diagnostic", text: "[a long agent stderr line was omitted]" });
+    stderrDropping = true;
+    stderrTail = "";
+  }
 });
-child.stderr.on("end", () => {
-  if (stderrTail.trim()) emit({ type: "diagnostic", text: scrub(stderrTail.trim(), lastSentData) });
+function flushStderr() {
+  if (stderrTail.trim() && !stderrDropping) emit({ type: "diagnostic", text: scrub(stderrTail.trim(), lastSentData) });
   stderrTail = "";
-});
+  stderrDropping = false;
+}
+child.stderr.on("end", flushStderr);
 
 const pendingPermissions = new Map();
 let permissionSequence = 0;
@@ -761,7 +771,7 @@ async function prompt(text, images = []) {
     learned = createLearnedFilter();
     charts = createChartFilter(mediaDir);
     sentImages = new Set(images.map((block) => digest(block.data)));
-    if (images.length) lastSentData = images.map((block) => block.data);
+    if (images.length) lastSentData = [...images.map((block) => block.data), ...lastSentData].slice(0, 4 * 4);
     const response = await connection.prompt({
       sessionId,
       prompt: [{ type: "text", text: grounding.prompt }, ...images],
@@ -1090,8 +1100,12 @@ input.on("close", () => shutdown());
 
 child.on("exit", (code, signal) => {
   if (!shuttingDown && !codexRefused) {
-    emit({ type: "fatal", message: `ACP agent exited (${signal || code})` });
-    process.exit(code || 0);
+    // Its last stderr first, scrubbed (#244): the companion stops reading at fatal.
+    Promise.race([once(child.stderr, "end"), delay(500)]).catch(() => {}).finally(() => {
+      flushStderr();
+      emit({ type: "fatal", message: `ACP agent exited (${signal || code})` });
+      process.exit(code || 0);
+    });
   }
 });
 child.on("error", (error) => {

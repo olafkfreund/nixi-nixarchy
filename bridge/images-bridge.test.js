@@ -83,13 +83,42 @@ test("picture data in the agent's stderr or error never reaches an event (O4)", 
   for (const s of slices(JPEG)) assert.ok(!all.includes(s), "a 200-character slice of the picture leaked");
 });
 
-test("a small picture's data is scrubbed too (O4)", async () => {
+const halves = (s) => [s.slice(0, Math.floor(s.length / 2)), s.slice(Math.floor(s.length / 2))];
+
+test("a small picture split across stderr writes is one scrubbed line (O4)", async () => {
   const { events } = await runBridge({
     env: { ...seeing, FAKE_AGENT_LEAK: "1" },
     messages: [ask([{ mimeType: "image/png", data: PNG }]),
       async ({ until }) => { await until((e) => e.type === "diagnostic" && e.text.includes("LEAKDIAG"), "the leak diagnostic"); }],
   });
-  assert.ok(!JSON.stringify(events).includes(PNG));
+  const diags = events.filter((e) => e.type === "diagnostic" && e.text.includes("LEAKDIAG"));
+  assert.deepEqual(diags.map((e) => e.text), ["LEAKDIAG [image data omitted]"]);
+  const all = JSON.stringify(events);
+  for (const h of halves(PNG)) assert.ok(!all.includes(h), "half of the picture leaked");
+});
+
+test("an agent that dies mid-line leaks no fragment, and its last line comes before fatal (O4)", async () => {
+  const { events } = await runBridge({
+    env: { ...seeing, FAKE_AGENT_LEAK: "cut" },
+    messages: [async ({ write, until }) => {           // (a fatal turn has no done or error for the turn counter)
+      write(ask([{ mimeType: "image/png", data: PNG }]));
+      await until((e) => e.type === "fatal", "fatal");
+    }],
+  });
+  const all = JSON.stringify(events);
+  assert.ok(!all.includes(halves(PNG)[0]), "the cut-off half leaked");
+  const diag = events.findIndex((e) => e.type === "diagnostic" && e.text === "LEAKDIAG [image data omitted]");
+  assert.ok(diag >= 0 && diag < events.findIndex((e) => e.type === "fatal"), JSON.stringify(events));
+});
+
+test("an endless stderr line is dropped with a notice, and the next line still comes", async () => {
+  const { events } = await runBridge({
+    env: { FAKE_AGENT_LEAK: "flood" }, messages: [{ type: "prompt", text: "hello" },
+      async ({ until }) => { await until((e) => e.type === "diagnostic" && e.text === "AFTERFLOOD", "the next line"); }],
+  });
+  const diags = events.filter((e) => e.type === "diagnostic").map((e) => e.text);
+  assert.equal(diags.filter((t) => t === "[a long agent stderr line was omitted]").length, 1);
+  assert.ok(!diags.some((t) => t.includes("xxxxxxxxxx")));
 });
 
 test("a plain prompt is unchanged (O5)", async () => {

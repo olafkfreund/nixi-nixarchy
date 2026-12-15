@@ -9,7 +9,7 @@ const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;          // the shape bridge/media.js a
 
 // -> { blocks: [...] } or { error: "..." }. No images (missing or []) is today's path: { blocks: [] }.
 export function checkImages(images, supported) {
-  if (images === undefined || images === null || (Array.isArray(images) && images.length === 0)) return { blocks: [] };
+  if (images === undefined || (Array.isArray(images) && images.length === 0)) return { blocks: [] };   // (null is malformed)
   if (supported !== true) return { error: "This agent can't see pictures." };
   if (!Array.isArray(images)) return { error: "Bad image entry." };
   if (images.length > MAX_IMAGES) return { error: `Too many images (most is ${MAX_IMAGES}).` };
@@ -22,15 +22,21 @@ export function checkImages(images, supported) {
     if (data.length > MAX_ENCODED) return { error: "Image too large." };       // before anything is decoded
     if (data.length % 4 !== 0 || !BASE64.test(data)) return { error: "Image data is not valid base64." };
     if (Buffer.byteLength(data, "base64") > MAX_IMAGE_BYTES) return { error: "Image too large." };
+    // Canonical only: "AB==" decodes as "AA==", and an echo in canonical form would miss the bridge's digest check.
+    if (Buffer.from(data, "base64").toString("base64") !== data) return { error: "Image data is not valid base64." };
     blocks.push({ type: "image", mimeType: entry.mimeType, data });
   }
   return { blocks };
 }
 
-// For diagnostics and errors: the last image turn's exact data strings (a small picture can be under 200
-// characters), then any base64 run of 200 or more characters.
+// For diagnostics and errors. `sent` is the data of recent image turns. Replaced with "[image data omitted]":
+// each exact sent string; any base64 run of 16 or more characters found inside one (a picture cut off mid-line);
+// and any base64 run of 200 or more characters.
 export function scrub(text, sent = []) {
+  const known = sent.filter((s) => typeof s === "string" && s);
   let out = String(text);
-  for (const s of sent) if (typeof s === "string" && s) out = out.split(s).join("[image data omitted]");
-  return out.replace(/[A-Za-z0-9+/=]{200,}/g, "[image data omitted]");
+  for (const s of known) out = out.split(s).join(OMITTED);
+  return out.replace(/[A-Za-z0-9+/=]{16,}/g, (run) =>
+    run.length >= 200 || known.some((s) => s.includes(run)) ? OMITTED : run);
 }
+const OMITTED = "[image data omitted]";
