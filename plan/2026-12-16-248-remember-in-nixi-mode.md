@@ -64,6 +64,8 @@ The approved spec (bridge side), made self-contained:
    - Install bridge dependencies first (matching `.github/workflows/ci.yml:53`) before the first red run so a missing-dependency error cannot count as red evidence:
      `nix shell --inputs-from . nixpkgs#nodejs -c bash -c 'cd bridge && npm ci --no-audit --no-fund'`.
    - Write failing tests first (show them red; record `- 1 red:` in `## Evidence`) in `bridge/learned.test.js`:
+- 2: `nix shell --inputs-from . nixpkgs#nodejs -c bash -c 'cd bridge && node --test ./remember.test.js ./learned.test.js'` → tests 15, pass 15, fail 0
+- 2 red: `nix shell --inputs-from . nixpkgs#nodejs -c bash -c 'cd bridge && node --test ./remember.test.js'` without the bridge.js change → tests 3, pass 0, fail 3
      - Returns `true` when written; returns `false` on empty/whitespace-only facts and on a symlinked `LEARNED.md`.
      - Flattens newlines and repeated whitespace to single spaces, trims, and cuts to 300 chars.
      - Enforces `0o700` directory mode and `0o600` file mode, `MAX_FILE` truncation to `KEEP_TAIL`, and leaves no `.tmp` file.

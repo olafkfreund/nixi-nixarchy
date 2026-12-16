@@ -1008,6 +1008,13 @@ input.on("line", (line) => {
   }
   // /always only reads or narrows, so it works at any trust level and with no session (#114).
   if (message.type === "always") return alwaysCommand(message);
+  if (message.type === "remember") {
+    appendLearned([String(message.text || "")], learnedDir).then(
+      (written) => written ? ack("remember", true) : ack("remember", false, { message: "Nothing to remember" }),
+      (error) => ack("remember", false, { message: error.message }),
+    );
+    return;
+  }
   if (codexRefused) {
     if (message.type === "prompt") emit({ type: "error", message: CODEX_GUIDE_REFUSAL });
     else if (message.type === "trust") {
