@@ -55,7 +55,7 @@ ai-mirror already ships its binds and startup this way, from its own Home Manage
 
 ## Open questions
 
-- Should the module support plain Hyprland (`hl.bind`) as well as nixarchy (`o.bind`), through an `integration`
-  option like ai-mirror's (`ai-mirror/flake.nix:308-312`)? Or nixarchy only?
-- Should the cancel key default to ai-mirror's kill-switch key? If so, should its default come from
-  `programs.ai-mirror.killSwitch` when ai-mirror is on, as #192 does in nixos_config?
+- Settled by the owner (2026-12-16): support both nixarchy (`o.bind`) and plain Hyprland (`hl.bind`) through an
+  `integration` option, as ai-mirror does (`ai-mirror/flake.nix:308-312`).
+- For the spec: whether the cancel key defaults to ai-mirror's kill-switch key (`programs.ai-mirror.killSwitch`)
+  when ai-mirror is enabled, as #192 does in nixos_config.
