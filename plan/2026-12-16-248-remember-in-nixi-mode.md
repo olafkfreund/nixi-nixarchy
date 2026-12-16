@@ -143,6 +143,9 @@ None yet.
 
 ## Evidence
 
+- 1: `nix shell --inputs-from . nixpkgs#nodejs -c bash -c 'cd bridge && node --test ./learned.test.js'` → tests 12, pass 12, fail 0 (after `npm ci` in bridge/)
+- 1 red: `nix shell --inputs-from . nixpkgs#nodejs -c bash -c 'cd bridge && node --test ./learned.test.js'` without the learned.js change → tests 12, pass 7, fail 5
+
 ## Review triage
 
 - codex-plan r1: 5 findings

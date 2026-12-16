@@ -8,7 +8,7 @@
 // this safe in Guide. Guide promises nothing on your machine changes, and a
 // file that steers every later session is the most consequential kind of
 // change to make invisibly. bridge.js skips the append in Guide (#51).
-import { mkdir, readFile, rename, writeFile, lstat } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile, lstat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 
@@ -68,21 +68,45 @@ export function createLearnedFilter() {
   };
 }
 
-// Bounded, private, atomic append -- the same limits nixi-server used.
-export async function appendLearned(facts, dataDir, now = new Date()) {
-  if (!facts.length) return;
+// One write at a time per process so concurrent callers never race on read-modify-write.
+let writeQueue = Promise.resolve();
+
+async function writeLearned(cleaned, dataDir, now) {
   await mkdir(dataDir, { recursive: true, mode: 0o700 });
   const path = join(dataDir, "LEARNED.md");
   try {
-    if ((await lstat(path)).isSymbolicLink()) return;
-  } catch {}
+    if ((await lstat(path)).isSymbolicLink()) return false;
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
   let current;
   try { current = await readFile(path, "utf8"); }
-  catch { current = "# Learned on this machine\n"; }
+  catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    current = "# Learned on this machine\n";
+  }
   const day = now.toISOString().slice(0, 10);
-  current += facts.slice(0, MAX_FACTS).map((fact) => `- ${day}: ${fact}\n`).join("");
+  current += cleaned.map((fact) => `- ${day}: ${fact}\n`).join("");
   if (current.length > MAX_FILE) current = current.slice(-KEEP_TAIL);
   const temp = join(dataDir, `.LEARNED.md.${randomBytes(8).toString("hex")}.tmp`);
-  await writeFile(temp, current, { mode: 0o600, flag: "wx" });
-  await rename(temp, path);
+  try {
+    await writeFile(temp, current, { mode: 0o600, flag: "wx" });
+    await rename(temp, path);
+  } catch (error) {
+    await unlink(temp).catch(() => {});
+    throw error;
+  }
+  return true;
+}
+
+// Bounded, private, atomic append -- the same limits nixi-server used.
+export async function appendLearned(facts, dataDir, now = new Date()) {
+  const cleaned = (facts || [])
+    .map((fact) => String(fact ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_FACT))
+    .filter(Boolean)
+    .slice(0, MAX_FACTS);
+  if (!cleaned.length) return false;
+  const run = writeQueue.then(() => writeLearned(cleaned, dataDir, now));
+  writeQueue = run.catch(() => {});
+  return run;
 }
