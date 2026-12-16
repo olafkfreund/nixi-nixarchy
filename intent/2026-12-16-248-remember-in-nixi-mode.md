@@ -41,7 +41,6 @@ Nixi already has a store for learned facts on this machine. `LEARNED.md` is writ
 
 ## Open questions
 
-- **Guide.** Should an explicit "Remember that…" write `LEARNED.md` at Guide too? Guide promises that nothing
-  changes on disk without the user knowing, but here the user asked. Or should Guide refuse and point to Mechanic?
-- **Forget and show.** Are "forget…" (`MEM_DEL`, `index.html:4862`) and "what do you remember" (`MEM_SHOW`,
-  `index.html:4872`) out of scope for this issue?
+- Settled by the owner (2026-12-16): an explicit "Remember that…" saves at Guide too, because the user asked, and
+  he says so out loud. The agent's own `LEARNED:` lines stay blocked at Guide.
+- For the spec: "forget…" (`MEM_DEL`) and "what do you remember" (`MEM_SHOW`) are proposed as out of scope.
