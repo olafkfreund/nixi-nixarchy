@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 247
 intent: intent/2026-12-16-247-declarative-keys.md
 ---
