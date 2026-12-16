@@ -1010,7 +1010,7 @@ input.on("line", (line) => {
   if (message.type === "always") return alwaysCommand(message);
   if (message.type === "remember") {
     appendLearned([String(message.text || "")], learnedDir).then(
-      (written) => written ? ack("remember", true) : ack("remember", false, { message: "Nothing to remember" }),
+      (written) => written ? ack("remember", true) : ack("remember", false, { message: String(message.text || "").trim() ? "LEARNED.md is a link, so nothing was saved" : "Nothing to remember" }),
       (error) => ack("remember", false, { message: error.message }),
     );
     return;

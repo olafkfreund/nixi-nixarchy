@@ -64,8 +64,6 @@ The approved spec (bridge side), made self-contained:
    - Install bridge dependencies first (matching `.github/workflows/ci.yml:53`) before the first red run so a missing-dependency error cannot count as red evidence:
      `nix shell --inputs-from . nixpkgs#nodejs -c bash -c 'cd bridge && npm ci --no-audit --no-fund'`.
    - Write failing tests first (show them red; record `- 1 red:` in `## Evidence`) in `bridge/learned.test.js`:
-- 2: `nix shell --inputs-from . nixpkgs#nodejs -c bash -c 'cd bridge && node --test ./remember.test.js ./learned.test.js'` → tests 15, pass 15, fail 0
-- 2 red: `nix shell --inputs-from . nixpkgs#nodejs -c bash -c 'cd bridge && node --test ./remember.test.js'` without the bridge.js change → tests 3, pass 0, fail 3
      - Returns `true` when written; returns `false` on empty/whitespace-only facts and on a symlinked `LEARNED.md`.
      - Flattens newlines and repeated whitespace to single spaces, trims, and cuts to 300 chars.
      - Enforces `0o700` directory mode and `0o600` file mode, `MAX_FILE` truncation to `KEEP_TAIL`, and leaves no `.tmp` file.
@@ -147,6 +145,9 @@ None yet.
 
 - 1: `nix shell --inputs-from . nixpkgs#nodejs -c bash -c 'cd bridge && node --test ./learned.test.js'` → tests 12, pass 12, fail 0 (after `npm ci` in bridge/)
 - 1 red: `nix shell --inputs-from . nixpkgs#nodejs -c bash -c 'cd bridge && node --test ./learned.test.js'` without the learned.js change → tests 12, pass 7, fail 5
+- 2: `nix shell --inputs-from . nixpkgs#nodejs -c bash -c 'cd bridge && node --test ./remember.test.js ./learned.test.js'` → tests 17, pass 17, fail 0 (Guide, Mechanic, Codex refused, rejection then success, empty)
+- 2 red: `nix shell --inputs-from . nixpkgs#nodejs -c bash -c 'cd bridge && node --test ./remember.test.js'` without the bridge.js change → tests 5, pass 0, fail 5
+- full: `nix shell --inputs-from . nixpkgs#nodejs -c bash -c 'cd bridge && npm ci --no-audit --no-fund && node --test ./*.test.js'` → tests 333, pass 333, fail 0; `nix flake check` → passed
 
 ## Review triage
 
@@ -156,3 +157,10 @@ None yet.
 - codex-plan r1 F3 runBridge helper needs callback form and filesystem-rejection recovery test => fixed (plan: specified `runBridge` callback form with `write`/`until` and added a same-process filesystem-rejection-then-success test case in step 2)
 - codex-plan r1 F4 coder rationale promises parallel work despite step 2 depending on step 1 => fixed (plan: dropped the parallel claim in `coders:` and recorded sequential execution with step 2 `Deps: 1`)
 - codex-plan r1 F5 rollout allows bridge-only deploy before O1–O3 desk checks => fixed (plan: required both `nixi` and `nixi-companion` revisions on p620, including a second bump/deploy if the bridge ships first, before O1–O3 desk checks)
+- claude-diff r1: 6 findings
+- claude-diff r1 F1 [blocker] step 2 has no test at Mechanic or under codexRefused => fixed (bridge/remember.test.js: Mechanic and Codex-refused cases)
+- claude-diff r1 F2 step 2 evidence sat inside step 1's text => fixed (moved under ## Evidence)
+- claude-diff r1 F3 the read-only-folder test fails as root => fixed (bridge/remember.test.js: skipped when uid is 0)
+- claude-diff r1 F4 a symlinked LEARNED.md is reported as "Nothing to remember" => fixed (bridge/bridge.js: says the file is a link)
+- claude-diff r1 F5 non-string text would be saved as [object Object] => rejected: the companion is the only sender and sends a string; the follow-up companion PR is where that contract lives
+- claude-diff r1 F6 the 300-character cut can leave a trailing space or split a surrogate pair => rejected: cosmetic, same cut learned.js already used for LEARNED lines

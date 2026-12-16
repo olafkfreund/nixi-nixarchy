@@ -6,7 +6,7 @@ import { runBridge } from "./testing/run-bridge.js";
 
 const ack = (ok) => (event) => event.type === "ack" && event.of === "remember" && event.ok === ok;
 
-test("remember writes at Guide, Mechanic, and after a filesystem rejection", async () => {
+test("remember recovers after a filesystem rejection", { skip: process.getuid?.() === 0 && "root ignores the read-only folder" }, async () => {
   const run = await runBridge({ env: { NIXI_CWD: process.cwd() }, messages: [async ({ home, write, until }) => {
     const path = join(home, ".local/share/nixi");
     mkdirSync(path, { recursive: true });
@@ -33,5 +33,22 @@ test("remember works at Guide", async () => {
     write({ type: "remember", text: "I use Thunderbird" });
     await until(ack(true), "remember ack");
   }] });
+  assert.match(run.learnedAfter, /I use Thunderbird/);
+});
+
+test("remember works at Mechanic", async () => {
+  const run = await runBridge({ settings: { trust: "mechanic" }, messages: [async ({ write, until }) => {
+    write({ type: "remember", text: "I use Thunderbird" });
+    await until(ack(true), "remember ack");
+  }] });
+  assert.match(run.learnedAfter, /I use Thunderbird/);
+});
+
+test("remember works while Codex is refused at Guide", async () => {
+  const run = await runBridge({ env: { NIXI_AGENT: "codex" }, messages: [async ({ write, until }) => {
+    write({ type: "remember", text: "I use Thunderbird" });
+    await until(ack(true), "remember ack");
+  }] });
+  assert.ok(run.events.some((e) => e.type === "notice"), "Codex was not refused at Guide");
   assert.match(run.learnedAfter, /I use Thunderbird/);
 });
