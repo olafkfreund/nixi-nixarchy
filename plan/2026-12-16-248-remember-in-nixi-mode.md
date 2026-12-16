@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 248
 spec: spec/2026-12-16-248-remember-in-nixi-mode.md
 coders:
