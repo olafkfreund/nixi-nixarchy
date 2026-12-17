@@ -15,6 +15,8 @@ const log = (entry) => appendFileSync(process.env.FAKE_AGENT_LOG, JSON.stringify
 // one at session start. See setSessionMode below.
 let modeCalls = 0;
 let stopTurn = () => {};
+let steeringTurnRunning = false;
+const steeringOutcome = process.env.FAKE_AGENT_STEERING;
 
 // FAKE_AGENT_OPTIONS=always: also offer the persistent choices, the way
 // claude-agent-acp and codex-acp both do. Behind a flag so the existing
@@ -33,7 +35,22 @@ new AgentSideConnection((conn) => ({
   async initialize() {
     // FAKE_AGENT_IMAGES=1: say pictures may come in a prompt (#244).
     return { protocolVersion: PROTOCOL_VERSION,
+      ...(steeringOutcome ? { _meta: { steering: { supported: true } } } : {}),
       agentCapabilities: process.env.FAKE_AGENT_IMAGES === "1" ? { promptCapabilities: { image: true } } : {} };
+  },
+  async extMethod(method, params) {
+    if (method !== "_session/steering") throw RequestError.methodNotFound(method);
+    const text = params.prompt.map((block) => block.text || "").join("");
+    const meta = params._meta ?? null;
+    log({ method: "steer", text, meta });
+    if (steeringOutcome === "none") return {};
+    if (steeringOutcome === "reject") throw new RequestError(-32603, "Fake steering rejected");
+    if (steeringOutcome === "injected" && !steeringTurnRunning) {
+      if (meta?.steering?.idleBehavior === "promptRequired") return { outcome: "promptRequired" };
+      log({ method: "newTurn" });
+      return { outcome: "startedNewTurn" };
+    }
+    return { outcome: steeringOutcome };
   },
   async newSession(params) {
     log({ method: "newSession", cwd: params.cwd, mcpServers: params.mcpServers ?? [], meta: params._meta ?? null,
@@ -88,6 +105,16 @@ new AgentSideConnection((conn) => ({
     log({ method: "prompt", text, blocks: (params.prompt || []).map((block) => block.type),
       images: images.map((block) => ({ mimeType: block.mimeType,
         sha256: createHash("sha256").update(Buffer.from(block.data, "base64")).digest("hex") })) });
+    if (text.includes("HOLD_TURN") || text.includes("SETTLED_TURN")) {
+      steeringTurnRunning = !text.includes("SETTLED_TURN");
+      const cancelled = new Promise((resolve) => { stopTurn = resolve; });
+      await conn.sessionUpdate({ sessionId: params.sessionId,
+        update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "holding" } } });
+      await cancelled;
+      steeringTurnRunning = false;
+      stopTurn = () => {};
+      return { stopReason: "cancelled" };
+    }
     // FAKE_AGENT_ECHO_IMAGE=1: send the first picture straight back, as an image chunk.
     if (process.env.FAKE_AGENT_ECHO_IMAGE === "1" && images[0]) {
       await conn.sessionUpdate({ sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: images[0] } });
