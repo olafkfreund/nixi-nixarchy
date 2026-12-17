@@ -54,8 +54,9 @@ companion cannot tell a desktop tool call from any other.
   when `rawInput.action === "write"`. Anything else, and any non-string name, is false.
 - **Remembering.** A later update may not repeat the name. The bridge keeps a set of tool call ids that were
   recognised, adds to it when the rule is true, and removes the id after the `completed` or `failed` event is
-  built, next to `toolsInProgress` (`bridge/bridge.js:527-528`). A refused call (`:561-588`) may leave its id
-  in the set; ids are unique per call, so a stale id marks nothing.
+  built, next to `toolsInProgress` (`bridge/bridge.js:527-528`). A refused call (`:561-588`) gets no finished
+  event, so its id would stay. The set is therefore also cleared at the start of every prompt, on the line
+  where `toolsInProgress` is cleared (`:765`). The permission path is not touched.
 - **The event.** `desktop: true` is added to the emitted `tool` event only when the id is in the set. The field
   is absent otherwise, never `false`, so older clients see no change.
 - **Request, not execution.** The adapter sends the pending `tool_call` before it asks for permission
@@ -78,7 +79,7 @@ companion cannot tell a desktop tool call from any other.
 |---|---|---|
 | O1 a call to an acting ai-mirror tool carries `desktop: true` from the first event that can recognise it, through the finished one | `cd bridge && npm ci --no-audit --no-fund && node --test ./desktop-tool.test.js ./desktop-bridge.test.js`: the `input` call is flagged on both events; the streamed clipboard write is unflagged on its first event and flagged on the write update and on the nameless finished event | pre-merge |
 | O2 every other tool event has no `desktop` field | the same command: the emitted events of a read-only ai-mirror tool, a clipboard read, another server's tool, a built-in tool and a call with no name have no `desktop` key | pre-merge |
-| O3 a refused call never gives `desktop: true` with status `completed`, and permission decisions and cards are unchanged | the same command: at Guide the flagged call is refused with the same status event and `cancelled` outcome as today and no event has both; then `cd bridge && node --test ./*.test.js` passes with no existing test changed | pre-merge |
+| O3 a refused call never gives `desktop: true` with status `completed`, and permission decisions and cards are unchanged | the same command: at Guide the call is seen flagged while `pending`, then refused with the same status event and `cancelled` outcome as today and no event has both; then `cd bridge && node --test ./*.test.js` passes with no existing test changed | pre-merge |
 
 ## Steps
 
@@ -103,20 +104,25 @@ companion cannot tell a desktop tool call from any other.
      `_meta` and `action: "write"`, then the nameless finished update;
    - `PLEASE_DESKTOP_OTHER`: `mcp__other__input`; `PLEASE_DESKTOP_BUILTIN`: `Bash`; `PLEASE_DESKTOP_NONAME`: no
      `_meta` at all;
-   - `PLEASE_DESKTOP_ASK`: the `input` tool call, then `requestPermission`, and a `completed` update only when
-     allowed (as `PLEASE_HYPR` does, `:156-163`).
+   - `PLEASE_DESKTOP_ASK`: the `input` tool call with id `d1`, then `requestPermission`, and a `completed`
+     update only when allowed (as `PLEASE_HYPR` does, `:156-163`);
+   - `PLEASE_DESKTOP_REUSE`: a built-in `Bash` call that uses the same id `d1`, with both its events.
    → verify by `cd bridge && node --test ./desktop-bridge.test.js` and then `cd bridge && node --test
    ./*.test.js`. The test asserts on the emitted events themselves (`events` from `runBridge`), with
    `"desktop" in event`, not on the classifier:
    - both events of `PLEASE_DESKTOP` have `desktop === true`;
    - `PLEASE_DESKTOP_CLIPWRITE`: first event has no key, the next two have it;
    - the read, clipboard-read, other-server, built-in and no-name calls: no event has the key;
-   - `PLEASE_DESKTOP_ASK` at Guide: the outcome is `cancelled`, the `Guide · not run` status event is emitted as
-     today, and no event has `desktop === true` with status `completed`;
+   - `PLEASE_DESKTOP_ASK` at Guide: first, a `pending` tool event for id `d1` **has** `desktop === true` (so
+     the test saw the flagged request); then the outcome is `cancelled`, the `Guide · not run` status event is
+     emitted as today, and no event for `d1` has `desktop === true` with status `completed`;
+   - two prompts in one session, `PLEASE_DESKTOP_ASK` (refused at Guide) and then `PLEASE_DESKTOP_REUSE`: no
+     event of the second prompt has the `desktop` key, although it reuses id `d1`;
    - the fake agent's log (`agent` from `runBridge`) never holds the word `desktop` outside the prompt text;
    - all existing tests pass unchanged.
    Deps: 1
-   Traps: do not touch the permission path (`:478-510`, `:561-590`) or any policy file; if the change seems to
+   Traps: clear the id set at the prompt start (`:765`), not in the refusal branches. Do not touch the
+   permission path (`:478-510`, `:561-590`) or any policy file; if the change seems to
    need it, stop: the task is then heavy and needs an intent. Remove the id on `completed` and `failed`
    **after** the event is built, or the last event loses the flag. Never log `toolName` or the flag. `runBridge`
    deletes its temp home when it returns: read anything else inside the message callback.
@@ -159,3 +165,9 @@ needs to change.
   diagnostic covers a dropped tool name)
 - codex-plan r1 note: the README event-list anchor was refuted => fixed (step 3 removed; the field is
   documented in a comment at the emit, in step 2)
+- codex-plan r2: 2 findings
+- codex-plan r2 F1 kept call ids outlive their turn when a refused call never gets a finished event => fixed
+  (the set is cleared at the prompt start beside `toolsInProgress`, `bridge/bridge.js:765`; a two-prompt case
+  with a reused id is in step 2)
+- codex-plan r2 F2 the O3 check could pass without ever seeing the flagged request => fixed (step 2 first
+  requires a `pending` event with `desktop === true` for the refused call's id)
