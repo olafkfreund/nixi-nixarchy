@@ -125,10 +125,12 @@ new AgentSideConnection((conn) => ({
       process.stderr.write("LEAKDIAG " + images[0].data.slice(0, Math.floor(images[0].data.length / 2)), () => process.exit(3));
       return new Promise(() => {});
     }
-    // FAKE_AGENT_LEAK=flood: one 100 KB stderr line, then a short one.
+    // FAKE_AGENT_LEAK=flood: one 100 KB stderr line, then a short one. Exactly 64 KB first, then a pause, so the
+    // bridge holds a tail of exactly the limit and the line's end arrives with its newline (#261).
     if (process.env.FAKE_AGENT_LEAK === "flood") {
-      for (let i = 0; i < 10; i++) process.stderr.write("x".repeat(10_000));
-      process.stderr.write("\nAFTERFLOOD\n");
+      await new Promise((resolve) => process.stderr.write("x".repeat(64 * 1024), resolve));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      process.stderr.write("x".repeat(100_000 - 64 * 1024) + "\nAFTERFLOOD\n");
       await new Promise((resolve) => setTimeout(resolve, 100));
       return { stopReason: "end_turn" };
     }
@@ -177,6 +179,41 @@ new AgentSideConnection((conn) => ({
     if (text.includes("STALL_TOOL")) {
       await conn.sessionUpdate({ sessionId: params.sessionId, update: { sessionUpdate: "tool_call", toolCallId: "t5", title: "Long tool", status: "in_progress" } });
       await new Promise((resolve) => setTimeout(resolve, 600));
+      return { stopReason: "end_turn" };
+    }
+    // #259 PLEASE_DESKTOP[_KIND]: tool calls named the way claude-agent-acp names them
+    // (_meta.claudeCode.toolName), so tests can see which ones the bridge marks
+    // `desktop`. The finished update never repeats the name, as a real one may not.
+    if (text.includes("PLEASE_DESKTOP")) {
+      const kind = /PLEASE_DESKTOP(?:_([A-Z]+))?/.exec(text)[1] || "INPUT";
+      const send = (update) => conn.sessionUpdate({ sessionId: params.sessionId, update });
+      const meta = (toolName) => ({ _meta: { claudeCode: { toolName } } });
+      const done = (toolCallId) => send({ sessionUpdate: "tool_call_update", toolCallId, status: "completed" });
+      const calls = {
+        INPUT: { toolCallId: "d2", title: "Type text", ...meta("mcp__ai-mirror__input"), rawInput: {} },
+        READ: { toolCallId: "d3", title: "List windows", ...meta("mcp__ai-mirror__windows"), rawInput: {} },
+        CLIPREAD: { toolCallId: "d4", title: "Read clipboard", ...meta("mcp__ai-mirror__clipboard"), rawInput: { action: "read" } },
+        // The input streams: empty at first, as the adapter sends it; the action arrives in a refinement.
+        CLIPWRITE: { toolCallId: "d5", title: "Clipboard", ...meta("mcp__ai-mirror__clipboard"), rawInput: {} },
+        OTHER: { toolCallId: "d6", title: "Other input", ...meta("mcp__other__input"), rawInput: {} },
+        BUILTIN: { toolCallId: "d7", title: "uname", ...meta("Bash"), rawInput: { command: "uname" } },
+        NONAME: { toolCallId: "d8", title: "Unnamed tool" },
+        ASK: { toolCallId: "d1", title: "Type text", kind: "other", ...meta("mcp__ai-mirror__input"), rawInput: {} },
+        // The same id as ASK, on purpose: a refused call must not mark a later one.
+        REUSE: { toolCallId: "d1", title: "uname", ...meta("Bash"), rawInput: { command: "uname" } },
+      };
+      const toolCall = calls[kind];
+      await send({ sessionUpdate: "tool_call", ...toolCall, status: "pending" });
+      if (kind === "CLIPWRITE")
+        await send({ sessionUpdate: "tool_call_update", toolCallId: "d5", title: "Write clipboard",
+          ...meta("mcp__ai-mirror__clipboard"), rawInput: { action: "write", text: "x" } });
+      if (kind === "ASK") {
+        const { outcome } = await conn.requestPermission({ sessionId: params.sessionId, toolCall, options: permissionOptions() });
+        log({ method: "permissionOutcome", outcome });
+        if (outcome.outcome === "selected" && outcome.optionId.startsWith("allow")) await done("d1");
+      } else {
+        await done(toolCall.toolCallId);
+      }
       return { stopReason: "end_turn" };
     }
     // A prompt asking for a change triggers a permission request, so tests can

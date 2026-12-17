@@ -18,6 +18,7 @@ import { createChartFilter } from "./chart.js";
 import { resolveTrust, trustPolicy, claudePermissions, opencodePermissions, isSecretPath, touchesSecret, isWhatsappRead } from "./trust-policy.js";
 import { leanOptions } from "./lean.js";
 import { isClickOnly, isGogSend, isWhatsapp, herdrWriteDetail, gogSendDetail } from "./send-policy.js";
+import { isDesktopAction } from "./desktop-tool.js";
 import { createAlways, isChained, keyOf, rememberable, storePath } from "./always.js";
 import { permissionDetail } from "./permission-detail.js";
 import { createChanges } from "./changes.js";
@@ -286,6 +287,9 @@ const stallScale = stallOverride > 0 && stallOverride < 300000 ? stallOverride /
 const STALL_IDLE_MS = 300000 * stallScale;
 const STALL_TOOL_MS = 15 * 60000 * stallScale;
 const toolsInProgress = new Set();
+// #259: ids of calls to ai-mirror's acting tools, so a later update that does not
+// repeat the tool's name is still marked. Display metadata only; nothing here reads it.
+const desktopCalls = new Set();
 let stallTimer = null;
 let stalled = false;
 
@@ -417,6 +421,10 @@ child.stderr.on("data", (chunk) => {
   stderrTail = lines.pop();
   for (const line of lines) {
     if (stderrDropping) { stderrDropping = false; continue; }      // the end of a dropped line
+    if (line.length > STDERR_LINE_MAX) {                          // a long line whose end shares this chunk (#261)
+      emit({ type: "diagnostic", text: "[a long agent stderr line was omitted]" });
+      continue;
+    }
     if (line.trim()) emit({ type: "diagnostic", text: scrub(line.trim(), lastSentData) });
   }
   if (stderrTail.length > STDERR_LINE_MAX) {
@@ -530,12 +538,21 @@ const client = {
           changes.completed(update.toolCallId).catch((error) =>
             emit({ type: "diagnostic", text: `Could not record the finished edit: ${error.message}` }));
         }
+        if (isDesktopAction(update._meta?.claudeCode?.toolName, update.rawInput)) desktopCalls.add(update.toolCallId);
         emit({
           type: "tool",
           title: update.title || update.name || "Using a tool",
           status: update.status || "in_progress",
           toolCallId: update.toolCallId,  // opaque; lets a client tie this to its permission card (#96). Never logged.
+          // desktop (#259): present, and true, only for a call to one of ai-mirror's acting
+          // tools (input, a11y_act, window, launch, a clipboard write), from the first update
+          // that shows it. It marks the request, not that it ran: this event is sent before
+          // any permission answer, so "the agent acted" is desktop with status "completed".
+          // Absent otherwise, never false. Not a security signal. Never logged.
+          ...(desktopCalls.has(update.toolCallId) ? { desktop: true } : {}),
         });
+        // After the event is built, or the finished one would lose its mark.
+        if (update.status === "completed" || update.status === "failed") desktopCalls.delete(update.toolCallId);
         break;
       case "agent_thought_chunk":
         emit({ type: "status", text: "Thinking…" });
@@ -763,6 +780,7 @@ async function prompt(text, images = []) {
   userStopped = false;
   stalled = false;
   toolsInProgress.clear();
+  desktopCalls.clear();   // a refused call gets no finished update, so its id would stay (#259)
   emit({ type: "status", text: "Thinking…" });
   try {
     const grounding = await groundPrompt(text);
