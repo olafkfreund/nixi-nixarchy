@@ -23,15 +23,19 @@ The bridge half of olafkfreund/nixoarchy-snowflake#196 (roadmap C2). Its intent 
 (`intent/` and `spec/2026-12-17-196-steer-running-task.md`). The spec's "idle race" section allows this one bridge
 change, which amends the intent's "no change to the bridge".
 
-**Decisions carried from the spec:**
+**Decisions carried from the spec (including its review revision):**
 - `steer()` asks the adapter to refuse when no turn is running: `_meta: { steering: { idleBehavior:
   "promptRequired" } }`.
-- Only `outcome: "injected"` is success. Any other outcome (`promptRequired`, `startedNewTurn`, missing) acks
-  `ok: false` with a message, and the outcome is kept in the ack.
+- Only `outcome: "injected"` is success. Every other result acks `{ ok: false, outcome, message }`:
+  - `promptRequired`, `startedNewTurn`, `failed`, a missing outcome (`outcome: null`) and any unknown value;
+  - a rejected request (`outcome: null`, with the error's message).
+  - The `"failed"` throw goes, so one path builds every failure ack.
+- **Each `steer` ack echoes the message's `id`** (a string, or `null` when the message had none). The companion
+  matches acks to steers by it. Every steer ack carries it, including the existing refusals: no session, no
+  running turn, unsupported, Codex at Guide.
 - `ready` gains `steeringIdleSafe: true` on the normal path (`bridge.js:716-717`) and `false` on the
-  Codex-at-Guide refusal path (`:660`). The companion steers only when this is true.
-- Nothing else changes: the existing refusals (no session, no running turn, unsupported, Codex at Guide) stay
-  as they are.
+  Codex-at-Guide refusal path (`:660`). The companion steers only when it is true.
+- Nothing else changes. The existing refusals keep their messages.
 
 ## Done when
 
@@ -44,36 +48,47 @@ O2, O4 and O5 are the companion's (olafkfreund/nixoarchy-snowflake#196).
 
 ## Steps
 
-1. `bridge/bridge.js:801-812`, `:660`, `:716-717`; `bridge/testing/fake-agent.js`; a new
+1. `bridge/bridge.js:801-812`, `:1029`, `:1046-1049`, `:660`, `:716-717`; `bridge/testing/fake-agent.js`; a new
    `bridge/steer-bridge.test.js`.
-   - **`steer()`:** add the `_meta` above to the `_session/steering` request. Ack `ok: true, outcome` only for
-     `"injected"`, else `ack("steer", false, { outcome, message: "The task had already finished" })`.
-     Keep the existing throw for `"failed"` and the existing refusals.
+   - **`steer(text, id)`:** add the `_meta` above to the `_session/steering` request. Ack
+     `{ ok: true, outcome: "injected", id }` only for `"injected"`. Any other outcome, a missing one, or a
+     rejected request acks `{ ok: false, outcome: <value or null>, id, message }`. For a not-injected outcome
+     the message is "The task had already finished". The dispatch (`:1046-1049`) and the Codex-at-Guide refusal
+     (`:1029`) pass `id` into every steer ack.
    - **`ready`:** add `steeringIdleSafe` as above.
-   - **Fake agent:** `FAKE_AGENT_STEERING=injected|startedNewTurn|promptRequired`.
-     - When set, `initialize` adds `_meta: { steering: { supported: true } }`.
-     - A `_session/steering` handler logs `{ method: "steer", text, meta }` and answers the outcome named,
-       except `"injected"` with no turn running, which answers `"promptRequired"` when the request asked for it
-       and `"startedNewTurn"` otherwise, as the real adapter does.
+   - **Fake agent:**
+     - `FAKE_AGENT_STEERING=<outcome>`: when set, `initialize` adds `_meta: { steering: { supported: true } }`.
+     - A `_session/steering` handler logs `{ method: "steer", text, meta }` and answers `{ outcome }` with the
+       value named. One exception: `injected` with no turn running answers `promptRequired` when the request
+       asked for it and `startedNewTurn` otherwise, as the real adapter does (`acp-agent.js:2027-2062`).
      - Find how the SDK routes an underscore method on `AgentSideConnection` (`extMethod`) before writing it.
-   - **Test**, with `runBridge` from `bridge/testing/run-bridge.js` and a prompt containing `WAIT_STOP` to hold
-     the turn open:
+     - **A deterministic held turn:** a prompt containing `HOLD_TURN` logs `{ method: "prompt", … }` and then
+       waits for `cancel`, with no tool call. `WAIT_STOP` works only inside the tool-call path
+       (`fake-agent.js:192-205`).
+   - **Test** (`steer-bridge.test.js`), with `runBridge` (`bridge/testing/run-bridge.js`). Each case sends the
+     prompt with its callback's `write`, uses `until` to wait for the fake's `prompt` log line, then writes the
+     steer, waits for its ack, and stops the turn:
      - (a) `ready` has `steeringSupported: true` and `steeringIdleSafe: true`;
-     - (b) a steer during the held turn: the agent log shows the text and `idleBehavior: "promptRequired"`, and
-       the ack is `ok: true`, `outcome: "injected"`;
-     - (c) with `FAKE_AGENT_STEERING=startedNewTurn`: the ack is `ok: false`;
-     - (d) with `promptRequired`: the ack is `ok: false`;
-     - (e) without the variable: `steeringSupported: false`, and a steer acks `ok: false` (unchanged).
+     - (b) a steer `{ id: "s1" }` during the held turn: the agent log shows the text and
+       `idleBehavior: "promptRequired"`, and the ack is `ok: true`, `outcome: "injected"`, `id: "s1"`;
+     - (c) with `FAKE_AGENT_STEERING=startedNewTurn`, `promptRequired`, `failed` and `weird` in turn: the
+       fake logged the steer, and the ack is `ok: false` with that exact `outcome` and the id;
+     - (d) a fake answering no outcome gives `ok: false`, `outcome: null` (add `FAKE_AGENT_STEERING=none`
+       for it);
+     - (e) without the variable: `steeringSupported: false`, and a steer acks `ok: false` with its id
+       (unchanged message);
+     - (f) Codex at Guide (`NIXI_AGENT=codex`, as `trust-policy.test.js:150-170` sets it up): `ready` has
+       `steeringIdleSafe: false`, and the steer refusal ack carries the id.
    → verify by `cd bridge && node --test steer-bridge.test.js && node --test` (all bridge tests).
    Red runs:
    - with the `_meta` line removed, (b) fails;
-   - with the outcome check removed, (c) fails.
+   - with the check changed to reject only the named outcomes, `weird` in (c) fails;
+   - with the id echo removed, (b) fails.
    Deps: none
    Traps:
    - Tests never use the real HOME: `runBridge` sets its own.
-   - `WAIT_STOP` turns end only on cancel; end each test with a stop or close so no fake agent outlives it.
-   - Keep `CODEX_GUIDE_REFUSAL` and the trust-policy tests' steer refusal (`trust-policy.test.js:159-168`)
-     unchanged.
+   - Held turns end only on cancel. End each test with a stop or close so no fake agent outlives it.
+   - Keep `CODEX_GUIDE_REFUSAL` and the trust-policy tests' steer refusal message (`trust-policy.test.js:159-168`).
    Skills: none
 
 ## Post-merge
@@ -97,3 +112,8 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- codex-plan r1: 3 findings
+- codex-plan r1 F1 [blocker] The negative cases can pass for the wrong reason: WAIT_STOP holds only tool-call turns, so the bridge's no-turn guard answers => fixed (HOLD_TURN held turn, write/until sequence, the fake must log the steer and the ack must carry the configured outcome)
+- codex-plan r1 F2 The failure-ack shape conflicts (outcome kept versus the failed throw); unknown outcomes untested => fixed (one ack shape for every failure, `weird` and missing outcomes in (c) and (d))
+- codex-plan r1 F3 The refusal-path steeringIdleSafe flag lacks a check => fixed (case (f))
