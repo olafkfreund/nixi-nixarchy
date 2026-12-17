@@ -152,7 +152,8 @@ off:
 
 **Moving from a hand-written binds file.** If your configuration writes this file itself, for example with
 `home.file.".config/hypr/nixi-companion-binds.lua"` or `xdg.configFile."hypr/nixi-companion-binds.lua"`, remove
-that, or Home Manager reports a conflicting definition. Keep your `pcall(require, "hypr.nixi-companion-binds")` line
+it. A `home.file` entry fails the rebuild with a conflict. An `xdg.configFile` entry gives no error: its text is
+joined onto the generated file, so every key is bound twice, or a `source` silently replaces it. Keep your `pcall(require, "hypr.nixi-companion-binds")` line
 until your nixarchy has the loader; after that it is harmless. Put any key you changed under
 `services.nixi.companion.keys`.
 

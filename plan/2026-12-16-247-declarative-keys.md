@@ -161,7 +161,10 @@ The approved spec, made self-contained.
 
 ## Deviations
 
-None yet.
+- Step 1: the `hm-companion-binds` check also runs `luac -p` on the nixarchy and plain-Hyprland output, so both
+  modes must parse as Lua, not only match the expected strings (diff review r1 suggestion F5).
+- Step 2: the migration note says an `xdg.configFile` entry gives no error (its text is joined, or a `source`
+  replaces the file) and only `home.file` fails the rebuild (diff review r1 F1).
 
 ## Evidence
 
@@ -169,6 +172,8 @@ None yet.
 - 1: `nix flake check` → all checks passed (x86_64-linux; aarch64-linux omitted as incompatible)
 - 1 red: `nix build .#checks.x86_64-linux.hm-companion-binds --no-link` with sizeUp running `size down` → exit 1, "nixarchy chord SUPER + CTRL + ALT + code:21 must run nixi-companion size up"
 - 2: `sec=$(sed -n '/^#### The snowflake companion/,/^### /p' README.md); for k in … ; do … || echo "missing $k"; done` (the step 2 loop) → prints nothing; section read by hand against the list
+- 1: `nix build .#checks.x86_64-linux.hm-companion-binds --no-link` with luac → exit 0; `nix flake check` → all checks passed
+- 1 red: `nix build .#checks.x86_64-linux.hm-companion-binds --no-link` with the header comment broken to `- Generated` → exit 1, "luac: …:1: unexpected symbol near '-'"
 - O3: `nix build .#checks.x86_64-linux.hm-companion-binds --no-link` → exit 0 (autostart off, listen null, custom toggle, all off → no file)
 - O4: `nix build .#checks.x86_64-linux.hm-companion-binds --no-link` → exit 0 (binds on minus off = hypr/nixi-companion-binds.lua; protected paths absent in xdg.configFile and home.file)
 
@@ -187,3 +192,9 @@ None yet.
 - codex-plan r2 F3 Step 1 misses the explicit-nixarchy assertion and key-to-command pairing => fixed (step 1 cases: explicit nixarchy both ways, chord/command table)
 - codex-plan r2 F4 The rollout drops the #192 cancel prerequisite => fixed (Post-merge 3 prerequisite; deployed nixi-companion 1.13.0 has `cancel` at bin/.nixi-companion-wrapped:276)
 - codex-plan r2 F5 The README check misses required content, and Post-merge 2 contradicts the spec => fixed (step 2 section-scoped check; Post-merge 2 follows spec section 5)
+- claude-diff r1: 5 findings
+- claude-diff r1 F1 [blocker] README migration note says Home Manager reports a conflict, but an xdg.configFile text entry is joined silently => fixed (README migration note)
+- claude-diff r1 F2 Plain-Hyprland push-to-talk release bind can be skipped when modifiers change during the hold => deferred: #253 (matches the approved plan; a fix needs bind_hold's held-state guard in plain Hyprland, untried there)
+- claude-diff r1 F3 hasNixarchy checks the option is declared, not that nixarchy's Lua config is in use => rejected: the spec chose ai-mirror's detection; importing the nixarchy module means its session config is in use, and `integration` overrides it
+- claude-diff r1 F4 builtins.toJSON writes control characters as \u00XX, which Lua rejects => rejected: store paths and chords never hold control characters
+- claude-diff r1 F5 The check never parses the generated Lua => fixed (luac -p in hm-companion-binds)

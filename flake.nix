@@ -284,7 +284,17 @@
             (cfg:
               !(lib.hasInfix "nixi-companion stop" (text cfg)) && !(lib.hasInfix "o.rebind" (text cfg))
             ) [ auto nixarchy hyprland forcedHyprland mirror noAutostart noListen customToggle ];
-          pkgs.runCommand "nixi-hm-companion-binds" { } "touch $out";
+          # Both modes must be valid Lua, not just the expected strings.
+          pkgs.runCommand "nixi-hm-companion-binds"
+            {
+              nativeBuildInputs = [ pkgs.lua5_4 ];
+              nixarchyLua = text auto;
+              hyprlandLua = text customToggle;
+              passAsFile = [ "nixarchyLua" "hyprlandLua" ];
+            } ''
+            luac -p "$nixarchyLuaPath" "$hyprlandLuaPath"
+            touch $out
+          '';
 
         hm-companion-whatsapp =
           let
