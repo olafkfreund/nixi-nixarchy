@@ -83,6 +83,13 @@ const senders = [
   ["gog argv", ["gog", "api"]], // Only the argv branch joins these words.
   ["gog quoted reading", "x${U:-g\"o\"g}x"], // Only quote removal leaves gog between punctuation; retaining the default joins it to x.
   ["gog default reading", "g${U:-o}g"], // Only keeping the default forms gog.
+  ["gog default :=", "g${U:=o}g gmail send"],
+  ["gog default :+", "g${U:+o}g gmail send"],
+  ["gog default :?", "g${U:?o}g gmail send"],
+  ["gog default -", "g${U-o}g gmail send"],
+  ["gog default =", "g${U=o}g gmail send"],
+  ["gog default +", "g${U+o}g gmail send"],
+  ["gog default ?", "g${U?o}g gmail send"],
   ["gog stripped reading", "g${X}$og"], // Only removing both the substitution and dollar forms gog.
   ["flux send", "flux send"], // Only the flux send verb matches.
   ["flux split quotes", 'fl"u"x send'], // Both clean and defaults join the command name.
@@ -134,6 +141,19 @@ const senders = [
   ["whatsapp hint .local/state", ".local/state *"], // Only the .local/state hint pairs with the expansion.
   ["whatsapp hint downloads", "downloads *"], // Only the downloads hint pairs with the expansion.
   ["whatsapp default", "whats${U:-a}pp"], // Only retaining the default forms whatsapp.
+  ["whatsapp default :=", "whats${U:=a}pp"],
+  ["whatsapp default :+", "whats${U:+a}pp"],
+  ["whatsapp default :?", "whats${U:?a}pp"],
+  ["whatsapp default -", "whats${U-a}pp"],
+  ["whatsapp default =", "whats${U=a}pp"],
+  ["whatsapp default +", "whats${U+a}pp"],
+  ["whatsapp default ?", "whats${U?a}pp"],
+  ["whatsapp quoted hint downloads", "cat ~/Down\"loads\"/*/msg"],
+  ["whatsapp quoted hint nixi", "cat ni\"xi\"/*"],
+  ["whatsapp quoted hint messages.d", "cat mes\"sages\".d*"],
+  ["whatsapp quoted hint /run/user", "cat /run/u\"ser\"/*"],
+  ["whatsapp quoted hint xdg_runtime_dir", "cat $XDG_RUN\"TIME\"_DIR/*"],
+  ["whatsapp quoted hint .local/state", "cat ~/.local/st\"ate\"/*"],
   ["whatsapp stripped reading", "whats${X}app"], // Only stripping the substitution forms whatsapp.
   ["whatsapp mixed case", "~/Downloads/WhatsApp"],
   ["whatsapp split quotes", 'whats"a"pp'], // Both normalized readings join the literal.
@@ -213,6 +233,9 @@ function pinnedCases() {
     for (const request of ["yolo", "ask", undefined, "unrecognised"]) {
       add("permission", agent + " guide " + request, "cancel", agent, "guide", request, mirror);
       add("permission", agent + " mechanic " + request, request === "yolo" ? "yolo" : "ask", agent, "mechanic", request);
+    }
+    for (const request of ["YOLO", "Yolo", "yolo ", "auto", "bypass"]) {
+      add("permission", agent + " mechanic " + JSON.stringify(request), "ask", agent, "mechanic", request);
     }
   }
   add("servers", "guide yolo mirror", [], "claude", "guide", "yolo", mirror);
@@ -311,6 +334,9 @@ export const INVENTORY = [
     ["guide yolo", "guide ask", "guide undefined", "guide unrecognised",
       "mechanic yolo", "mechanic ask", "mechanic undefined", "mechanic unrecognised"]
       .map(request => `permission / ${agent} ${request}`)),
+  ...["claude", "codex", "opencode", "unknown-agent"].flatMap(agent =>
+    ["YOLO", "Yolo", "yolo ", "auto", "bypass"].map(request =>
+      `permission / ${agent} mechanic ${JSON.stringify(request)}`)),
   "permission / trust unrecognised",
   "permission / trust undefined",
   "servers / claude mechanic mirror",
@@ -390,6 +416,13 @@ export const INVENTORY = [
   "click only / gog argv",
   "click only / gog quoted reading",
   "click only / gog default reading",
+  "click only / gog default :=",
+  "click only / gog default :+",
+  "click only / gog default :?",
+  "click only / gog default -",
+  "click only / gog default =",
+  "click only / gog default +",
+  "click only / gog default ?",
   "click only / gog stripped reading",
   "click only / flux send",
   "click only / flux clip",
@@ -442,6 +475,19 @@ export const INVENTORY = [
   "click only / whatsapp hint .local/state",
   "click only / whatsapp hint downloads",
   "click only / whatsapp default",
+  "click only / whatsapp default :=",
+  "click only / whatsapp default :+",
+  "click only / whatsapp default :?",
+  "click only / whatsapp default -",
+  "click only / whatsapp default =",
+  "click only / whatsapp default +",
+  "click only / whatsapp default ?",
+  "click only / whatsapp quoted hint downloads",
+  "click only / whatsapp quoted hint nixi",
+  "click only / whatsapp quoted hint messages.d",
+  "click only / whatsapp quoted hint /run/user",
+  "click only / whatsapp quoted hint xdg_runtime_dir",
+  "click only / whatsapp quoted hint .local/state",
   "click only / whatsapp stripped reading",
   "click only / whatsapp mixed case",
   "click only / whatsapp line continuation",
