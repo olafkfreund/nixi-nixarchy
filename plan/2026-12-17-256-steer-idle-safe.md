@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 256
 spec: "olafkfreund/nixoarchy-snowflake: spec/2026-12-17-196-steer-running-task.md (approved, 8b22434)"
 tiers:
