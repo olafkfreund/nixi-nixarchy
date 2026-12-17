@@ -421,6 +421,10 @@ child.stderr.on("data", (chunk) => {
   stderrTail = lines.pop();
   for (const line of lines) {
     if (stderrDropping) { stderrDropping = false; continue; }      // the end of a dropped line
+    if (line.length > STDERR_LINE_MAX) {                          // a long line whose end shares this chunk (#261)
+      emit({ type: "diagnostic", text: "[a long agent stderr line was omitted]" });
+      continue;
+    }
     if (line.trim()) emit({ type: "diagnostic", text: scrub(line.trim(), lastSentData) });
   }
   if (stderrTail.length > STDERR_LINE_MAX) {
