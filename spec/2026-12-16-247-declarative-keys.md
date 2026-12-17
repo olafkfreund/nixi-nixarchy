@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 247
 intent: intent/2026-12-16-247-declarative-keys.md
 ---
@@ -90,8 +90,10 @@ Writing the file is not enough: nothing loads it on a fresh home. On p620 it loa
   pin moves past it. Until then the existing hand-written line keeps p620 and razer working.
 
 **Plain Hyprland: one documented line.** The user's `hyprland.lua` is theirs (O4), so the module can't add a loader
-there. The README gives the one line, `require("nixi-companion-binds")`, as ai-mirror's README does for its own
-file. **This narrows O1 to nixarchy**: see "Owner decisions" below.
+there. The README gives one line,
+`if package.searchpath("nixi-companion-binds", package.path) then require("nixi-companion-binds") end`,
+so the config still loads when every key and autostart is off and no file is written (Codex plan review r2),
+while an error inside an existing file still surfaces, as Omarchy's `require_optional.lua` does. **This narrows O1 to nixarchy**: see "Owner decisions" below.
 
 **The parent switch.** Everything in the module sits under `services.nixi.enable` (`nix/hm-module.nix:356`).
 `services.nixi.companion.enable` alone writes nothing. The README says to set both.
@@ -131,7 +133,7 @@ file. **This narrows O1 to nixarchy**: see "Owner decisions" below.
 - **Upstream rewords `hyprland.lua`.** The nixarchy patch uses `--replace-fail` on the `hypr.autostart` line, as
   Hyprforge's does, so a reworded upstream fails the nixarchy build instead of silently dropping the keys.
 - **Order with #192.** Until snowflake #192 is deployed, the cancel key runs an unknown subcommand. That exits 2:
-  harmless, but it doesn't cancel. Ship #192 first.
+  harmless, but it doesn't cancel. Ship #192 first. (Done: the deployed nixi-companion 1.13.0 has `cancel`.)
 
 ## Verification
 
