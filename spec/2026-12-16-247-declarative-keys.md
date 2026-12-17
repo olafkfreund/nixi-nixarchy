@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 247
 intent: intent/2026-12-16-247-declarative-keys.md
 ---
@@ -61,8 +61,8 @@ Extend `nix/hm-module.nix` to generate `~/.config/hypr/nixi-companion-binds.lua`
 - nixarchy: `o.bind_hold(<key>, "Nixi: talk", <ptt-down>, "Nixi: send", <ptt-up>)`.
   - Omarchy's helper (`default/hypr/helpers.lua:253-262`) exists because Hyprland skips a plain release bind once
     another key is released during the hold. A plain release bind would never send if you type while holding.
-- hyprland: a press bind plus a release bind. The release flag name is checked against Hyprland's Lua API in the
-  plan. Unverified here.
+- hyprland: a press bind plus a release bind with `{ release = true }`. That flag is the Hyprland Lua API already in
+  use on p620 (`~/.config/hypr/bindings.lua:173`, vimarchy's release binds).
 
 **Cancel.**
 - In both modes, `hl.bind(<key>, hl.dsp.exec_cmd(<cancel>), { locked = true })`.
@@ -72,15 +72,41 @@ Extend `nix/hm-module.nix` to generate `~/.config/hypr/nixi-companion-binds.lua`
 **What is left alone.** `peers.json`, `shared.json`, `echoCancel`, the theme hook, `nixiCompanionRestart` and
 `commandDone` are unchanged. The module never writes `bindings.lua` or `hyprland.conf`.
 
-### 4. Docs and migration
+### 4. Loading the generated file
+
+Writing the file is not enough: nothing loads it on a fresh home. On p620 it loads only because the owner added
+`pcall(require, "hypr.nixi-companion-binds")` to `bindings.lua` by hand (Codex plan review r1, blocker).
+
+**nixarchy: automatic, through one line in nixarchy's store `hyprland.lua`.**
+- The nixarchy session runs Omarchy's store `hyprland.lua` with `--config` (`nixarchy/modules/nixos.nix:220`), and
+  nixarchy already patches optional requires into it for Hyprforge and layouts
+  (`nixarchy/pkgs/omarchy/default.nix:2316-2327`).
+- Add, in the same `substituteInPlace` style, after the `hypr.autostart` line:
+  `require("default.hypr.require_optional").module("hypr.nixi-companion-binds") -- Nixi companion (nixi-nixarchy #247)`.
+- `require_optional` loads the module only when the file exists, so homes without Nixi are unaffected.
+- `require` caches by module name. A home that also keeps the hand-written `pcall(require, ...)` line loads the
+  file once, not twice.
+- This is a change to olafkfreund/nixarchy with its own issue and PR. It reaches a host when that host's nixarchy
+  pin moves past it. Until then the existing hand-written line keeps p620 and razer working.
+
+**Plain Hyprland: one documented line.** The user's `hyprland.lua` is theirs (O4), so the module can't add a loader
+there. The README gives the one line, `require("nixi-companion-binds")`, as ai-mirror's README does for its own
+file. **This narrows O1 to nixarchy**: see "Owner decisions" below.
+
+**The parent switch.** Everything in the module sits under `services.nixi.enable` (`nix/hm-module.nix:356`).
+`services.nixi.companion.enable` alone writes nothing. The README says to set both.
+
+### 5. Docs and migration
 
 - **README step 4.** `nixoarchy-snowflake/README.md:126-165` says the module generates the file, shows the one
   `pcall(require, "hypr.nixi-companion-binds")` line for `bindings.lua`, and shows how to change or turn off a key.
 - **Migration note.** For configs that generate this file themselves, such as nixos_config
-  `omarchy-nixi-companion.nix`:
-  - remove your own `xdg.configFile."hypr/nixi-companion-binds.lua"`, or Home Manager reports a conflicting
-    definition;
-  - keep the `pcall(require, ...)` line;
+  `omarchy-nixi-companion.nix:173`:
+  - remove your own `home.file.".config/hypr/nixi-companion-binds.lua"` (that is the attribute the owner's config
+    uses; `xdg.configFile."hypr/nixi-companion-binds.lua"` names the same file), or Home Manager reports a
+    conflicting definition;
+  - keep the `pcall(require, ...)` line until your nixarchy pin includes the loader in section 4; after that it is
+    harmless and can go;
   - set any non-default key under `services.nixi.companion.keys`.
 
 ## Alternatives rejected
@@ -89,6 +115,9 @@ Extend `nix/hm-module.nix` to generate `~/.config/hypr/nixi-companion-binds.lua`
 - **A systemd user service for autostart.** The companion needs the Hyprland session environment, and the launcher
   is built around `nixi-companion show` at compositor start. Lua matches ai-mirror and the README.
 - **One `keys.enable` switch.** Breaks O3: you couldn't turn off or move one key alone.
+- **A drop-in folder (`~/.config/hypr/nixarchy.d/`) loaded with Omarchy's `require_all`.** `require_all` skips
+  symlinks (`default/hypr/require_all.lua`, `[ ! -L "$f" ]`), and Home Manager writes every file as a symlink into
+  the store, so nothing would load. Loosening that check is a security change to nixarchy for one file.
 - **A fixed cancel key.** It would drift from `programs.ai-mirror.killSwitch` when the user changes that.
 
 ## Risks
@@ -96,8 +125,11 @@ Extend `nix/hm-module.nix` to generate `~/.config/hypr/nixi-companion-binds.lua`
 - **Duplicate file on p620 and razer.** Until nixos_config drops its own `nixi-companion-binds.lua`, enabling the
   binds fails Home Manager evaluation with a duplicate definition. Land the module first, then the nixos_config
   cleanup on p620, then razer via p620. p510 needs the owner's OK.
-- **Plain-Hyprland release bind.** The flag name is unverified. A wrong one would leave push-to-talk stuck
-  listening on plain-Hyprland setups. nixarchy uses `o.bind_hold` and isn't affected.
+- **Two repos, two pins.** The automatic loader ships in nixarchy and the file in nixi-nixarchy. A host whose
+  nixarchy pin predates the loader, and which has no hand-written line, gets the file but not the keys. The README
+  and the migration note say so.
+- **Upstream rewords `hyprland.lua`.** The nixarchy patch uses `--replace-fail` on the `hypr.autostart` line, as
+  Hyprforge's does, so a reworded upstream fails the nixarchy build instead of silently dropping the keys.
 - **Order with #192.** Until snowflake #192 is deployed, the cancel key runs an unknown subcommand. That exits 2:
   harmless, but it doesn't cancel. Ship #192 first.
 
@@ -107,6 +139,9 @@ Extend `nix/hm-module.nix` to generate `~/.config/hypr/nixi-companion-binds.lua`
   - A Nix eval check (`hm-companion-binds` in `flake.nix`, next to `hm-companion-peers` at `flake.nix:117-163`)
     asserts that `autostart = true` emits `o.exec_on_start(... show)` for nixarchy and
     `hl.on("hyprland.start", ...)` for hyprland.
+  - nixarchy: a VM or eval check that the built store `hyprland.lua` contains the `hypr.nixi-companion-binds`
+    optional require, and a fresh-home check (no hand-written `pcall` line) that `hyprctl binds -j` lists the
+    Nixi keys after login.
   - Desk check on p620: log out and in, and the companion starts.
 - **O2.**
   - The eval check asserts the default file has every key: the six size and text keys, `ptt-down`/`ptt-up` (via
@@ -122,3 +157,14 @@ Extend `nix/hm-module.nix` to generate `~/.config/hypr/nixi-companion-binds.lua`
   `bindings.lua` and `hyprland.conf` are untouched.
 - **O5.** Desk check on p620 after nixos_config drops its own file: the rebuild succeeds with no duplicate error,
   and every existing key still works.
+
+## Owner decisions
+
+Needed before this spec can be approved again:
+
+1. **O1 on plain Hyprland.** Recommended: O1 ("no hand edits") holds on nixarchy, and plain Hyprland needs the one
+   documented `require` line, because its `hyprland.lua` belongs to the user. This changes the approved intent's
+   O1, so the intent goes back to draft with it.
+2. **ai-mirror's file too.** ai-mirror has the same gap (`ai-mirror/README.md:163`). Recommended: the same nixarchy
+   change adds `hypr.ai-mirror-binds` as a second optional require. It is one line, and it would also fix the
+   Super+Shift+Esc kill switch on fresh nixarchy homes.
