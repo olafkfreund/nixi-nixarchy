@@ -497,8 +497,13 @@ in
               if nixarchyBinds then [
                 "o.bind_hold(${key}, ${lua "Nixi: talk"}, ${cmd " ptt-down"}, ${lua "Nixi: send"}, ${cmd " ptt-up"})"
               ] else [
-                "hl.bind(${key}, ${dispatch " ptt-down"})"
-                "hl.bind(${key}, ${dispatch " ptt-up"}, { release = true })"
+                # shortcut: no reload marker, add one if a mid-hold reload is reported stuck.
+                "do"
+                "  local held = false"
+                "  hl.bind(${key}, function() held = true; hl.exec_cmd(${cmd " ptt-down"}) end)"
+                "  hl.bind(${key}, function() if held then held = false; hl.exec_cmd(${cmd " ptt-up"}) end end,"
+                "    { release = true, transparent = true, ignore_mods = true, non_consuming = true })"
+                "end"
               ]
             )
             # Keep ai-mirror's kill switch on the same chord.

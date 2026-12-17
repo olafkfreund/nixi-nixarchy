@@ -228,8 +228,9 @@
             cancel = chord: ''hl.bind(${builtins.toJSON chord}, ${dispatch "cancel"}, { locked = true })'';
             show = ''hl.on("hyprland.start", function() hl.exec_cmd(${cmd "show"}) end)'';
             ptt = "CTRL + ALT + SPACE";
-            pttDown = hyprBind ptt "ptt-down";
-            pttUp = ''hl.bind(${builtins.toJSON ptt}, ${dispatch "ptt-up"}, { release = true })'';
+            pttBind = ''hl.bind(${builtins.toJSON ptt}, function()'';
+            pttParts = lib.splitString "\n  ${pttBind}" (text hyprland);
+            pttFlags = "{ release = true, transparent = true, ignore_mods = true, non_consuming = true }";
             chords = [
               { chord = "SUPER + ALT + H"; command = ""; }
               { chord = "SUPER + ALT + SHIFT + S"; command = "listen"; }
@@ -256,7 +257,11 @@
           assert builtins.elem "o.exec_on_start(${cmd "show"})" (lines auto);
           assert builtins.elem ''o.bind_hold(${builtins.toJSON ptt}, "Nixi: talk", ${cmd "ptt-down"}, "Nixi: send", ${cmd "ptt-up"})'' (lines auto);
           assert builtins.elem show (lines hyprland);
-          assert builtins.filter (lib.hasPrefix "hl.bind(${builtins.toJSON ptt},") (lines hyprland) == [ pttDown pttUp ];
+          assert lib.assertMsg
+            (builtins.length pttParts == 3
+              && lib.hasInfix "\ndo\n" (builtins.head pttParts)
+              && lib.hasInfix "\n    ${pttFlags})\nend\n" (builtins.elemAt pttParts 2))
+            "Hyprland push-to-talk must register two callbacks in a do block with all four release flags";
           assert builtins.all
             ({ chord, command }:
               assert lib.assertMsg
@@ -293,6 +298,43 @@
               passAsFile = [ "nixarchyLua" "hyprlandLua" ];
             } ''
             luac -p "$nixarchyLuaPath" "$hyprlandLuaPath"
+            lua - "$hyprlandLuaPath" <<'LUA'
+            local binds, commands = {}, {}
+            hl = {
+              bind = function(key, fn, opts) table.insert(binds, { key = key, fn = fn, opts = opts }) end,
+              exec_cmd = function(cmd) table.insert(commands, cmd) end,
+              dsp = { exec_cmd = function(cmd) return cmd end },
+              on = function() end,
+            }
+            dofile(arg[1])
+
+            local press, release
+            for _, bind in ipairs(binds) do
+              if bind.key == ${builtins.toJSON ptt} and type(bind.fn) == "function" then
+                if bind.opts and bind.opts.release then
+                  release = bind.fn
+                else
+                  press = bind.fn
+                end
+              end
+            end
+            assert(press and release, "push-to-talk callbacks must be registered")
+
+            release()
+            assert(#commands == 0, "release alone must run no commands")
+
+            press()
+            release()
+            assert(#commands == 2 and commands[1] == ${cmd "ptt-down"} and commands[2] == ${cmd "ptt-up"},
+              "press, release must run ptt-down then ptt-up")
+
+            commands = {}
+            press()
+            release()
+            release()
+            assert(#commands == 2 and commands[1] == ${cmd "ptt-down"} and commands[2] == ${cmd "ptt-up"},
+              "press, release, release must run ptt-up once")
+            LUA
             touch $out
           '';
 
