@@ -168,6 +168,7 @@ None yet.
 - 1: `nix build .#checks.x86_64-linux.hm-companion-binds --no-link` → exit 0
 - 1: `nix flake check` → all checks passed (x86_64-linux; aarch64-linux omitted as incompatible)
 - 1 red: `nix build .#checks.x86_64-linux.hm-companion-binds --no-link` with sizeUp running `size down` → exit 1, "nixarchy chord SUPER + CTRL + ALT + code:21 must run nixi-companion size up"
+- 2: `sec=$(sed -n '/^#### The snowflake companion/,/^### /p' README.md); for k in … ; do … || echo "missing $k"; done` (the step 2 loop) → prints nothing; section read by hand against the list
 - O3: `nix build .#checks.x86_64-linux.hm-companion-binds --no-link` → exit 0 (autostart off, listen null, custom toggle, all off → no file)
 - O4: `nix build .#checks.x86_64-linux.hm-companion-binds --no-link` → exit 0 (binds on minus off = hypr/nixi-companion-binds.lua; protected paths absent in xdg.configFile and home.file)
 
