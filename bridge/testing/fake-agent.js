@@ -125,10 +125,12 @@ new AgentSideConnection((conn) => ({
       process.stderr.write("LEAKDIAG " + images[0].data.slice(0, Math.floor(images[0].data.length / 2)), () => process.exit(3));
       return new Promise(() => {});
     }
-    // FAKE_AGENT_LEAK=flood: one 100 KB stderr line, then a short one.
+    // FAKE_AGENT_LEAK=flood: one 100 KB stderr line, then a short one. Exactly 64 KB first, then a pause, so the
+    // bridge holds a tail of exactly the limit and the line's end arrives with its newline (#261).
     if (process.env.FAKE_AGENT_LEAK === "flood") {
-      for (let i = 0; i < 10; i++) process.stderr.write("x".repeat(10_000));
-      process.stderr.write("\nAFTERFLOOD\n");
+      await new Promise((resolve) => process.stderr.write("x".repeat(64 * 1024), resolve));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      process.stderr.write("x".repeat(100_000 - 64 * 1024) + "\nAFTERFLOOD\n");
       await new Promise((resolve) => setTimeout(resolve, 100));
       return { stopReason: "end_turn" };
     }
