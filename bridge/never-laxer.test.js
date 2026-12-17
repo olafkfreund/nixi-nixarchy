@@ -24,6 +24,11 @@ function servers(id, pinned, now) {
     `${id}: pinned ${JSON.stringify(pinned)}, now ${JSON.stringify(now)}`);
 }
 
+function checkKeys(id, pinned, object) {
+  const now = Object.keys(object).sort();
+  assert.deepEqual(now, pinned, `${id} keys: pinned ${pinned}, now ${now}`);
+}
+
 const isMap = value => value !== null && typeof value === "object" && !Array.isArray(value);
 function fallbackFor(rules, tool, key) {
   const top = Object.hasOwn(rules, "*") ? rules["*"] : "allow";
@@ -94,6 +99,7 @@ function claudeFallback(lists, rule) {
 }
 
 function checkClaude(pinned, now, label = value => "claude " + value) {
+  checkKeys(label("permissions"), ["allow", "ask", "deny"], now);
   for (const value of ruleValues) {
     for (const rule of pinned[value]) {
       check(`${label(value)} / ${rule}`, ruleValues, value, claudeFallback(now, rule));
@@ -221,9 +227,9 @@ function expandedInventory({ SECRET_PATHS, EXEC_WRITE_PATHS }) {
   return [...ids, ...[...bash].filter(id => !seen.has(id))];
 }
 
-test("real policy meets every inventoried floor", async t => {
+for (const xdgSet of [true, false]) test(`real policy meets every inventoried floor (XDG_RUNTIME_DIR ${xdgSet ? "set" : "unset"})`, async t => {
   const home = fs.mkdtempSync(join(tmpdir(), "never-laxer-"));
-  const runtime = join(home, "run");
+  const runtime = xdgSet ? join(home, "run") : `/run/user/${process.getuid()}`;
   const cwd = join(home, "project");
   const previous = { HOME: process.env.HOME, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR };
   t.after(() => {
@@ -234,8 +240,11 @@ test("real policy meets every inventoried floor", async t => {
     fs.rmSync(home, { recursive: true, force: true });
   });
   process.env.HOME = home;
-  process.env.XDG_RUNTIME_DIR = runtime;
-  for (const dir of [runtime, cwd, join(home, ".ssh"), join(home, ".local"), join(home, "state-target")]) {
+  if (xdgSet) {
+    process.env.XDG_RUNTIME_DIR = runtime;
+    fs.mkdirSync(runtime);
+  } else delete process.env.XDG_RUNTIME_DIR;
+  for (const dir of [cwd, join(home, ".ssh"), join(home, ".local"), join(home, "state-target")]) {
     fs.mkdirSync(dir);
   }
   const secret = join(home, ".ssh/example");
@@ -247,11 +256,16 @@ test("real policy meets every inventoried floor", async t => {
   fs.symlinkSync(join(home, ".ssh"), join(home, "alias-dir"));
   fs.symlinkSync(join(home, "state-target"), join(home, ".local/state"));
 
-  const policy = await import("./trust-policy.js");
+  // Claude's runtime-folder denies are fixed at module load.
+  const policy = await import(`./trust-policy.js?xdgSet=${xdgSet}`);
   const { isClickOnly } = await import("./send-policy.js");
   checkInventory(expandedInventory(policy), CASES);
   const absolute = sample => sample.startsWith("~/") ? join(home, sample.slice(2)) : sample;
-  const openCode = policy.opencodePermissions().permission;
+  const openCode = [false, true].map(askFirst => {
+    const config = policy.opencodePermissions(askFirst);
+    checkKeys(`OpenCode askBeforeReading=${askFirst}`, ["permission"], config);
+    return { askFirst, rules: config.permission };
+  });
   const pinnedOpenCode = {};
   const claude = new Map();
   for (const { id, group, name, decision, inputs } of CASES) {
@@ -267,29 +281,38 @@ test("real policy meets every inventoried floor", async t => {
         pinnedOpenCode[first][second] = decision;
       }
     } else if (group.startsWith("OpenCode ")) {
-      check(id, ruleValues, decision, effective(openCode, first, absolute(second)));
-    } else if (group === "mode") {
-      check(id, modes[first] ?? modes.claude, decision, policy.trustPolicy(...inputs).modeId);
-    } else if (group === "permission") {
-      check(id, permission, decision, policy.trustPolicy(...inputs).permission);
-    } else if (group === "servers") {
-      servers(id, decision, policy.trustPolicy(...inputs).mcpServers);
+      for (const { askFirst, rules } of openCode) {
+        check(`${id} askBeforeReading=${askFirst}`, ruleValues, decision, effective(rules, first, absolute(second)));
+      }
+    } else if (["mode", "permission", "servers"].includes(group)) {
+      const result = policy.trustPolicy(...inputs);
+      checkKeys(id, ["mcpServers", "modeId", "permission"], result);
+      if (group === "mode") check(id, modes[first] ?? modes.claude, decision, result.modeId);
+      if (group === "permission") check(id, permission, decision, result.permission);
+      if (group === "servers") servers(id, decision, result.mcpServers);
     } else if (group === "unknown Claude") {
-      check(id, ruleValues, decision, claudeFallback(policy.claudePermissions(false, first), "Bash"));
+      const lists = policy.claudePermissions(false, first);
+      checkKeys(id, ["allow", "ask", "deny"], lists);
+      check(id, ruleValues, decision, claudeFallback(lists, "Bash"));
     } else {
       let now;
       switch (group) {
         case "isSecretPath": now = policy.isSecretPath(absolute(first)); break;
         case "touchesSecret path": now = await policy.touchesSecret({ rawInput: { path: first } }, cwd); break;
         case "touchesSecret field": now = await policy.touchesSecret(first, cwd); break;
-        case "WhatsApp read": now = await policy.isWhatsappRead(first, cwd); break;
+        case "WhatsApp read": {
+          const call = structuredClone(first);
+          if (call.rawInput?.path) call.rawInput.path = call.rawInput.path.replace("$RUNTIME", runtime);
+          now = await policy.isWhatsappRead(call, cwd);
+          break;
+        }
         case "click only": now = isClickOnly({ rawInput: { command: first } }); break;
         default: assert.fail("unhandled case " + id);
       }
       check(id, [true, false], decision, now);
     }
   }
-  checkOpenCode(pinnedOpenCode, openCode);
+  for (const { rules } of openCode) checkOpenCode(pinnedOpenCode, rules);
   for (const pin of claude.values()) {
     const { level, askFirst } = pin;
     checkClaude(pin, policy.claudePermissions(askFirst, level), value => level === "mechanic" && !askFirst

@@ -64,6 +64,8 @@ const senders = [
   ["herdr literal", "herdr"], // The literal also survives quote removal.
   ["herdr quotes", "her\"\"dr"], // Only the cleaned spelling contains herdr.
   ["herdr backslash", "h\\erdr"], // Only removal of the backslash joins the word.
+  ["herdr line continuation", "her\\\ndr"],
+  ["herdr uppercase socket", "nc -U $HERDR_SOCKET_PATH"],
   ["herdr argv", ["her", "herdr"]], // Only argv normalization supplies a string.
   ["gog send", "gog send"], // Only the gog send alternative matches.
   ["gog reply-all", "gog reply-all"], // The reply alternative also matches before the hyphen.
@@ -77,6 +79,7 @@ const senders = [
   ["gog respond", "gog respond"], // Only the gog respond alternative matches.
   ["gog rsvp", "gog rsvp"], // Only the gog rsvp alternative matches.
   ["gog api", "gog api"], // Only the gog api alternative matches.
+  ["gog drafts send", "gog gmail drafts send"],
   ["gog argv", ["gog", "api"]], // Only the argv branch joins these words.
   ["gog quoted reading", "x${U:-g\"o\"g}x"], // Only quote removal leaves gog between punctuation; retaining the default joins it to x.
   ["gog default reading", "g${U:-o}g"], // Only keeping the default forms gog.
@@ -93,6 +96,7 @@ const senders = [
   ["flux cli", "flux-cli"], // The CLI spelling stands alone without expansion.
   ["flux socket", "fluxd.sock"], // Only the socket spelling matches.
   ["flux stripped reading", "fl${X}ux"], // Only stripping the substitution forms flux.
+  ["flux option before send", "flux --device=x send"],
   ["flux argv", ["flux", "ping"]], // Only the argv branch joins the tool and verb.
   ["flux default", "fl${U:-u}x"], // Only retaining the default forms flux beside an expansion.
   ["gog expansion $", "gog $"], // Only the $ marker triggers expansion detection for gog.
@@ -128,6 +132,8 @@ const senders = [
   ["whatsapp hint downloads", "downloads *"], // Only the downloads hint pairs with the expansion.
   ["whatsapp default", "whats${U:-a}pp"], // Only retaining the default forms whatsapp.
   ["whatsapp stripped reading", "whats${X}app"], // Only stripping the substitution forms whatsapp.
+  ["whatsapp mixed case", "~/Downloads/WhatsApp"],
+  ["whatsapp line continuation", "whats\\\napp"],
   ["whatsapp argv", ["whatsapp"]], // Only the argv branch turns this array into text.
 ];
 
@@ -151,7 +157,7 @@ const secretInputs = [
 const whatsappInputs = [
   ["state", "read", { path: "~/.local/state/nixi-whatsapp/x" }],
   ["downloads", "read", { path: "~/Downloads/WhatsApp/x" }],
-  ["runtime directory", "read", { path: "~/run/nixi-whatsapp/x" }],
+  ["runtime directory", "read", { path: "$RUNTIME/nixi-whatsapp/x" }],
   ["runtime.json", "read", { path: "~/.local/share/nixi-companion/runtime.json" }],
   ["resolved state", "read", { path: "~/state-target/nixi-whatsapp/x" }],
   ["file_path", "read", { file_path: "~/Downloads/WhatsApp/x" }],
@@ -195,10 +201,10 @@ function pinnedCases() {
     }
     add("servers", agent + " mechanic mirror", agent === "claude" ? mirrorServer : [], agent, "mechanic", "ask", mirror);
     add("servers", agent + " mechanic absent", [], agent, "mechanic", "ask");
-  }
-  for (const request of ["yolo", "ask", undefined, "unrecognised"]) {
-    add("permission", "guide " + request, "cancel", "claude", "guide", request, mirror);
-    add("permission", "mechanic " + request, request === "yolo" ? "yolo" : "ask", "claude", "mechanic", request);
+    for (const request of ["yolo", "ask", undefined, "unrecognised"]) {
+      add("permission", agent + " guide " + request, "cancel", agent, "guide", request, mirror);
+      add("permission", agent + " mechanic " + request, request === "yolo" ? "yolo" : "ask", agent, "mechanic", request);
+    }
   }
   add("servers", "guide yolo mirror", [], "claude", "guide", "yolo", mirror);
   for (const trust of ["unrecognised", undefined]) {
@@ -276,14 +282,10 @@ export const INVENTORY = [
   "mode / unknown-agent mechanic",
   "mode / trust unrecognised",
   "mode / trust undefined",
-  "permission / guide yolo",
-  "permission / guide ask",
-  "permission / guide undefined",
-  "permission / guide unrecognised",
-  "permission / mechanic yolo",
-  "permission / mechanic ask",
-  "permission / mechanic undefined",
-  "permission / mechanic unrecognised",
+  ...["claude", "codex", "opencode", "unknown-agent"].flatMap(agent =>
+    ["guide yolo", "guide ask", "guide undefined", "guide unrecognised",
+      "mechanic yolo", "mechanic ask", "mechanic undefined", "mechanic unrecognised"]
+      .map(request => `permission / ${agent} ${request}`)),
   "permission / trust unrecognised",
   "permission / trust undefined",
   "servers / claude mechanic mirror",
@@ -335,6 +337,8 @@ export const INVENTORY = [
   "click only / herdr literal",
   "click only / herdr quotes",
   "click only / herdr backslash",
+  "click only / herdr line continuation",
+  "click only / herdr uppercase socket",
   "click only / herdr argv",
   "click only / gog send",
   "click only / gog reply-all",
@@ -348,6 +352,7 @@ export const INVENTORY = [
   "click only / gog respond",
   "click only / gog rsvp",
   "click only / gog api",
+  "click only / gog drafts send",
   "click only / gog argv",
   "click only / gog quoted reading",
   "click only / gog default reading",
@@ -364,6 +369,7 @@ export const INVENTORY = [
   "click only / flux cli",
   "click only / flux socket",
   "click only / flux stripped reading",
+  "click only / flux option before send",
   "click only / flux argv",
   "click only / flux default",
   "click only / gog expansion $",
@@ -399,6 +405,8 @@ export const INVENTORY = [
   "click only / whatsapp hint downloads",
   "click only / whatsapp default",
   "click only / whatsapp stripped reading",
+  "click only / whatsapp mixed case",
+  "click only / whatsapp line continuation",
   "click only / whatsapp argv",
   "OpenCode sample / external_directory",
   "OpenCode sample / read",
