@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 247
 author: olafkfreund
 ---
@@ -22,8 +22,9 @@ ai-mirror already ships its binds and startup this way, from its own Home Manage
 
 ## Proposed outcome
 
-- **O1.** With `services.nixi.companion.enable = true` (and `package` set), the companion starts at login with no
-  hand edits to `bindings.lua` or `hyprland.conf`.
+- **O1.** On nixarchy, with `services.nixi.enable` and `services.nixi.companion.enable` on (and `package` set), the
+  companion starts at login and its keys work, with no hand edits to `bindings.lua` or `hyprland.lua`, on a fresh
+  home too. On plain Hyprland, one documented `require` line in the user's own `hyprland.lua` gives the same result.
 - **O2.** After a rebuild, working default keys exist for:
   - show/hide;
   - listen;
@@ -41,6 +42,8 @@ ai-mirror already ships its binds and startup this way, from its own Home Manage
 - **Repos:**
   - olafkfreund/nixi-nixarchy: `nix/hm-module.nix`.
   - olafkfreund/nixoarchy-snowflake: README step 4.
+  - olafkfreund/nixarchy: one optional require each for the Nixi and ai-mirror binds files in the store
+    `hyprland.lua` (owner decision 2026-12-17).
   - The owner's nixos_config: `omarchy-nixi-companion.nix`.
 - **Hosts:** p620 first. razer deploys via p620. p510 needs the owner's OK.
 

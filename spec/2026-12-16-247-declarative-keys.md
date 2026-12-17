@@ -80,7 +80,7 @@ Writing the file is not enough: nothing loads it on a fresh home. On p620 it loa
 **nixarchy: automatic, through one line in nixarchy's store `hyprland.lua`.**
 - The nixarchy session runs Omarchy's store `hyprland.lua` with `--config` (`nixarchy/modules/nixos.nix:220`), and
   nixarchy already patches optional requires into it for Hyprforge and layouts
-  (`nixarchy/pkgs/omarchy/default.nix:2316-2327`).
+  (`nixarchy/pkgs/omarchy/default.nix:2316-2328`).
 - Add, in the same `substituteInPlace` style, after the `hypr.autostart` line:
   `require("default.hypr.require_optional").module("hypr.nixi-companion-binds") -- Nixi companion (nixi-nixarchy #247)`.
 - `require_optional` loads the module only when the file exists, so homes without Nixi are unaffected.
@@ -160,11 +160,10 @@ file. **This narrows O1 to nixarchy**: see "Owner decisions" below.
 
 ## Owner decisions
 
-Needed before this spec can be approved again:
+Settled by the owner (2026-12-17):
 
-1. **O1 on plain Hyprland.** Recommended: O1 ("no hand edits") holds on nixarchy, and plain Hyprland needs the one
-   documented `require` line, because its `hyprland.lua` belongs to the user. This changes the approved intent's
-   O1, so the intent goes back to draft with it.
-2. **ai-mirror's file too.** ai-mirror has the same gap (`ai-mirror/README.md:163`). Recommended: the same nixarchy
-   change adds `hypr.ai-mirror-binds` as a second optional require. It is one line, and it would also fix the
-   Super+Shift+Esc kill switch on fresh nixarchy homes.
+1. **O1 on plain Hyprland.** O1 ("no hand edits") holds on nixarchy. Plain Hyprland needs the one documented
+   `require` line, because its `hyprland.lua` belongs to the user. The intent's O1 is amended to match.
+2. **ai-mirror's file too.** The same nixarchy change adds
+   `require("default.hypr.require_optional").module("hypr.ai-mirror-binds")` after the Nixi line. ai-mirror has the
+   same gap (`ai-mirror/README.md:163`); this also gives fresh nixarchy homes the Super+Shift+Esc kill switch.
