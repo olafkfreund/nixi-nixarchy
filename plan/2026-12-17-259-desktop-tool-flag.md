@@ -187,3 +187,5 @@ needs to change.
   with a reused id is in step 2)
 - codex-plan r2 F2 the O3 check could pass without ever seeing the flagged request => fixed (step 2 first
   requires a `pending` event with `desktop === true` for the refused call's id)
+- codex-diff r1: 1 finding
+- codex-diff r1 F1 the ten bridge integration cases could not be verified: runBridge hit EROFS in the reviewer's read-only sandbox (bridge/testing/run-bridge.js:29) => rejected: environment, not the diff; the lead ran `cd bridge && node --test` → 360/360, and the in-place red run (HEAD~1 bridge.js) → desktop-bridge.test.js 7 pass, 3 fail
