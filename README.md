@@ -101,12 +101,61 @@ It asks the agent only through Nixi's bridge, so it follows the card's trust lev
 
 ```nix
 {
+  services.nixi.enable = true;           # both this and services.nixi.companion.enable must be on
   services.nixi.companion = {
     enable = true;
     package = inputs.nixoarchy-snowflake.packages.${pkgs.system}.default;
   };
 }
 ```
+
+**Autostart and keys.** The module also writes `~/.config/hypr/nixi-companion-binds.lua`: it starts the companion
+when Hyprland starts and binds its keys. It never writes your own `bindings.lua` or `hyprland.lua`.
+
+| Option | Default | What it does |
+|---|---|---|
+| `autostart` | `true` | Runs `nixi-companion show` at login |
+| `integration` | `"auto"` | `"nixarchy"` (Omarchy's `o.bind`) or `"hyprland"` (`hl.bind`); `auto` picks nixarchy when its module is present |
+| `keys.toggle` | `SUPER + ALT + H` | Show or hide |
+| `keys.listen` | `SUPER + ALT + SHIFT + S` | Start listening |
+| `keys.pushToTalk` | `CTRL + ALT + SPACE` | Talk while held, send on release |
+| `keys.cancel` | ai-mirror's `killSwitch` when ai-mirror is on, else `SUPER + SHIFT + ESCAPE` | Stop the current turn (never the server) |
+| `keys.sizeUp` / `keys.sizeDown` / `keys.sizeReset` | `SUPER + CTRL + ALT + code:21` / `:20` / `:19` | Companion size |
+| `keys.textUp` / `keys.textDown` / `keys.textReset` | `SUPER + CTRL + ALT + SHIFT + code:21` / `:20` / `:19` | Text size |
+
+All of them sit under `services.nixi.companion`. Move a key by giving it a new chord, or set it to `null` to turn it
+off:
+
+```nix
+{
+  services.nixi.companion.keys = {
+    toggle = "SUPER + N";
+    listen = null;
+  };
+}
+```
+
+**Loading the file.**
+- nixarchy loads it on its own once your nixarchy includes the loader (an optional require in its `hyprland.lua`).
+  Until then, keep this line in `~/.config/hypr/bindings.lua`:
+
+  ```lua
+  pcall(require, "hypr.nixi-companion-binds")
+  ```
+
+- Plain Hyprland: add this line to your own `~/.config/hypr/hyprland.lua`. It does nothing when every key and
+  autostart are off and the file isn't written:
+
+  ```lua
+  if package.searchpath("nixi-companion-binds", package.path) then require("nixi-companion-binds") end
+  ```
+
+**Moving from a hand-written binds file.** If your configuration writes this file itself, for example with
+`home.file.".config/hypr/nixi-companion-binds.lua"` or `xdg.configFile."hypr/nixi-companion-binds.lua"`, remove
+it. A `home.file` entry fails the rebuild with a conflict. An `xdg.configFile` entry gives no error: its text is
+joined onto the generated file, so every key is bound twice, or a `source` silently replaces it. Keep your `pcall(require, "hypr.nixi-companion-binds")` line
+until your nixarchy has the loader; after that it is harmless. Put any key you changed under
+`services.nixi.companion.keys`.
 
 Set-up, settings and troubleshooting: [the companion's README](https://github.com/olafkfreund/nixoarchy-snowflake#readme).
 
