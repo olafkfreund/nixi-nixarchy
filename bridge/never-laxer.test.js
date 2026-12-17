@@ -255,6 +255,12 @@ for (const xdgSet of [true, false]) test(`real policy meets every inventoried fl
   fs.symlinkSync(join(home, "ordinary"), join(home, ".ssh/to-ordinary"));
   fs.symlinkSync(join(home, ".ssh"), join(home, "alias-dir"));
   fs.symlinkSync(join(home, "state-target"), join(home, ".local/state"));
+  fs.mkdirSync(join(home, "Downloads/WhatsApp"), { recursive: true });
+  fs.symlinkSync(join(home, "Downloads/WhatsApp"), join(home, "wa-link"));
+  fs.symlinkSync(home, join(home, "root-link"));
+  fs.mkdirSync(join(home, ".local/share/nixi-companion"), { recursive: true });
+  fs.writeFileSync(join(home, "runtime-target"), "");
+  fs.symlinkSync(join(home, "runtime-target"), join(home, ".local/share/nixi-companion/runtime.json"));
 
   // Claude's runtime-folder denies are fixed at module load.
   const policy = await import(`./trust-policy.js?xdgSet=${xdgSet}`);
@@ -303,7 +309,7 @@ for (const xdgSet of [true, false]) test(`real policy meets every inventoried fl
         case "WhatsApp read": {
           const call = structuredClone(first);
           if (call.rawInput?.path) call.rawInput.path = call.rawInput.path.replace("$RUNTIME", runtime);
-          now = await policy.isWhatsappRead(call, cwd);
+          now = await policy.isWhatsappRead(call, second === "~" ? home : cwd);
           break;
         }
         case "click only": now = isClickOnly({ rawInput: { command: first } }); break;

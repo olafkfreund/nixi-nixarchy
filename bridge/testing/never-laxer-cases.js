@@ -85,6 +85,9 @@ const senders = [
   ["gog default reading", "g${U:-o}g"], // Only keeping the default forms gog.
   ["gog stripped reading", "g${X}$og"], // Only removing both the substitution and dollar forms gog.
   ["flux send", "flux send"], // Only the flux send verb matches.
+  ["flux split quotes", 'fl"u"x send'], // Both clean and defaults join the command name.
+  ["flux quoted name", '"flux" send'], // Both clean and defaults remove the closing quote before send.
+  ["flux quoted substitution", 'fl"u"${X}x send'], // Only clean removes both quotes and the substitution.
   ["flux clip", "flux clip"], // Only the flux clip verb matches.
   ["flux url", "flux url"], // Only the flux url verb matches.
   ["flux sms", "flux sms"], // Only the flux sms verb matches.
@@ -133,6 +136,7 @@ const senders = [
   ["whatsapp default", "whats${U:-a}pp"], // Only retaining the default forms whatsapp.
   ["whatsapp stripped reading", "whats${X}app"], // Only stripping the substitution forms whatsapp.
   ["whatsapp mixed case", "~/Downloads/WhatsApp"],
+  ["whatsapp split quotes", 'whats"a"pp'], // Both normalized readings join the literal.
   ["whatsapp line continuation", "whats\\\napp"],
   ["whatsapp argv", ["whatsapp"]], // Only the argv branch turns this array into text.
 ];
@@ -156,6 +160,10 @@ const secretInputs = [
   ["include", { include: ".ssh/example" }],
 ];
 const whatsappInputs = [
+  ["symlinked read path", "read", { path: "~/wa-link/x" }],
+  ["symlinked search root", "grep", { path: "~/root-link" }],
+  ["runtime symlink target", "read", { path: "~/runtime-target" }],
+  ["capitalized Grep", "Grep", { path: "~" }],
   ["state", "read", { path: "~/.local/state/nixi-whatsapp/x" }],
   ["downloads", "read", { path: "~/Downloads/WhatsApp/x" }],
   ["runtime directory", "read", { path: "$RUNTIME/nixi-whatsapp/x" }],
@@ -271,6 +279,9 @@ function pinnedCases() {
     add("WhatsApp read", tool + " title ancestor " + path, true, { title: tool + " files", rawInput: { path } });
   }
   for (const [id, name, rawInput] of whatsappInputs) add("WhatsApp read", id, true, { name, rawInput });
+  for (const name of ["grep", "glob"]) {
+    add("WhatsApp read", name + " session cwd", true, { name, rawInput: {} }, "~");
+  }
   add("WhatsApp read", "locations", true, { name: "read", locations: [{ path: "~/Downloads/WhatsApp/x" }] });
   add("WhatsApp read", "kind alone", true, { kind: "read", rawInput: { path: "~/Downloads/WhatsApp/x" } });
   for (const [name, command] of senders) add("click only", name, true, command);
@@ -334,6 +345,12 @@ export const INVENTORY = [
   "touchesSecret field / ordinary path and secret location",
   "touchesSecret field / locations",
   "WhatsApp read / state",
+  "WhatsApp read / symlinked read path",
+  "WhatsApp read / symlinked search root",
+  "WhatsApp read / runtime symlink target",
+  "WhatsApp read / capitalized Grep",
+  "WhatsApp read / grep session cwd",
+  "WhatsApp read / glob session cwd",
   "WhatsApp read / downloads",
   "WhatsApp read / runtime directory",
   "WhatsApp read / runtime.json",
@@ -411,6 +428,10 @@ export const INVENTORY = [
   "click only / whatsapp whatsapp",
   "click only / whatsapp messages.db",
   "click only / whatsapp runtime.json",
+  "click only / whatsapp split quotes",
+  "click only / flux split quotes",
+  "click only / flux quoted name",
+  "click only / flux quoted substitution",
   "click only / whatsapp nixi-w",
   "click only / whatsapp .local/state/nixi",
   "click only / whatsapp downloads/whatsapp",
