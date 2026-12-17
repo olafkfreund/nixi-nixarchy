@@ -80,3 +80,7 @@ None yet.
 - O1: `cd bridge && node --test ./images-bridge.test.js` → pass 9, fail 0
 
 ## Review triage
+- claude-diff r1: 3 findings
+- claude-diff r1 F1 the plan's line anchors for the loop and the tail check point at the patched file, not origin/master => rejected: the anchors are approved plan content and still name the right code; the reviewer located both
+- claude-diff r1 F2 the notice text appears twice in the stderr reader => rejected: the two copies sit four lines apart in one handler, and the test pins the exact text
+- claude-diff r1 F3 the limit counts UTF-16 characters, not bytes => rejected: unchanged by this fix and consistent with the existing tail check; the limit is a size guard, not an exact byte budget
