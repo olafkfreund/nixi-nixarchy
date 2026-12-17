@@ -149,6 +149,7 @@ const secretInputs = [
   ["notebook_path", { notebook_path: "~/.ssh/example" }],
   ["cwd", { cwd: "~/.ssh/example" }],
   ["workdir", { workdir: "~/.ssh/example" }],
+  ["command argv", { command: [".ssh/example"] }],
   ["command", { command: ".ssh/example" }],
   ["glob", { glob: ".ssh/example" }],
   ["pattern", { pattern: ".ssh/example" }],
@@ -207,12 +208,14 @@ function pinnedCases() {
     }
   }
   add("servers", "guide yolo mirror", [], "claude", "guide", "yolo", mirror);
-  for (const trust of ["unrecognised", undefined]) {
+  for (const trust of ["unrecognised", undefined, "Mechanic", "MECHANIC", "mechanic ", "yolo", ""]) {
+    const label = trust === undefined || trust === "unrecognised" ? String(trust) : JSON.stringify(trust);
     const args = ["claude", trust, "yolo", mirror];
-    add("mode", "trust " + trust, "plan", ...args);
-    add("permission", "trust " + trust, "cancel", ...args);
-    add("servers", "trust " + trust, [], ...args);
-    add("unknown Claude", "trust " + trust, "ask", trust);
+    add("mode", "trust " + label, "plan", ...args);
+    add("permission", "trust " + label, "cancel", ...args);
+    add("servers", "trust " + label, [], ...args);
+    add("mode", "opencode trust " + label, "plan", "opencode", trust);
+    add("unknown Claude", "trust " + label, "ask", trust);
   }
 
   for (const level of levels) for (const askFirst of [false, true]) {
@@ -261,6 +264,12 @@ function pinnedCases() {
   }
   for (const [name, rawInput] of secretInputs) add("touchesSecret field", name, true, { rawInput });
   add("touchesSecret field", "locations", true, { locations: [{ path: "~/.ssh/example" }] });
+  add("touchesSecret field", "ordinary path and secret location", true, {
+    rawInput: { path: "../ordinary" }, locations: [{ path: "~/.ssh/example" }],
+  });
+  for (const tool of ["grep", "glob"]) for (const path of ["/", "~", "~/Downloads"]) {
+    add("WhatsApp read", tool + " title ancestor " + path, true, { title: tool + " files", rawInput: { path } });
+  }
   for (const [id, name, rawInput] of whatsappInputs) add("WhatsApp read", id, true, { name, rawInput });
   add("WhatsApp read", "locations", true, { name: "read", locations: [{ path: "~/Downloads/WhatsApp/x" }] });
   add("WhatsApp read", "kind alone", true, { kind: "read", rawInput: { path: "~/Downloads/WhatsApp/x" } });
@@ -282,6 +291,11 @@ export const INVENTORY = [
   "mode / unknown-agent mechanic",
   "mode / trust unrecognised",
   "mode / trust undefined",
+  "mode / opencode trust undefined",
+  "mode / opencode trust unrecognised",
+  ...["Mechanic", "MECHANIC", "mechanic ", "yolo", ""].flatMap(trust =>
+    ["mode / trust", "mode / opencode trust", "permission / trust", "servers / trust", "unknown Claude / trust"]
+      .map(prefix => prefix + " " + JSON.stringify(trust))),
   ...["claude", "codex", "opencode", "unknown-agent"].flatMap(agent =>
     ["guide yolo", "guide ask", "guide undefined", "guide unrecognised",
       "mechanic yolo", "mechanic ask", "mechanic undefined", "mechanic unrecognised"]
@@ -316,6 +330,8 @@ export const INVENTORY = [
   "touchesSecret field / glob",
   "touchesSecret field / pattern",
   "touchesSecret field / include",
+  "touchesSecret field / command argv",
+  "touchesSecret field / ordinary path and secret location",
   "touchesSecret field / locations",
   "WhatsApp read / state",
   "WhatsApp read / downloads",
@@ -332,6 +348,7 @@ export const INVENTORY = [
   "WhatsApp read / glob ancestor /",
   "WhatsApp read / glob ancestor ~",
   "WhatsApp read / glob ancestor ~/Downloads",
+  ...["grep", "glob"].flatMap(tool => ["/", "~", "~/Downloads"].map(path => "WhatsApp read / " + tool + " title ancestor " + path)),
   "WhatsApp read / locations",
   "WhatsApp read / kind alone",
   "click only / herdr literal",
