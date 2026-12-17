@@ -3,14 +3,13 @@ status: draft
 issue: 247
 spec: spec/2026-12-16-247-declarative-keys.md
 coders:
-  1: codex   # independent: HM options, Lua generation, and flake.nix eval check pass on their own; Nix module + eval check → Codex
-  2: agy     # independent: README options table and migration note are docs-only; owner asked for Codex and agy in parallel
+  1: codex   # independent: the module change and its eval check pass on their own (`nix flake check`); Nix module logic → Codex
 tiers:
-  1: "standard — new Home Manager options, nixarchy/hyprland Lua file generation, and hm-companion-binds eval check in flake.nix"
-  2: "light — documentation only in README.md (options table and migration note)"
+  1: "standard — new Home Manager options and Lua generation in nix/hm-module.nix, with a new hm-companion-binds eval check"
+  2: "light — README.md only: options table, loader line for plain Hyprland, migration note; checked by grep"
 reviewers:
   - codex (plan)    # agent-team plan reviewer: step 1 is standard
-  - claude (diff)   # agent-team diff reviewer: Codex and agy implement, so a fresh Claude reviews the diff
+  - claude (diff)   # agent-team diff reviewer: Codex implements step 1, so a fresh Claude reviews the diff
 files:
   - plan/2026-12-16-247-declarative-keys.md
   - nix/hm-module.nix
@@ -21,90 +20,127 @@ dependencies: []
 
 # Plan: Declarative autostart and keys in the Home Manager module
 
-The approved spec, made self-contained:
+The approved spec, made self-contained.
 
-- **Module arguments (`nix/hm-module.nix:8`).** Accept `options` as well (`{ config, options ? { }, lib, pkgs, ... }:`).
-  - `hasNixarchy = options ? programs.nixarchy.plugins;` (matching `ai-mirror/flake.nix:299`).
-  - `hasAiMirror = options ? programs.ai-mirror.enable && config.programs.ai-mirror.enable;`
-- **New options under `services.nixi.companion` (`nix/hm-module.nix:137-263`):**
-  - `integration`: `enum [ "auto" "nixarchy" "hyprland" ]`, default `"auto"` (`"nixarchy"` if `hasNixarchy`, else `"hyprland"`).
-  - `autostart`: `bool`, default `true` — runs `nixi-companion show` at login.
-  - `keys`: each `nullOr str` (`null` disables that key alone):
-    - `toggle`: default `"SUPER + ALT + H"` → `nixi-companion`
-    - `listen`: default `"SUPER + ALT + SHIFT + S"` → `nixi-companion listen`
-    - `pushToTalk`: default `"CTRL + ALT + SPACE"` → `nixi-companion ptt-down` on press, `nixi-companion ptt-up` on release
-    - `cancel`: default `if hasAiMirror then config.programs.ai-mirror.killSwitch else "SUPER + SHIFT + ESCAPE"` → `nixi-companion cancel` (never `stop`)
-    - `sizeUp` / `sizeDown` / `sizeReset`: `"SUPER + CTRL + ALT + code:21"` / `:20` / `:19` → `nixi-companion size up|down|reset`
-    - `textUp` / `textDown` / `textReset`: `"SUPER + CTRL + ALT + SHIFT + code:21"` / `:20` / `:19` → `nixi-companion text up|down|reset`
-- **Generated file (`nix/hm-module.nix:418-484`).** Inside `lib.mkIf cfg.companion.enable`, write
-  `xdg.configFile."hypr/nixi-companion-binds.lua"` only when `cfg.companion.package != null` and at least one line is emitted.
-  - Every string goes through `builtins.toJSON`; header states the file is generated and overwritten on rebuild.
-  - Autostart: nixarchy `o.exec_on_start(<cmd>)`; hyprland `hl.on("hyprland.start", function() hl.exec_cmd(<cmd>) end)`.
-  - Ordinary keys (`toggle`, `listen`, `size*`, `text*`): nixarchy `o.bind(<key>, <desc>, <cmd>)`; hyprland `hl.bind(<key>, hl.dsp.exec_cmd(<cmd>))`.
-  - Push-to-talk: nixarchy `o.bind_hold(<key>, "Nixi: talk", <ptt-down>, "Nixi: send", <ptt-up>)`; hyprland press + release bind (verify exact release option key against Hyprland's Lua API before writing).
-  - Cancel (both modes): `hl.bind(<key>, hl.dsp.exec_cmd(<cancel>), { locked = true })` — plain `hl.bind`, never `o.rebind` (which would unbind ai-mirror's kill switch).
-  - Never writes `bindings.lua` or `hyprland.conf`. Existing `peers.json`, `shared.json`, `echoCancel`, theme hook, `nixiCompanionRestart`, and `commandDone` stay unchanged.
-- **Docs.** Update `README.md` in this repo with the new options and migration note; `nixoarchy-snowflake/README.md` step 4 is a separate repo and goes in Post-merge.
+**Module arguments (`nix/hm-module.nix:8`).**
+- Take `options` too, with a default: `{ config, options ? { }, lib, pkgs, ... }:`. The `hm-module-eval` check
+  (`flake.nix:95`) applies the module directly without `options`; the default keeps it working.
+- `hasNixarchy = options ? programs.nixarchy.plugins;` (as `ai-mirror/flake.nix:299`).
+- `hasAiMirror = (options ? programs.ai-mirror.enable) && config.programs.ai-mirror.enable;`
+
+**New options under `services.nixi.companion` (`nix/hm-module.nix:137-263`).**
+- `integration`: `enum [ "auto" "nixarchy" "hyprland" ]`, default `"auto"`. `auto` is `nixarchy` when `hasNixarchy`,
+  else `hyprland`. An explicit `"nixarchy"` without `hasNixarchy` fails an assertion (as `ai-mirror/flake.nix:340`).
+- `autostart`: `bool`, default `true`. Runs `nixi-companion show` at login.
+- `keys.<name>`: each `nullOr str`; `null` turns that key off alone.
+
+| Key | Default | Runs `nixi-companion …` |
+|---|---|---|
+| `toggle` | `SUPER + ALT + H` | (no argument) |
+| `listen` | `SUPER + ALT + SHIFT + S` | `listen` |
+| `pushToTalk` | `CTRL + ALT + SPACE` | `ptt-down` on press, `ptt-up` on release |
+| `cancel` | `config.programs.ai-mirror.killSwitch` when `hasAiMirror`, else `SUPER + SHIFT + ESCAPE` | `cancel`, never `stop` |
+| `sizeUp` / `sizeDown` / `sizeReset` | `SUPER + CTRL + ALT + code:21` / `:20` / `:19` | `size up` / `size down` / `size reset` |
+| `textUp` / `textDown` / `textReset` | `SUPER + CTRL + ALT + SHIFT + code:21` / `:20` / `:19` | `text up` / `text down` / `text reset` |
+
+**The generated file (inside `lib.mkIf cfg.companion.enable`, `nix/hm-module.nix:418`).**
+- `xdg.configFile."hypr/nixi-companion-binds.lua"`, written only when `cfg.companion.package != null` and at least
+  one line is emitted. The whole module already sits under `services.nixi.enable` (`nix/hm-module.nix:356`).
+- Every string goes through `builtins.toJSON`; commands use `${package}/bin/nixi-companion`. A header says the file
+  is generated and overwritten on rebuild.
+- Autostart: nixarchy `o.exec_on_start(<cmd>)`; hyprland
+  `hl.on("hyprland.start", function() hl.exec_cmd(<cmd>) end)`.
+- Ordinary keys: nixarchy `o.bind(<key>, "Nixi: <what>", <cmd>)`; hyprland `hl.bind(<key>, hl.dsp.exec_cmd(<cmd>))`.
+- Push-to-talk: nixarchy `o.bind_hold(<key>, "Nixi: talk", <ptt-down>, "Nixi: send", <ptt-up>)`
+  (Omarchy `default/hypr/helpers.lua:253-262`); hyprland `hl.bind(<key>, hl.dsp.exec_cmd(<ptt-down>))` plus
+  `hl.bind(<key>, hl.dsp.exec_cmd(<ptt-up>), { release = true })`, the flag already in use at
+  `~/.config/hypr/bindings.lua:173`.
+- Cancel, both modes: `hl.bind(<key>, hl.dsp.exec_cmd(<cancel>), { locked = true })`. Never `o.rebind`: it unbinds
+  first (`helpers.lua:179-182`) and would remove ai-mirror's kill switch.
+- Unchanged: `peers.json`, `shared.json`, `echoCancel`, the theme hook, `nixiCompanionRestart`, `commandDone`. The
+  module never writes `bindings.lua`, `hyprland.lua` or `hyprland.conf`.
+
+**Loading (owner decisions 2026-12-17).**
+- nixarchy loads the file automatically through one optional require in its store `hyprland.lua`. That is a
+  separate nixarchy issue and PR (Post-merge 1), not part of this repo's diff. It also adds `hypr.ai-mirror-binds`.
+- Plain Hyprland: the README documents `require("nixi-companion-binds")` for the user's own `hyprland.lua`.
+- `require` caches by module name, so a hand-written `pcall(require, "hypr.nixi-companion-binds")` line and
+  nixarchy's loader together load the file once.
 
 ## Done when
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 With `services.nixi.companion.enable = true` (and `package` set), companion starts at login with no hand edits to `bindings.lua` or `hyprland.conf` | `hm-companion-binds` eval check (`o.exec_on_start` / `hl.on("hyprland.start", ...)`) + desk check on p620 (log out and in) | post-merge |
-| O2 After a rebuild, working default keys exist for show/hide, listen, push-to-talk (press/release), and cancel (`nixi-companion cancel`, never `stop`) | `hm-companion-binds` eval check + desk check on p620 (`hyprctl binds -j` and pressing each key) | post-merge |
-| O3 Autostart and each key are separate options that can be changed or turned off | `hm-companion-binds` eval check (`autostart = false`, single key `null` or custom string, all off → no file) | pre-merge |
-| O4 Binds live in their own generated Lua file; the module never writes `bindings.lua` or `hyprland.conf` | `hm-companion-binds` eval check asserting only `hypr/nixi-companion-binds.lua` is added for binds | pre-merge |
-| O5 Owner's `nixos_config` can drop its own `nixi-companion-binds.lua` without losing a key; migration note says how | migration note in `README.md` + desk check on p620 after `nixos_config` drops its file (no duplicate error, all keys work) | post-merge |
+| O1 On nixarchy the companion starts at login and its keys work with no hand edits, fresh home too; plain Hyprland needs one documented line | `hm-companion-binds` (autostart lines per mode) + the nixarchy loader PR's check + p620 login with the hand-written line removed | post-merge |
+| O2 Working default keys for show/hide, listen, push-to-talk on press and release, and cancel (`cancel`, never `stop`) | `hm-companion-binds` (every default key, `bind_hold`, `release = true`, `locked = true`, no `stop`) + p620 `hyprctl binds -j` and pressing each key | post-merge |
+| O3 Autostart and each key are separate options that can be changed or turned off | `hm-companion-binds` (`autostart = false`, one key `null`, one key custom, all off → no file) | pre-merge |
+| O4 The binds live in their own generated file; the module never writes the user's Hyprland files | `hm-companion-binds` (`xdg.configFile` names with binds on minus binds off is exactly `hypr/nixi-companion-binds.lua`) | pre-merge |
+| O5 The owner's nixos_config can drop its own file without losing a key; a migration note says how | README migration note + p620 rebuild after nixos_config drops `home.file.".config/hypr/nixi-companion-binds.lua"` | post-merge |
 
 ## Steps
 
-1. Eval check and Home Manager module (`flake.nix`, `nix/hm-module.nix`):
-   - Write `hm-companion-binds` in `flake.nix` first (next to `hm-companion-peers` at `flake.nix:117-163`) and show it failing (red):
-     - Evaluate with `programs.nixarchy.plugins` present (`auto` → `nixarchy`): asserts `o.exec_on_start`, `o.bind` for toggle/listen/size*/text*, `o.bind_hold` for `ptt-down`/`ptt-up`, `hl.bind(..., { locked = true })` with `nixi-companion cancel` (and never `nixi-companion stop` or `o.rebind`), and that `bindings.lua` and `hyprland.conf` are absent.
-     - Evaluate with `programs.ai-mirror = { enable = true; killSwitch = "SUPER + ALT + K"; }`: asserts `cancel` follows `killSwitch`.
-     - Evaluate without `programs.nixarchy.plugins` (`auto` → `hyprland`): asserts `hl.on("hyprland.start", ...)`, `hl.bind` for ordinary keys, press+release binds for push-to-talk, and `hl.bind(..., { locked = true })` for cancel.
-     - Evaluate with `autostart = false`, one key set to `null`, one key customised → asserts each changes alone; all off → `hypr/nixi-companion-binds.lua` absent.
-   - `nix/hm-module.nix:8`: change module args to `{ config, options ? { }, lib, pkgs, ... }:` and compute `hasNixarchy`, `hasAiMirror`, and resolved `integration`.
-   - `nix/hm-module.nix:137-263`: add `integration`, `autostart`, and `keys.*` options under `options.services.nixi.companion`.
-   - `nix/hm-module.nix:418-484`: generate `xdg.configFile."hypr/nixi-companion-binds.lua"` inside `lib.mkIf cfg.companion.enable` when `cfg.companion.package != null && lines != []`.
-   - Verify by `nix build .#checks.x86_64-linux.hm-companion-binds --no-link` and `nix flake check --print-build-logs`.
-   Deps: none
+1. `nix/hm-module.nix` and `flake.nix`: add the arguments, options, assertion and generated file above, and a new
+   check `hm-companion-binds` next to `hm-companion-peers` (`flake.nix:117-163`) → verify by
+   `nix build .#checks.x86_64-linux.hm-companion-binds` and `nix flake check`.
+   Deps: none.
    Traps:
-   - `flake.nix:95-99` (`hm-module-eval`) calls `self.homeModules.default` without an `options` argument: keep `options ? { }` defaulted so `hm-module-eval` keeps evaluating.
-   - Verify the exact plain-Hyprland Lua release bind option name (e.g. `{ release = true }`) against Hyprland's Lua API before writing that line.
-   - Cancel must use plain `hl.bind` with `{ locked = true }`, never `o.rebind`, and must invoke `nixi-companion cancel`, never `stop`.
-   - Ship `nixoarchy-snowflake` #192 before deploying this to p620 so `nixi-companion cancel` exists.
-   Skills: none
-
-2. Documentation and migration note (`README.md`):
-   - `README.md:86-112`: add `services.nixi.companion.integration`, `autostart`, and `keys.*` to the options table and add a migration note under "The snowflake companion" explaining how configs that generate their own `hypr/nixi-companion-binds.lua` (such as `nixos_config` `omarchy-nixi-companion.nix`) should drop their own `xdg.configFile."hypr/nixi-companion-binds.lua"`, keep `pcall(require, "hypr.nixi-companion-binds")`, and set any non-default keys under `services.nixi.companion.keys`.
-   - Verify by `nix flake check --print-build-logs`.
-   Deps: none
-   Traps: none
-   Skills: none
+   - The existing fixture declares `programs` as one opaque option, so `options ? programs.nixarchy.plugins` is
+     always false there. The new check uses its own eval helper that declares `programs.nixarchy.plugins`,
+     `programs.ai-mirror.enable` and `programs.ai-mirror.killSwitch` as real nested options, and one variant without
+     them, so both detection paths run.
+   - Cases the check must cover, each asserting on the generated text:
+     - nixarchy detected + `auto`: `o.exec_on_start`, `o.bind`, `o.bind_hold`, cancel `hl.bind … locked = true`.
+     - nixarchy detected + explicit `integration = "hyprland"`: `hl.` forms only, no `o.` (so `auto` can't mask it).
+     - no nixarchy + `auto`: `hl.on("hyprland.start"`, and `{ release = true }` on the `ptt-up` bind.
+     - ai-mirror on with `killSwitch = "SUPER + F12"`: cancel uses it.
+     - `autostart = false`; `keys.listen = null`; `keys.toggle = "SUPER + N"`: each changes alone.
+     - all keys `null` and `autostart = false`: no `hypr/nixi-companion-binds.lua` attribute.
+     - `companion.enable = false`: no file.
+     - `package = null`: the existing assertion is false, and no file.
+     - O4: `attrNames xdg.configFile` with binds on minus binds off = `[ "hypr/nixi-companion-binds.lua" ]`.
+     - No generated text runs `nixi-companion stop`.
+   - Keep `options ? { }`: `hm-module-eval` (`flake.nix:95`) calls the module without it.
+   - Never `o.rebind`. Strings only through `builtins.toJSON`.
+   Skills: nix-language, home-manager.
+2. `README.md`, the companion section (`README.md:89-111`): the options table; that nixarchy loads the file once its
+   nixarchy pin includes the loader; the one `require("nixi-companion-binds")` line for plain Hyprland; that both
+   `services.nixi.enable` and `services.nixi.companion.enable` are needed; the migration note (remove your own
+   `home.file.".config/hypr/nixi-companion-binds.lua"` or `xdg.configFile."hypr/nixi-companion-binds.lua"`, keep a
+   hand-written `pcall(require, …)` line until your nixarchy has the loader, move non-default keys to
+   `services.nixi.companion.keys`) → verify by
+   `for k in toggle listen pushToTalk cancel sizeUp textUp autostart integration 'require("nixi-companion-binds")' home.file; do grep -qF "$k" README.md || echo "missing $k"; done`
+   printing nothing.
+   Deps: 1 (option names).
+   Traps: none.
+   Skills: none.
 
 ## Post-merge
 
-1. Follow-up docs PR in `nixoarchy-snowflake`: update `README.md:126-165` (step 4) to describe the generated file, the single `pcall(require, "hypr.nixi-companion-binds")` line, and how to override or disable keys.
-2. Ensure `nixoarchy-snowflake` #192 (`nixi-companion cancel`) is merged and bumped in `nixos_config`.
-3. In `nixos_config`: bump `nixi` (`nixi-nixarchy`) to the merge commit and remove the duplicate `xdg.configFile."hypr/nixi-companion-binds.lua"` from `hosts/common/nixos/omarchy-nixi-companion.nix` (keeping `pcall(require, ...)`). Open PR, wait for CI, merge.
-4. Deploy p620 from a clean worktree (copy the uncommitted `~/.config/nixos` `nixarchy-theme.nix` in). Announce on the agent bus before and after.
-5. Desk checks on p620:
-   - **O5:** rebuild succeeds with no duplicate-file error.
-   - **O1:** log out and in; companion starts automatically.
-   - **O2:** `hyprctl binds -j` lists all default keys; test toggle, listen, push-to-talk, cancel, size, and text keys.
-6. Tick O1, O2, and O5 on #247's issue checklist and close #247. razer follows via p620; p510 needs the owner's OK.
+1. nixarchy: open an issue and a routine single-file plan for the two optional requires in
+   `pkgs/omarchy/default.nix` (after the Hyprforge line at `:2322`, same `--replace-fail` style):
+   `hypr.nixi-companion-binds` and `hypr.ai-mirror-binds`. Its check: the built store `hyprland.lua` contains both
+   lines. That task gets its own approvals.
+2. nixoarchy-snowflake README step 4 (`README.md:126-165`): point to the module's keys and drop the hand-written
+   steps. Separate small PR.
+3. nixos_config: bump the nixi input, delete `home.file.".config/hypr/nixi-companion-binds.lua"` from
+   `hosts/common/nixos/omarchy-nixi-companion.nix:171-184` and the #192 cancel bind (the module now emits it), keep
+   the `pcall` line in `~/.config/hypr/bindings.lua`. Merge via PR.
+4. Deploy p620 from a clean worktree at origin/main as before (closure diff, agent-bus announce, switch), then check
+   `hyprctl configerrors` is empty, `hyprctl binds -j` lists every Nixi key once, and each key works (O2, O5).
+5. After the nixarchy loader reaches p620's pin: remove the hand-written `pcall` line, reload, and confirm the keys
+   still load and the companion autostarts on the next login (O1).
+6. razer via p620 when the owner says. p510 needs the owner's OK.
 
 ## Tests
 
-- `nix build .#checks.x86_64-linux.hm-companion-binds --no-link`
-- `nix flake check --print-build-logs`
-- `nix shell --inputs-from . nixpkgs#nodejs -c bash -c 'cd bridge && npm ci --no-audit --no-fund && node --test ./*.test.js'`
+- `nix build .#checks.x86_64-linux.hm-companion-binds` → builds.
+- `nix flake check` → passes, `hm-companion-peers` and `hm-module-eval` included.
+- The step 2 grep loop → prints nothing.
 
 ## Rollback
 
-- Revert the merge commit in `nixi-nixarchy`.
-- Revert the `nixi` bump and restore `nixi-companion-binds.lua` in `nixos_config` `omarchy-nixi-companion.nix`.
+- Revert the merge commit here. Before Post-merge 3 nothing changes on any host. After it, revert the nixos_config
+  PR to restore its own file.
 
 ## Deviations
 
@@ -113,3 +149,11 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- codex-plan r1: 6 findings
+- codex-plan r1 F1 [blocker] O1 has no loading path on a fresh home, and the parent services.nixi.enable gate is unmentioned => fixed (spec reopened with the nixarchy loader, ae154db; step 2 documents both switches)
+- codex-plan r1 F2 Migration names xdg.configFile, but the owner's config uses home.file => fixed (spec ae154db; step 2 and Post-merge 3)
+- codex-plan r1 F3 Plain-Hyprland release flag left open until implementation => fixed (`{ release = true }` in spec ae154db; step 1 case)
+- codex-plan r1 F4 Deploy copies an uncommitted theme file outside the reviewed commits => rejected: the copy only keeps p620's live theme unchanged (owner rule); none of this plan's checks depend on it, and Post-merge 4 no longer names it
+- codex-plan r1 F5 Step 1 can pass with broken behaviour (auto only, missing guards, no O4 path-set diff, opaque programs fixture) => fixed (step 1 cases and trap)
+- codex-plan r1 F6 Step 2 has no check for its deliverable => fixed (step 2 grep loop)
