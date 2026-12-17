@@ -75,4 +75,8 @@ None yet.
 
 ## Evidence
 
+- 1: `cd bridge && npm ci --no-audit --no-fund && node --test ./images-bridge.test.js` → pass 9, fail 0 (three runs); `node --test` → 345 pass, 0 fail
+- 1 red: `cd bridge && node --test ./images-bridge.test.js` with only the fake's flood timing changed → pass 8, fail 1 (three runs out of three)
+- O1: `cd bridge && node --test ./images-bridge.test.js` → pass 9, fail 0
+
 ## Review triage
