@@ -145,7 +145,23 @@ needs to change.
 
 ## Deviations
 
+- Step 1 and step 2 are `standard`, so the plan asks for no red run. The manager asked for test-first, so both
+  were run red before the change and the results are under Evidence. No change to the design or the files.
+- The whole suite was run as `node --test` (the manager's command) and not as `node --test ./*.test.js`. Both
+  pick up the same test files; 360 tests ran.
+
 ## Evidence
+
+- 1 red: `cd bridge && npm ci --no-audit --no-fund && node --test ./desktop-tool.test.js`, before
+  `desktop-tool.js` existed → `Error [ERR_MODULE_NOT_FOUND]: Cannot find module '…/bridge/desktop-tool.js'`.
+- 1: `cd bridge && node --test ./desktop-tool.test.js` → `tests 5`, `pass 5`, `fail 0`.
+- 2 red: `cd bridge && node --test ./desktop-bridge.test.js`, with the fake-agent cases added and `bridge.js`
+  unchanged → `tests 10`, `pass 7`, `fail 3`. The three failures are the input call (`'absent', 'absent'`
+  where `true, true` is expected), the streamed clipboard write, and the Guide case that requires a `pending`
+  event with `desktop === true`. The seven negative cases already pass, as they must.
+- 2: `cd bridge && node --test ./desktop-tool.test.js ./desktop-bridge.test.js` → `tests 15`, `pass 15`,
+  `fail 0`. Then `cd bridge && node --test` → `tests 360`, `pass 360`, `fail 0`, `cancelled 0`, `skipped 0`,
+  with no existing test file changed. Node v24.22.3.
 
 ## Review triage
 
