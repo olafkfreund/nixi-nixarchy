@@ -162,6 +162,130 @@
           assert !(builtins.tryEval (builtins.deepSeq inStore.xdg.configFile."nixi-companion/peers.json".text true)).success;
           pkgs.runCommand "nixi-hm-companion-peers" { } "touch $out";
 
+        hm-companion-binds =
+          let
+            inherit (nixpkgs) lib;
+            package = lib.makeOverridable (_: pkgs.hello) { };
+            eval = integrations: extra: (lib.evalModules {
+              modules = [
+                self.homeModules.default
+                {
+                  options = {
+                    assertions = lib.mkOption { type = lib.types.listOf lib.types.raw; default = [ ]; };
+                    home = lib.mkOption { type = lib.types.lazyAttrsOf lib.types.raw; default = { }; };
+                    programs = {
+                      bash.initExtra = lib.mkOption { type = lib.types.lines; default = ""; };
+                      zsh.initContent = lib.mkOption { type = lib.types.lines; default = ""; };
+                    } // lib.optionalAttrs integrations {
+                      nixarchy.plugins = lib.mkOption { type = lib.types.attrs; default = { }; };
+                      ai-mirror.enable = lib.mkEnableOption "ai-mirror";
+                      ai-mirror.killSwitch = lib.mkOption { type = lib.types.str; default = "SUPER + F12"; };
+                    };
+                    systemd = lib.mkOption { type = lib.types.lazyAttrsOf (lib.types.lazyAttrsOf lib.types.raw); default = { }; };
+                    xdg = lib.mkOption { type = lib.types.lazyAttrsOf (lib.types.attrsOf lib.types.raw); default = { }; };
+                  };
+                  config._module.args.pkgs = pkgs;
+                  config.services.nixi = {
+                    enable = true;
+                    agents = [ ];
+                    companion = {
+                      enable = lib.mkDefault true;
+                      package = lib.mkDefault package;
+                    };
+                  };
+                }
+                extra
+              ];
+            }).config;
+            withNixarchy = eval true;
+            plain = companion: eval false { services.nixi.companion = companion; };
+            path = "hypr/nixi-companion-binds.lua";
+            hasFile = cfg: builtins.hasAttr path cfg.xdg.configFile;
+            text = cfg: cfg.xdg.configFile.${path}.text;
+            lines = cfg: lib.splitString "\n" (text cfg);
+            auto = withNixarchy { };
+            nixarchy = withNixarchy { services.nixi.companion.integration = "nixarchy"; };
+            hyprland = plain { };
+            forcedHyprland = withNixarchy { services.nixi.companion.integration = "hyprland"; };
+            mirror = withNixarchy {
+              programs.ai-mirror = { enable = true; killSwitch = "SUPER + F12"; };
+            };
+            noAutostart = plain { autostart = false; };
+            noListen = plain { keys.listen = null; };
+            customToggle = plain { keys.toggle = "SUPER + N"; };
+            off = plain {
+              autostart = false;
+              keys = lib.genAttrs (builtins.attrNames hyprland.services.nixi.companion.keys) (_: null);
+            };
+            missingPackage = plain { package = null; };
+            badNixarchy = plain { integration = "nixarchy"; };
+            failed = option: cfg: builtins.any
+              (a: !a.assertion && lib.hasInfix "services.nixi.companion.${option}" a.message)
+              cfg.assertions;
+            cmd = command: builtins.toJSON ("${pkgs.hello}/bin/nixi-companion" + lib.optionalString (command != "") " ${command}");
+            dispatch = command: "hl.dsp.exec_cmd(${cmd command})";
+            hyprBind = chord: command: ''hl.bind(${builtins.toJSON chord}, ${dispatch command})'';
+            cancel = chord: ''hl.bind(${builtins.toJSON chord}, ${dispatch "cancel"}, { locked = true })'';
+            show = ''hl.on("hyprland.start", function() hl.exec_cmd(${cmd "show"}) end)'';
+            ptt = "CTRL + ALT + SPACE";
+            pttDown = hyprBind ptt "ptt-down";
+            pttUp = ''hl.bind(${builtins.toJSON ptt}, ${dispatch "ptt-up"}, { release = true })'';
+            chords = [
+              { chord = "SUPER + ALT + H"; command = ""; }
+              { chord = "SUPER + ALT + SHIFT + S"; command = "listen"; }
+              { chord = "SUPER + CTRL + ALT + code:21"; command = "size up"; }
+              { chord = "SUPER + CTRL + ALT + code:20"; command = "size down"; }
+              { chord = "SUPER + CTRL + ALT + code:19"; command = "size reset"; }
+              { chord = "SUPER + CTRL + ALT + SHIFT + code:21"; command = "text up"; }
+              { chord = "SUPER + CTRL + ALT + SHIFT + code:20"; command = "text down"; }
+              { chord = "SUPER + CTRL + ALT + SHIFT + code:19"; command = "text reset"; }
+            ];
+            protected = [ "hypr/bindings.lua" "hypr/hyprland.lua" "hypr/hyprland.conf" ];
+            untouched = cfg: builtins.all
+              (name:
+                !(builtins.hasAttr name cfg.xdg.configFile)
+                && !(builtins.hasAttr ".config/${name}" cfg.home.file)
+              )
+              protected;
+          in
+          assert builtins.all (cfg: builtins.all (a: a.assertion) cfg.assertions) [ auto nixarchy hyprland forcedHyprland ];
+          assert text nixarchy == text auto;
+          assert failed "integration" badNixarchy;
+          assert text forcedHyprland == text hyprland;
+          assert !(lib.hasInfix "o." (text hyprland));
+          assert builtins.elem "o.exec_on_start(${cmd "show"})" (lines auto);
+          assert builtins.elem ''o.bind_hold(${builtins.toJSON ptt}, "Nixi: talk", ${cmd "ptt-down"}, "Nixi: send", ${cmd "ptt-up"})'' (lines auto);
+          assert builtins.elem show (lines hyprland);
+          assert builtins.filter (lib.hasPrefix "hl.bind(${builtins.toJSON ptt},") (lines hyprland) == [ pttDown pttUp ];
+          assert builtins.all
+            ({ chord, command }:
+              assert lib.assertMsg
+                (builtins.any
+                  (line:
+                    lib.hasPrefix ''o.bind(${builtins.toJSON chord}, "Nixi: '' line
+                    && lib.hasSuffix '', ${cmd command})'' line
+                  )
+                  (lines auto)) "nixarchy chord ${chord} must run nixi-companion ${command}";
+              lib.assertMsg (builtins.elem (hyprBind chord command) (lines hyprland))
+                "Hyprland chord ${chord} must run nixi-companion ${command}"
+            )
+            chords;
+          assert builtins.all (cfg: builtins.elem (cancel "SUPER + SHIFT + ESCAPE") (lines cfg)) [ auto hyprland ];
+          assert lines mirror == map (line: if line == cancel "SUPER + SHIFT + ESCAPE" then cancel "SUPER + F12" else line) (lines auto);
+          assert lines noAutostart == builtins.filter (line: line != show) (lines hyprland);
+          assert lines noListen == builtins.filter (line: line != hyprBind "SUPER + ALT + SHIFT + S" "listen") (lines hyprland);
+          assert lines customToggle == map (line: if line == hyprBind "SUPER + ALT + H" "" then hyprBind "SUPER + N" "" else line) (lines hyprland);
+          assert !(hasFile off);
+          assert !(hasFile (plain { enable = false; }));
+          assert failed "package" missingPackage && !(hasFile missingPackage);
+          assert lib.subtractLists (builtins.attrNames off.xdg.configFile) (builtins.attrNames hyprland.xdg.configFile) == [ path ];
+          assert builtins.all untouched [ hyprland off ];
+          assert builtins.all
+            (cfg:
+              !(lib.hasInfix "nixi-companion stop" (text cfg)) && !(lib.hasInfix "o.rebind" (text cfg))
+            ) [ auto nixarchy hyprland forcedHyprland mirror noAutostart noListen customToggle ];
+          pkgs.runCommand "nixi-hm-companion-binds" { } "touch $out";
+
         hm-companion-whatsapp =
           let
             eval = package: (nixpkgs.lib.evalModules {

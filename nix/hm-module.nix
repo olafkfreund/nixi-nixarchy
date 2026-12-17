@@ -5,10 +5,19 @@
 # at runtime (the learning state, LEARNED.md, the fetched manual) stays a plain
 # mutable directory under ~/.local/share/nixi.
 self:
-{ config, lib, pkgs, ... }:
+{ config, options ? { }, lib, pkgs, ... }:
 
 let
   cfg = config.services.nixi;
+  hasNixarchy = options ? programs.nixarchy.plugins;
+  hasAiMirror = (options ? programs.ai-mirror.enable) && config.programs.ai-mirror.enable;
+  nixarchyBinds = cfg.companion.integration == "nixarchy"
+    || (cfg.companion.integration == "auto" && hasNixarchy);
+  companionKey = default: action: lib.mkOption {
+    type = lib.types.nullOr lib.types.str;
+    inherit default;
+    description = "Hyprland chord to ${action}. Set to null to disable this binding.";
+  };
   pluginId = "io.github.olafkfreund.nixi";
 
   # The agents' ACP adapters come from the USER's pkgs, so the unfree decision
@@ -137,6 +146,35 @@ in
     companion = {
       enable = lib.mkEnableOption
         "the snowflake desktop companion (a Void fork), driven through Nixi's bridge";
+
+      integration = lib.mkOption {
+        type = lib.types.enum [ "auto" "nixarchy" "hyprland" ];
+        default = "auto";
+        description = "Lua binding API to use. Auto uses nixarchy when its Home Manager module is present and Hyprland otherwise.";
+      };
+
+      autostart = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Show the companion when Hyprland starts.";
+      };
+
+      keys = {
+        toggle = companionKey "SUPER + ALT + H" "toggle the companion";
+        listen = companionKey "SUPER + ALT + SHIFT + S" "start listening";
+        pushToTalk = companionKey "CTRL + ALT + SPACE" "talk on press and send on release";
+        cancel = (companionKey
+          (if hasAiMirror then config.programs.ai-mirror.killSwitch else "SUPER + SHIFT + ESCAPE")
+          "cancel the current action") // {
+          defaultText = lib.literalExpression ''if programs.ai-mirror.enable then programs.ai-mirror.killSwitch else "SUPER + SHIFT + ESCAPE"'';
+        };
+        sizeUp = companionKey "SUPER + CTRL + ALT + code:21" "increase the companion size";
+        sizeDown = companionKey "SUPER + CTRL + ALT + code:20" "decrease the companion size";
+        sizeReset = companionKey "SUPER + CTRL + ALT + code:19" "reset the companion size";
+        textUp = companionKey "SUPER + CTRL + ALT + SHIFT + code:21" "increase the text size";
+        textDown = companionKey "SUPER + CTRL + ALT + SHIFT + code:20" "decrease the text size";
+        textReset = companionKey "SUPER + CTRL + ALT + SHIFT + code:19" "reset the text size";
+      };
 
       whatsapp = {
         enable = lib.mkEnableOption "the Nixi WhatsApp bridge";
@@ -419,7 +457,11 @@ in
       assertions = [{
         assertion = cfg.companion.package != null;
         message = "services.nixi.companion.package must be set: the companion is not in nixpkgs (see its option description).";
-      }] ++ lib.optional (cfg.companion.peers != [ ] && cfg.companion.peerTokenFile == null) {
+      }
+        {
+          assertion = cfg.companion.integration != "nixarchy" || hasNixarchy;
+          message = "services.nixi.companion.integration = \"nixarchy\" requires the nixarchy Home Manager module.";
+        }] ++ lib.optional (cfg.companion.peers != [ ] && cfg.companion.peerTokenFile == null) {
         assertion = false;
         message = "services.nixi.companion.peerTokenFile must be set when services.nixi.companion.peers is not empty.";
       };
@@ -432,6 +474,48 @@ in
       xdg.configFile."nixi-companion/shared.json" = lib.mkIf (cfg.companion.settings != { }) {
         text = builtins.toJSON cfg.companion.settings;
       };
+      xdg.configFile."hypr/nixi-companion-binds.lua" =
+        let
+          inherit (cfg.companion) keys;
+          lua = builtins.toJSON;
+          cmd = suffix: lua ("${companionPkg}/bin/nixi-companion" + suffix);
+          dispatch = suffix: "hl.dsp.exec_cmd(${cmd suffix})";
+          bind = key: label: suffix: lib.optional (key != null) (
+            if nixarchyBinds then "o.bind(${lua key}, ${lua "Nixi: ${label}"}, ${cmd suffix})"
+            else "hl.bind(${lua key}, ${dispatch suffix})"
+          );
+          lines =
+            lib.optional cfg.companion.autostart
+              (
+                if nixarchyBinds then "o.exec_on_start(${cmd " show"})"
+                else "hl.on(${lua "hyprland.start"}, function() hl.exec_cmd(${cmd " show"}) end)"
+              )
+            ++ bind keys.toggle "toggle" ""
+            ++ bind keys.listen "listen" " listen"
+            ++ lib.optionals (keys.pushToTalk != null) (
+              let key = lua keys.pushToTalk; in
+              if nixarchyBinds then [
+                "o.bind_hold(${key}, ${lua "Nixi: talk"}, ${cmd " ptt-down"}, ${lua "Nixi: send"}, ${cmd " ptt-up"})"
+              ] else [
+                "hl.bind(${key}, ${dispatch " ptt-down"})"
+                "hl.bind(${key}, ${dispatch " ptt-up"}, { release = true })"
+              ]
+            )
+            # Keep ai-mirror's kill switch on the same chord.
+            ++ lib.optional (keys.cancel != null) "hl.bind(${lua keys.cancel}, ${dispatch " cancel"}, { locked = true })"
+            ++ bind keys.sizeUp "size up" " size up"
+            ++ bind keys.sizeDown "size down" " size down"
+            ++ bind keys.sizeReset "size reset" " size reset"
+            ++ bind keys.textUp "text up" " text up"
+            ++ bind keys.textDown "text down" " text down"
+            ++ bind keys.textReset "text reset" " text reset";
+        in
+        lib.mkIf (cfg.companion.package != null && lines != [ ]) {
+          text = ''
+            -- Generated by Home Manager. Edits are overwritten on rebuild.
+            ${lib.concatStringsSep "\n" lines}
+          '';
+        };
       xdg.configFile."pipewire/pipewire.conf.d/61-nixi-echo-cancel.conf" = lib.mkIf cfg.companion.echoCancel.enable {
         text = ''
           # Generated by services.nixi.companion.echoCancel. Edits are overwritten.
