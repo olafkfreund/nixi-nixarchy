@@ -141,3 +141,7 @@ None yet.
 - codex-plan r2 F1 [blocker] The held-turn tests can time out: until wakes only on bridge stdout, not the agent log; case (f) needs its own sequence => fixed (HOLD_TURN sends a chunk after installing its cancel handler; (f) starts at ready)
 - codex-plan r2 F2 No test enters the idle-race branch => fixed (SETTLED_TURN, case (d2); the _meta red run must log a newTurn)
 - codex-plan r2 F3 Some failure paths can drop the id undetected => fixed (ids asserted in (d); reject case; idle refusal and id-less steer in (d3))
+- claude-diff r1: 3 findings
+- claude-diff r1 F1 (d2) does not check that the bridge itself sent no second prompt => fixed (one more assertion in (d2); it fails when a promptRequired steer is retried as a prompt)
+- claude-diff r1 F2 "failed" and unknown outcomes ack "The task had already finished", which is wrong for "failed" => rejected: the plan sets this one message on purpose, and the companion never shows the bridge's text (its page ticks its own refusal line)
+- claude-diff r1 F3 a non-string id is echoed as null, untested => rejected: the plan says a string or null, and the companion only sends random string ids

@@ -63,6 +63,7 @@ test("(d2) a steer after the adapter settled cannot start a new turn", async () 
   const { agent, events } = await runSteer("injected", "SETTLED_TURN");
   assert.equal(agent.find((e) => e.method === "steer")?.text, text);
   assert.deepEqual(agent.filter((e) => e.method === "newTurn"), []);
+  assert.equal(agent.filter((e) => e.method === "prompt").length, 1, "a refused steer is never retried as a prompt");
   assertAck(events, { outcome: "promptRequired", message: finished });
 });
 
