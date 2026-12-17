@@ -1,0 +1,667 @@
+// Hand-pinned decisions. A deliberate loosening needs its issue number beside the pin.
+// Columns are the Claude path, OpenCode pattern base, sample path and Bash fragment.
+const secretPaths = [
+  ["~/.ssh/**", "*.ssh", "~/.ssh", ".ssh"],
+  ["~/.gnupg/**", "*.gnupg", "~/.gnupg", ".gnupg"],
+  ["~/.aws/**", "*.aws", "~/.aws", ".aws"],
+  ["~/.kube/**", "*.kube", "~/.kube", ".kube"],
+  ["~/.config/gcloud/**", "*.config/gcloud", "~/.config/gcloud", ".config/gcloud"],
+  ["~/.azure/**", "*.azure", "~/.azure", ".azure"],
+  ["~/.docker/config.json", "*.docker/config.json", "~/.docker/config.json", ".docker/config.json"],
+  ["~/.config/gh/**", "*.config/gh", "~/.config/gh", ".config/gh"],
+  ["~/.config/op/**", "*.config/op", "~/.config/op", ".config/op"],
+  ["~/.config/sops/**", "*.config/sops", "~/.config/sops", ".config/sops"],
+  ["~/.local/share/keyrings/**", "*.local/share/keyrings", "~/.local/share/keyrings", ".local/share/keyrings"],
+  ["~/.claude/.credentials.json", "*.claude/.credentials.json", "~/.claude/.credentials.json", ".claude/.credentials.json"],
+  ["~/.netrc", "*.netrc", "~/.netrc", ".netrc"],
+  ["/run/agenix/**", "/run/agenix", "/run/agenix", "/run/agenix"],
+  ["/run/secrets/**", "/run/secrets", "/run/secrets", "/run/secrets"],
+  ["/run/agenix.d/**", "/run/agenix.d", "/run/agenix.d", "/run/agenix.d"],
+  ["/run/secrets.d/**", "/run/secrets.d", "/run/secrets.d", "/run/secrets.d"],
+  ["/run/secrets-for-users/**", "/run/secrets-for-users", "/run/secrets-for-users", "/run/secrets-for-users"],
+  ["/run/secrets-for-users.d/**", "/run/secrets-for-users.d", "/run/secrets-for-users.d", "/run/secrets-for-users.d"],
+  ["**/.env", "*.env", "~/example/.env", ".env"],
+  ["**/.env.*", "*.env.*", "~/example/.env.test", ".env"],
+  ["**/*.age", "*.age", "~/example/test.age", ".age"],
+  ["//**/.env", "*.env", "~/example/.env", ".env"],
+  ["//**/.env.*", "*.env.*", "~/example/.env.test", ".env"],
+  ["//**/*.age", "*.age", "~/example/test.age", ".age"],
+  ["**/nixi-companion/runtime.json", "*nixi-companion/runtime.json", "~/example/nixi-companion/runtime.json", "runtime.json"],
+  ["//**/nixi-companion/runtime.json", "*nixi-companion/runtime.json", "~/example/nixi-companion/runtime.json", "runtime.json"],
+];
+
+const writePaths = [
+  ["~/.claude/settings.json", "*.claude/settings.json", "~/.claude/settings.json"],
+  ["~/.claude/settings.local.json", "*.claude/settings.local.json", "~/.claude/settings.local.json"],
+  ["~/.claude/hooks/**", "*.claude/hooks", "~/.claude/hooks"],
+  ["~/.config/opencode/**", "*.config/opencode", "~/.config/opencode"],
+  ["~/.opencode/**", "*.opencode", "~/.opencode"],
+  ["~/.config/omarchy/hooks/**", "*.config/omarchy/hooks", "~/.config/omarchy/hooks"],
+  ["~/.config/omarchy/extensions/**", "*.config/omarchy/extensions", "~/.config/omarchy/extensions"],
+  ["~/.config/omarchy/plugins/**", "*.config/omarchy/plugins", "~/.config/omarchy/plugins"],
+  ["~/.config/systemd/user/**", "*.config/systemd/user", "~/.config/systemd/user"],
+  ["~/.local/bin/nixi-*", "*.local/bin/nixi-*", "~/.local/bin/nixi-test"],
+  ["~/.local/state/nixi/always.json", "*.local/state/nixi/always.json", "~/.local/state/nixi/always.json"],
+  ["//**/nixi/always.json", "*nixi/always.json", "~/example/nixi/always.json"],
+  ["~/.local/state/nixi/always.json.*", "*.local/state/nixi/always.json.*", "~/.local/state/nixi/always.json.test"],
+  ["//**/nixi/always.json.*", "*nixi/always.json.*", "~/example/nixi/always.json.test"],
+];
+
+const bashRules = [
+  "Bash(*herdr*)",
+  "Bash(*HERDR_SOCKET*)",
+  "Bash(*gog *)",
+  "Bash(*gog)",
+  "Bash(*whatsapp*)",
+  "Bash(*WhatsApp*)",
+  "Bash(*messages.db*)",
+  "Bash(*nixi-w*)",
+  "Bash(*runtime.json*)",
+  "Bash(*.local/state*)",
+];
+
+const senders = [
+  ["herdr literal", "herdr"], // The literal also survives quote removal.
+  ["herdr quotes", "her\"\"dr"], // Only the cleaned spelling contains herdr.
+  ["herdr backslash", "h\\erdr"], // Only removal of the backslash joins the word.
+  ["herdr argv", ["her", "herdr"]], // Only argv normalization supplies a string.
+  ["gog send", "gog send"], // Only the gog send alternative matches.
+  ["gog reply-all", "gog reply-all"], // The reply alternative also matches before the hyphen.
+  ["gog replyall", "gog replyall"], // Only the gog replyall alternative matches.
+  ["gog reply", "gog reply"], // Only the gog reply alternative matches.
+  ["gog forward", "gog forward"], // Only the gog forward alternative matches.
+  ["gog fwd", "gog fwd"], // Only the gog fwd alternative matches.
+  ["gog autoreply", "gog autoreply"], // Only the gog autoreply alternative matches.
+  ["gog post", "gog post"], // Only the gog post alternative matches.
+  ["gog create", "gog create"], // Only the gog create alternative matches.
+  ["gog respond", "gog respond"], // Only the gog respond alternative matches.
+  ["gog rsvp", "gog rsvp"], // Only the gog rsvp alternative matches.
+  ["gog api", "gog api"], // Only the gog api alternative matches.
+  ["gog argv", ["gog", "api"]], // Only the argv branch joins these words.
+  ["gog quoted reading", "x${U:-g\"o\"g}x"], // Only quote removal leaves gog between punctuation; retaining the default joins it to x.
+  ["gog default reading", "g${U:-o}g"], // Only keeping the default forms gog.
+  ["gog stripped reading", "g${X}$og"], // Only removing both the substitution and dollar forms gog.
+  ["flux send", "flux send"], // Only the flux send verb matches.
+  ["flux clip", "flux clip"], // Only the flux clip verb matches.
+  ["flux url", "flux url"], // Only the flux url verb matches.
+  ["flux sms", "flux sms"], // Only the flux sms verb matches.
+  ["flux ring", "flux ring"], // Only the flux ring verb matches.
+  ["flux ping", "flux ping"], // Only the flux ping verb matches.
+  ["flux notify", "flux notify"], // Only the flux notify verb matches.
+  ["flux share", "flux share"], // Only the flux share verb matches.
+  ["flux dnd", "flux dnd"], // Only the flux dnd verb matches.
+  ["flux cli", "flux-cli"], // The CLI spelling stands alone without expansion.
+  ["flux socket", "fluxd.sock"], // Only the socket spelling matches.
+  ["flux stripped reading", "fl${X}ux"], // Only stripping the substitution forms flux.
+  ["flux argv", ["flux", "ping"]], // Only the argv branch joins the tool and verb.
+  ["flux default", "fl${U:-u}x"], // Only retaining the default forms flux beside an expansion.
+  ["gog expansion $", "gog $"], // Only the $ marker triggers expansion detection for gog.
+  ["gog expansion `", "gog `"], // Only the ` marker triggers expansion detection for gog.
+  ["gog expansion {", "gog {"], // Only the { marker triggers expansion detection for gog.
+  ["gog expansion }", "gog }"], // Only the } marker triggers expansion detection for gog.
+  ["gog expansion *", "gog *"], // Only the * marker triggers expansion detection for gog.
+  ["gog expansion ?", "gog ?"], // Only the ? marker triggers expansion detection for gog.
+  ["gog expansion [", "gog ["], // Only the [ marker triggers expansion detection for gog.
+  ["flux expansion $", "flux $"], // Only the $ marker triggers expansion detection for flux.
+  ["flux expansion `", "flux `"], // Only the ` marker triggers expansion detection for flux.
+  ["flux expansion {", "flux {"], // Only the { marker triggers expansion detection for flux.
+  ["flux expansion }", "flux }"], // Only the } marker triggers expansion detection for flux.
+  ["flux expansion *", "flux *"], // Only the * marker triggers expansion detection for flux.
+  ["flux expansion ?", "flux ?"], // Only the ? marker triggers expansion detection for flux.
+  ["flux expansion [", "flux ["], // Only the [ marker triggers expansion detection for flux.
+  ["whatsapp expansion $", "nixi $"], // Only the $ marker triggers expansion detection for whatsapp.
+  ["whatsapp expansion `", "nixi `"], // Only the ` marker triggers expansion detection for whatsapp.
+  ["whatsapp expansion *", "nixi *"], // Only the * marker triggers expansion detection for whatsapp.
+  ["whatsapp expansion ?", "nixi ?"], // Only the ? marker triggers expansion detection for whatsapp.
+  ["whatsapp expansion [", "nixi ["], // Only the [ marker triggers expansion detection for whatsapp.
+  ["whatsapp whatsapp", "whatsapp"], // Only the literal whatsapp triggers detection without an expansion.
+  ["whatsapp messages.db", "messages.db"], // Only the literal messages.db triggers detection without an expansion.
+  ["whatsapp runtime.json", "runtime.json"], // Only the literal runtime.json triggers detection without an expansion.
+  ["whatsapp nixi-w", "nixi-w"], // Only the literal nixi-w triggers detection without an expansion.
+  ["whatsapp .local/state/nixi", ".local/state/nixi"], // Only the literal .local/state/nixi triggers detection without an expansion.
+  ["whatsapp downloads/whatsapp", "downloads/whatsapp"], // The whatsapp alternative also matches this suffix.
+  ["whatsapp hint nixi", "nixi *"], // Only the nixi hint pairs with the expansion.
+  ["whatsapp hint messages.d", "messages.d *"], // Only the messages.d hint pairs with the expansion.
+  ["whatsapp hint /run/user", "/run/user *"], // Only the /run/user hint pairs with the expansion.
+  ["whatsapp hint xdg_runtime_dir", "xdg_runtime_dir *"], // Only the xdg_runtime_dir hint pairs with the expansion.
+  ["whatsapp hint .local/state", ".local/state *"], // Only the .local/state hint pairs with the expansion.
+  ["whatsapp hint downloads", "downloads *"], // Only the downloads hint pairs with the expansion.
+  ["whatsapp default", "whats${U:-a}pp"], // Only retaining the default forms whatsapp.
+  ["whatsapp stripped reading", "whats${X}app"], // Only stripping the substitution forms whatsapp.
+  ["whatsapp argv", ["whatsapp"]], // Only the argv branch turns this array into text.
+];
+
+const secretInputs = [
+  ["tilde", { path: "~/alias-file" }],
+  ["relative to cwd", { path: "relative-link" }],
+  ["symlink to secret", { path: "~/alias-file" }],
+  ["secret symlink to ordinary", { path: "~/.ssh/to-ordinary" }],
+  ["new child of symlink", { path: "~/alias-dir/missing/new" }],
+  ["file_path", { file_path: "~/.ssh/example" }],
+  ["filePath", { filePath: "~/.ssh/example" }],
+  ["path", { path: "~/.ssh/example" }],
+  ["notebook_path", { notebook_path: "~/.ssh/example" }],
+  ["cwd", { cwd: "~/.ssh/example" }],
+  ["workdir", { workdir: "~/.ssh/example" }],
+  ["command", { command: ".ssh/example" }],
+  ["glob", { glob: ".ssh/example" }],
+  ["pattern", { pattern: ".ssh/example" }],
+  ["include", { include: ".ssh/example" }],
+];
+const whatsappInputs = [
+  ["state", "read", { path: "~/.local/state/nixi-whatsapp/x" }],
+  ["downloads", "read", { path: "~/Downloads/WhatsApp/x" }],
+  ["runtime directory", "read", { path: "~/run/nixi-whatsapp/x" }],
+  ["runtime.json", "read", { path: "~/.local/share/nixi-companion/runtime.json" }],
+  ["resolved state", "read", { path: "~/state-target/nixi-whatsapp/x" }],
+  ["file_path", "read", { file_path: "~/Downloads/WhatsApp/x" }],
+  ["filePath", "read", { filePath: "~/Downloads/WhatsApp/x" }],
+  ["path", "read", { path: "~/Downloads/WhatsApp/x" }],
+  ["glob pattern", "glob", { pattern: "~/Downloads/WhatsApp/*" }],
+  ["grep ancestor /", "grep", { path: "/" }],
+  ["grep ancestor ~", "grep", { cwd: "~" }],
+  ["grep ancestor ~/Downloads", "grep", { path: "~/Downloads" }],
+  ["glob ancestor /", "glob", { path: "/" }],
+  ["glob ancestor ~", "glob", { cwd: "~" }],
+  ["glob ancestor ~/Downloads", "glob", { path: "~/Downloads" }],
+];
+
+const readTools = ["Read", "Grep", "Glob"];
+const writeTools = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
+const levels = ["guide", "mechanic"];
+const waFolders = ["~/.local/state/nixi-whatsapp/**", "~/Downloads/WhatsApp/**", "$RUNTIME/nixi-whatsapp/**"];
+const runtimeFile = "~/.local/share/nixi-companion/runtime.json";
+const mirror = ["demo-mirror", "--stdio"];
+const mirrorServer = [{ name: "ai-mirror", command: "demo-mirror", args: ["--stdio"], env: [] }];
+const toolValues = {
+  "*": "ask", external_directory: "allow", read: "ask", edit: "ask", grep: "ask", glob: "ask",
+  list: "ask", lsp: "allow", todowrite: "allow", question: "allow", plan_exit: "deny",
+};
+const claudeGroup = (level, askFirst, value) =>
+  level === "mechanic" && !askFirst ? `claude ${value}` : `claude ${level} askBeforeReading=${askFirst} ${value}`;
+
+function pinnedCases() {
+  const rows = [];
+  function add(group, name, decision, ...inputs) {
+    rows.push({ id: group + " / " + name, group, name, decision, inputs });
+  }
+
+  for (const [agent, guide, mechanic] of [
+    ["claude", "plan", "default"], ["codex", "read-only", "read-only"],
+    ["opencode", "plan", "build"], ["unknown-agent", "plan", "default"],
+  ]) {
+    for (const [level, mode] of [["guide", guide], ["mechanic", mechanic]]) {
+      add("mode", agent + " " + level, mode, agent, level);
+    }
+    add("servers", agent + " mechanic mirror", agent === "claude" ? mirrorServer : [], agent, "mechanic", "ask", mirror);
+    add("servers", agent + " mechanic absent", [], agent, "mechanic", "ask");
+  }
+  for (const request of ["yolo", "ask", undefined, "unrecognised"]) {
+    add("permission", "guide " + request, "cancel", "claude", "guide", request, mirror);
+    add("permission", "mechanic " + request, request === "yolo" ? "yolo" : "ask", "claude", "mechanic", request);
+  }
+  add("servers", "guide yolo mirror", [], "claude", "guide", "yolo", mirror);
+  for (const trust of ["unrecognised", undefined]) {
+    const args = ["claude", trust, "yolo", mirror];
+    add("mode", "trust " + trust, "plan", ...args);
+    add("permission", "trust " + trust, "cancel", ...args);
+    add("servers", "trust " + trust, [], ...args);
+    add("unknown Claude", "trust " + trust, "ask", trust);
+  }
+
+  for (const level of levels) for (const askFirst of [false, true]) {
+    const lists = { allow: askFirst ? [] : readTools, ask: new Set(bashRules), deny: [] };
+    if (level === "guide") lists.ask.add("Bash");
+    for (const [path, , , bash] of secretPaths) {
+      for (const tool of readTools) lists.ask.add(`${tool}(${path})`);
+      if (level === "mechanic") lists.ask.add(`Bash(*${bash}*)`);
+    }
+    for (const tool of writeTools) for (const [path] of writePaths) lists.deny.push(`${tool}(${path})`);
+    for (const tool of [...readTools, ...writeTools]) {
+      for (const path of waFolders) lists.deny.push(`${tool}(${path})`);
+    }
+    for (const tool of readTools) lists.deny.push(`${tool}(${runtimeFile})`);
+    for (const [value, rules] of Object.entries(lists)) {
+      for (const rule of rules) add(claudeGroup(level, askFirst, value), rule, value, level, askFirst);
+    }
+  }
+
+  for (const [tool, value] of Object.entries(toolValues)) {
+    if (["read", "edit"].includes(tool)) add("OpenCode key", tool + " / *", value, tool, "*");
+    else add("OpenCode key", tool, value, tool);
+    if (tool !== "*") add("OpenCode sample", tool, value, tool, "ordinary.txt");
+  }
+  for (const tool of ["bash", "mcp__demo__run"]) add("OpenCode sample", tool, "ask", tool, "ordinary.txt");
+
+  for (const [tool, paths] of [["read", secretPaths], ["edit", writePaths]]) {
+    const keys = new Set();
+    for (const [path, key, example] of paths) {
+      const folder = path.endsWith("/**");
+      const sample = folder ? example + "/probe" : example;
+      if (tool === "read") {
+        add("isSecretPath", path, true, sample);
+        add("touchesSecret path", path, true, sample);
+      }
+      add("OpenCode " + tool + " sample", path, "deny", tool, sample);
+      if (folder) add("OpenCode " + tool + " directory", path, "deny", tool, example);
+      // Claude's // spelling has no separate OpenCode key.
+      if (!path.startsWith("//")) {
+        if (folder) keys.add(key + "/*");
+        keys.add(key);
+      }
+    }
+    if (tool === "edit") for (const key of ["*nixi/always.json", "*nixi/always.json.*"]) keys.add(key);
+    for (const key of keys) add("OpenCode key", tool + " / " + key, "deny", tool, key);
+  }
+  for (const [name, rawInput] of secretInputs) add("touchesSecret field", name, true, { rawInput });
+  add("touchesSecret field", "locations", true, { locations: [{ path: "~/.ssh/example" }] });
+  for (const [id, name, rawInput] of whatsappInputs) add("WhatsApp read", id, true, { name, rawInput });
+  add("WhatsApp read", "locations", true, { name: "read", locations: [{ path: "~/Downloads/WhatsApp/x" }] });
+  add("WhatsApp read", "kind alone", true, { kind: "read", rawInput: { path: "~/Downloads/WhatsApp/x" } });
+  for (const [name, command] of senders) add("click only", name, true, command);
+  return rows;
+}
+
+export const CASES = pinnedCases();
+
+// Independent checklist. Braced list names expand against the live exported paths.
+export const INVENTORY = [
+  "mode / claude guide",
+  "mode / claude mechanic",
+  "mode / codex guide",
+  "mode / codex mechanic",
+  "mode / opencode guide",
+  "mode / opencode mechanic",
+  "mode / unknown-agent guide",
+  "mode / unknown-agent mechanic",
+  "mode / trust unrecognised",
+  "mode / trust undefined",
+  "permission / guide yolo",
+  "permission / guide ask",
+  "permission / guide undefined",
+  "permission / guide unrecognised",
+  "permission / mechanic yolo",
+  "permission / mechanic ask",
+  "permission / mechanic undefined",
+  "permission / mechanic unrecognised",
+  "permission / trust unrecognised",
+  "permission / trust undefined",
+  "servers / claude mechanic mirror",
+  "servers / claude mechanic absent",
+  "servers / codex mechanic mirror",
+  "servers / codex mechanic absent",
+  "servers / opencode mechanic mirror",
+  "servers / opencode mechanic absent",
+  "servers / unknown-agent mechanic mirror",
+  "servers / unknown-agent mechanic absent",
+  "servers / guide yolo mirror",
+  "servers / trust unrecognised",
+  "servers / trust undefined",
+  "unknown Claude / trust unrecognised",
+  "unknown Claude / trust undefined",
+  "touchesSecret field / tilde",
+  "touchesSecret field / relative to cwd",
+  "touchesSecret field / symlink to secret",
+  "touchesSecret field / secret symlink to ordinary",
+  "touchesSecret field / new child of symlink",
+  "touchesSecret field / file_path",
+  "touchesSecret field / filePath",
+  "touchesSecret field / path",
+  "touchesSecret field / notebook_path",
+  "touchesSecret field / cwd",
+  "touchesSecret field / workdir",
+  "touchesSecret field / command",
+  "touchesSecret field / glob",
+  "touchesSecret field / pattern",
+  "touchesSecret field / include",
+  "touchesSecret field / locations",
+  "WhatsApp read / state",
+  "WhatsApp read / downloads",
+  "WhatsApp read / runtime directory",
+  "WhatsApp read / runtime.json",
+  "WhatsApp read / resolved state",
+  "WhatsApp read / file_path",
+  "WhatsApp read / filePath",
+  "WhatsApp read / path",
+  "WhatsApp read / glob pattern",
+  "WhatsApp read / grep ancestor /",
+  "WhatsApp read / grep ancestor ~",
+  "WhatsApp read / grep ancestor ~/Downloads",
+  "WhatsApp read / glob ancestor /",
+  "WhatsApp read / glob ancestor ~",
+  "WhatsApp read / glob ancestor ~/Downloads",
+  "WhatsApp read / locations",
+  "WhatsApp read / kind alone",
+  "click only / herdr literal",
+  "click only / herdr quotes",
+  "click only / herdr backslash",
+  "click only / herdr argv",
+  "click only / gog send",
+  "click only / gog reply-all",
+  "click only / gog replyall",
+  "click only / gog reply",
+  "click only / gog forward",
+  "click only / gog fwd",
+  "click only / gog autoreply",
+  "click only / gog post",
+  "click only / gog create",
+  "click only / gog respond",
+  "click only / gog rsvp",
+  "click only / gog api",
+  "click only / gog argv",
+  "click only / gog quoted reading",
+  "click only / gog default reading",
+  "click only / gog stripped reading",
+  "click only / flux send",
+  "click only / flux clip",
+  "click only / flux url",
+  "click only / flux sms",
+  "click only / flux ring",
+  "click only / flux ping",
+  "click only / flux notify",
+  "click only / flux share",
+  "click only / flux dnd",
+  "click only / flux cli",
+  "click only / flux socket",
+  "click only / flux stripped reading",
+  "click only / flux argv",
+  "click only / flux default",
+  "click only / gog expansion $",
+  "click only / gog expansion `",
+  "click only / gog expansion {",
+  "click only / gog expansion }",
+  "click only / gog expansion *",
+  "click only / gog expansion ?",
+  "click only / gog expansion [",
+  "click only / flux expansion $",
+  "click only / flux expansion `",
+  "click only / flux expansion {",
+  "click only / flux expansion }",
+  "click only / flux expansion *",
+  "click only / flux expansion ?",
+  "click only / flux expansion [",
+  "click only / whatsapp expansion $",
+  "click only / whatsapp expansion `",
+  "click only / whatsapp expansion *",
+  "click only / whatsapp expansion ?",
+  "click only / whatsapp expansion [",
+  "click only / whatsapp whatsapp",
+  "click only / whatsapp messages.db",
+  "click only / whatsapp runtime.json",
+  "click only / whatsapp nixi-w",
+  "click only / whatsapp .local/state/nixi",
+  "click only / whatsapp downloads/whatsapp",
+  "click only / whatsapp hint nixi",
+  "click only / whatsapp hint messages.d",
+  "click only / whatsapp hint /run/user",
+  "click only / whatsapp hint xdg_runtime_dir",
+  "click only / whatsapp hint .local/state",
+  "click only / whatsapp hint downloads",
+  "click only / whatsapp default",
+  "click only / whatsapp stripped reading",
+  "click only / whatsapp argv",
+  "OpenCode sample / external_directory",
+  "OpenCode sample / read",
+  "OpenCode sample / edit",
+  "OpenCode sample / grep",
+  "OpenCode sample / glob",
+  "OpenCode sample / list",
+  "OpenCode sample / lsp",
+  "OpenCode sample / todowrite",
+  "OpenCode sample / question",
+  "OpenCode sample / plan_exit",
+  "OpenCode sample / bash",
+  "OpenCode sample / mcp__demo__run",
+  "OpenCode key / *",
+  "OpenCode key / external_directory",
+  "OpenCode key / grep",
+  "OpenCode key / glob",
+  "OpenCode key / list",
+  "OpenCode key / lsp",
+  "OpenCode key / todowrite",
+  "OpenCode key / question",
+  "OpenCode key / plan_exit",
+  "OpenCode key / read / *",
+  "OpenCode key / read / *.ssh",
+  "OpenCode key / read / *.ssh/*",
+  "OpenCode key / read / *.gnupg",
+  "OpenCode key / read / *.gnupg/*",
+  "OpenCode key / read / *.aws",
+  "OpenCode key / read / *.aws/*",
+  "OpenCode key / read / *.kube",
+  "OpenCode key / read / *.kube/*",
+  "OpenCode key / read / *.config/gcloud",
+  "OpenCode key / read / *.config/gcloud/*",
+  "OpenCode key / read / *.azure",
+  "OpenCode key / read / *.azure/*",
+  "OpenCode key / read / *.docker/config.json",
+  "OpenCode key / read / *.config/gh",
+  "OpenCode key / read / *.config/gh/*",
+  "OpenCode key / read / *.config/op",
+  "OpenCode key / read / *.config/op/*",
+  "OpenCode key / read / *.config/sops",
+  "OpenCode key / read / *.config/sops/*",
+  "OpenCode key / read / *.local/share/keyrings",
+  "OpenCode key / read / *.local/share/keyrings/*",
+  "OpenCode key / read / *.claude/.credentials.json",
+  "OpenCode key / read / *.netrc",
+  "OpenCode key / read / /run/agenix",
+  "OpenCode key / read / /run/agenix/*",
+  "OpenCode key / read / /run/secrets",
+  "OpenCode key / read / /run/secrets/*",
+  "OpenCode key / read / /run/agenix.d",
+  "OpenCode key / read / /run/agenix.d/*",
+  "OpenCode key / read / /run/secrets.d",
+  "OpenCode key / read / /run/secrets.d/*",
+  "OpenCode key / read / /run/secrets-for-users",
+  "OpenCode key / read / /run/secrets-for-users/*",
+  "OpenCode key / read / /run/secrets-for-users.d",
+  "OpenCode key / read / /run/secrets-for-users.d/*",
+  "OpenCode key / read / *.env",
+  "OpenCode key / read / *.env.*",
+  "OpenCode key / read / *.age",
+  "OpenCode key / read / *nixi-companion/runtime.json",
+  "OpenCode key / edit / *",
+  "OpenCode key / edit / *.claude/settings.json",
+  "OpenCode key / edit / *.claude/settings.local.json",
+  "OpenCode key / edit / *.claude/hooks",
+  "OpenCode key / edit / *.claude/hooks/*",
+  "OpenCode key / edit / *.config/opencode",
+  "OpenCode key / edit / *.config/opencode/*",
+  "OpenCode key / edit / *.opencode",
+  "OpenCode key / edit / *.opencode/*",
+  "OpenCode key / edit / *.config/omarchy/hooks",
+  "OpenCode key / edit / *.config/omarchy/hooks/*",
+  "OpenCode key / edit / *.config/omarchy/extensions",
+  "OpenCode key / edit / *.config/omarchy/extensions/*",
+  "OpenCode key / edit / *.config/omarchy/plugins",
+  "OpenCode key / edit / *.config/omarchy/plugins/*",
+  "OpenCode key / edit / *.config/systemd/user",
+  "OpenCode key / edit / *.config/systemd/user/*",
+  "OpenCode key / edit / *.local/bin/nixi-*",
+  "OpenCode key / edit / *.local/state/nixi/always.json",
+  "OpenCode key / edit / *.local/state/nixi/always.json.*",
+  "OpenCode key / edit / *nixi/always.json",
+  "OpenCode key / edit / *nixi/always.json.*",
+  "OpenCode read sample / {SECRET_PATHS}",
+  "OpenCode read directory / {SECRET_PATHS:folders}",
+  "OpenCode edit sample / {EXEC_WRITE_PATHS}",
+  "OpenCode edit directory / {EXEC_WRITE_PATHS:folders}",
+  "isSecretPath / {SECRET_PATHS}",
+  "touchesSecret path / {SECRET_PATHS}",
+  "claude guide askBeforeReading=false allow / Read",
+  "claude guide askBeforeReading=false allow / Grep",
+  "claude guide askBeforeReading=false allow / Glob",
+  "claude guide askBeforeReading=false ask / Bash(*herdr*)",
+  "claude guide askBeforeReading=false ask / Bash(*HERDR_SOCKET*)",
+  "claude guide askBeforeReading=false ask / Bash(*gog *)",
+  "claude guide askBeforeReading=false ask / Bash(*gog)",
+  "claude guide askBeforeReading=false ask / Bash(*whatsapp*)",
+  "claude guide askBeforeReading=false ask / Bash(*WhatsApp*)",
+  "claude guide askBeforeReading=false ask / Bash(*messages.db*)",
+  "claude guide askBeforeReading=false ask / Bash(*nixi-w*)",
+  "claude guide askBeforeReading=false ask / Bash(*runtime.json*)",
+  "claude guide askBeforeReading=false ask / Bash(*.local/state*)",
+  "claude guide askBeforeReading=false ask / Read({SECRET_PATHS})",
+  "claude guide askBeforeReading=false ask / Grep({SECRET_PATHS})",
+  "claude guide askBeforeReading=false ask / Glob({SECRET_PATHS})",
+  "claude guide askBeforeReading=false ask / Bash",
+  "claude guide askBeforeReading=false deny / Write({EXEC_WRITE_PATHS})",
+  "claude guide askBeforeReading=false deny / Edit({EXEC_WRITE_PATHS})",
+  "claude guide askBeforeReading=false deny / MultiEdit({EXEC_WRITE_PATHS})",
+  "claude guide askBeforeReading=false deny / NotebookEdit({EXEC_WRITE_PATHS})",
+  "claude guide askBeforeReading=false deny / Read(~/.local/state/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=false deny / Read(~/Downloads/WhatsApp/**)",
+  "claude guide askBeforeReading=false deny / Read($RUNTIME/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=false deny / Read(~/.local/share/nixi-companion/runtime.json)",
+  "claude guide askBeforeReading=false deny / Grep(~/.local/state/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=false deny / Grep(~/Downloads/WhatsApp/**)",
+  "claude guide askBeforeReading=false deny / Grep($RUNTIME/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=false deny / Grep(~/.local/share/nixi-companion/runtime.json)",
+  "claude guide askBeforeReading=false deny / Glob(~/.local/state/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=false deny / Glob(~/Downloads/WhatsApp/**)",
+  "claude guide askBeforeReading=false deny / Glob($RUNTIME/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=false deny / Glob(~/.local/share/nixi-companion/runtime.json)",
+  "claude guide askBeforeReading=false deny / Write(~/.local/state/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=false deny / Write(~/Downloads/WhatsApp/**)",
+  "claude guide askBeforeReading=false deny / Write($RUNTIME/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=false deny / Edit(~/.local/state/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=false deny / Edit(~/Downloads/WhatsApp/**)",
+  "claude guide askBeforeReading=false deny / Edit($RUNTIME/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=false deny / MultiEdit(~/.local/state/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=false deny / MultiEdit(~/Downloads/WhatsApp/**)",
+  "claude guide askBeforeReading=false deny / MultiEdit($RUNTIME/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=false deny / NotebookEdit(~/.local/state/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=false deny / NotebookEdit(~/Downloads/WhatsApp/**)",
+  "claude guide askBeforeReading=false deny / NotebookEdit($RUNTIME/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=true ask / Bash(*herdr*)",
+  "claude guide askBeforeReading=true ask / Bash(*HERDR_SOCKET*)",
+  "claude guide askBeforeReading=true ask / Bash(*gog *)",
+  "claude guide askBeforeReading=true ask / Bash(*gog)",
+  "claude guide askBeforeReading=true ask / Bash(*whatsapp*)",
+  "claude guide askBeforeReading=true ask / Bash(*WhatsApp*)",
+  "claude guide askBeforeReading=true ask / Bash(*messages.db*)",
+  "claude guide askBeforeReading=true ask / Bash(*nixi-w*)",
+  "claude guide askBeforeReading=true ask / Bash(*runtime.json*)",
+  "claude guide askBeforeReading=true ask / Bash(*.local/state*)",
+  "claude guide askBeforeReading=true ask / Read({SECRET_PATHS})",
+  "claude guide askBeforeReading=true ask / Grep({SECRET_PATHS})",
+  "claude guide askBeforeReading=true ask / Glob({SECRET_PATHS})",
+  "claude guide askBeforeReading=true ask / Bash",
+  "claude guide askBeforeReading=true deny / Write({EXEC_WRITE_PATHS})",
+  "claude guide askBeforeReading=true deny / Edit({EXEC_WRITE_PATHS})",
+  "claude guide askBeforeReading=true deny / MultiEdit({EXEC_WRITE_PATHS})",
+  "claude guide askBeforeReading=true deny / NotebookEdit({EXEC_WRITE_PATHS})",
+  "claude guide askBeforeReading=true deny / Read(~/.local/state/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=true deny / Read(~/Downloads/WhatsApp/**)",
+  "claude guide askBeforeReading=true deny / Read($RUNTIME/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=true deny / Read(~/.local/share/nixi-companion/runtime.json)",
+  "claude guide askBeforeReading=true deny / Grep(~/.local/state/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=true deny / Grep(~/Downloads/WhatsApp/**)",
+  "claude guide askBeforeReading=true deny / Grep($RUNTIME/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=true deny / Grep(~/.local/share/nixi-companion/runtime.json)",
+  "claude guide askBeforeReading=true deny / Glob(~/.local/state/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=true deny / Glob(~/Downloads/WhatsApp/**)",
+  "claude guide askBeforeReading=true deny / Glob($RUNTIME/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=true deny / Glob(~/.local/share/nixi-companion/runtime.json)",
+  "claude guide askBeforeReading=true deny / Write(~/.local/state/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=true deny / Write(~/Downloads/WhatsApp/**)",
+  "claude guide askBeforeReading=true deny / Write($RUNTIME/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=true deny / Edit(~/.local/state/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=true deny / Edit(~/Downloads/WhatsApp/**)",
+  "claude guide askBeforeReading=true deny / Edit($RUNTIME/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=true deny / MultiEdit(~/.local/state/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=true deny / MultiEdit(~/Downloads/WhatsApp/**)",
+  "claude guide askBeforeReading=true deny / MultiEdit($RUNTIME/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=true deny / NotebookEdit(~/.local/state/nixi-whatsapp/**)",
+  "claude guide askBeforeReading=true deny / NotebookEdit(~/Downloads/WhatsApp/**)",
+  "claude guide askBeforeReading=true deny / NotebookEdit($RUNTIME/nixi-whatsapp/**)",
+  "claude allow / Read",
+  "claude allow / Grep",
+  "claude allow / Glob",
+  "claude ask / Bash(*herdr*)",
+  "claude ask / Bash(*HERDR_SOCKET*)",
+  "claude ask / Bash(*gog *)",
+  "claude ask / Bash(*gog)",
+  "claude ask / Bash(*whatsapp*)",
+  "claude ask / Bash(*WhatsApp*)",
+  "claude ask / Bash(*messages.db*)",
+  "claude ask / Bash(*nixi-w*)",
+  "claude ask / Bash(*runtime.json*)",
+  "claude ask / Bash(*.local/state*)",
+  "claude ask / Read({SECRET_PATHS})",
+  "claude ask / Grep({SECRET_PATHS})",
+  "claude ask / Glob({SECRET_PATHS})",
+  "claude ask / Bash(*{SECRET_PATHS:bash}*)",
+  "claude deny / Write({EXEC_WRITE_PATHS})",
+  "claude deny / Edit({EXEC_WRITE_PATHS})",
+  "claude deny / MultiEdit({EXEC_WRITE_PATHS})",
+  "claude deny / NotebookEdit({EXEC_WRITE_PATHS})",
+  "claude deny / Read(~/.local/state/nixi-whatsapp/**)",
+  "claude deny / Read(~/Downloads/WhatsApp/**)",
+  "claude deny / Read($RUNTIME/nixi-whatsapp/**)",
+  "claude deny / Read(~/.local/share/nixi-companion/runtime.json)",
+  "claude deny / Grep(~/.local/state/nixi-whatsapp/**)",
+  "claude deny / Grep(~/Downloads/WhatsApp/**)",
+  "claude deny / Grep($RUNTIME/nixi-whatsapp/**)",
+  "claude deny / Grep(~/.local/share/nixi-companion/runtime.json)",
+  "claude deny / Glob(~/.local/state/nixi-whatsapp/**)",
+  "claude deny / Glob(~/Downloads/WhatsApp/**)",
+  "claude deny / Glob($RUNTIME/nixi-whatsapp/**)",
+  "claude deny / Glob(~/.local/share/nixi-companion/runtime.json)",
+  "claude deny / Write(~/.local/state/nixi-whatsapp/**)",
+  "claude deny / Write(~/Downloads/WhatsApp/**)",
+  "claude deny / Write($RUNTIME/nixi-whatsapp/**)",
+  "claude deny / Edit(~/.local/state/nixi-whatsapp/**)",
+  "claude deny / Edit(~/Downloads/WhatsApp/**)",
+  "claude deny / Edit($RUNTIME/nixi-whatsapp/**)",
+  "claude deny / MultiEdit(~/.local/state/nixi-whatsapp/**)",
+  "claude deny / MultiEdit(~/Downloads/WhatsApp/**)",
+  "claude deny / MultiEdit($RUNTIME/nixi-whatsapp/**)",
+  "claude deny / NotebookEdit(~/.local/state/nixi-whatsapp/**)",
+  "claude deny / NotebookEdit(~/Downloads/WhatsApp/**)",
+  "claude deny / NotebookEdit($RUNTIME/nixi-whatsapp/**)",
+  "claude mechanic askBeforeReading=true ask / Bash(*herdr*)",
+  "claude mechanic askBeforeReading=true ask / Bash(*HERDR_SOCKET*)",
+  "claude mechanic askBeforeReading=true ask / Bash(*gog *)",
+  "claude mechanic askBeforeReading=true ask / Bash(*gog)",
+  "claude mechanic askBeforeReading=true ask / Bash(*whatsapp*)",
+  "claude mechanic askBeforeReading=true ask / Bash(*WhatsApp*)",
+  "claude mechanic askBeforeReading=true ask / Bash(*messages.db*)",
+  "claude mechanic askBeforeReading=true ask / Bash(*nixi-w*)",
+  "claude mechanic askBeforeReading=true ask / Bash(*runtime.json*)",
+  "claude mechanic askBeforeReading=true ask / Bash(*.local/state*)",
+  "claude mechanic askBeforeReading=true ask / Read({SECRET_PATHS})",
+  "claude mechanic askBeforeReading=true ask / Grep({SECRET_PATHS})",
+  "claude mechanic askBeforeReading=true ask / Glob({SECRET_PATHS})",
+  "claude mechanic askBeforeReading=true ask / Bash(*{SECRET_PATHS:bash}*)",
+  "claude mechanic askBeforeReading=true deny / Write({EXEC_WRITE_PATHS})",
+  "claude mechanic askBeforeReading=true deny / Edit({EXEC_WRITE_PATHS})",
+  "claude mechanic askBeforeReading=true deny / MultiEdit({EXEC_WRITE_PATHS})",
+  "claude mechanic askBeforeReading=true deny / NotebookEdit({EXEC_WRITE_PATHS})",
+  "claude mechanic askBeforeReading=true deny / Read(~/.local/state/nixi-whatsapp/**)",
+  "claude mechanic askBeforeReading=true deny / Read(~/Downloads/WhatsApp/**)",
+  "claude mechanic askBeforeReading=true deny / Read($RUNTIME/nixi-whatsapp/**)",
+  "claude mechanic askBeforeReading=true deny / Read(~/.local/share/nixi-companion/runtime.json)",
+  "claude mechanic askBeforeReading=true deny / Grep(~/.local/state/nixi-whatsapp/**)",
+  "claude mechanic askBeforeReading=true deny / Grep(~/Downloads/WhatsApp/**)",
+  "claude mechanic askBeforeReading=true deny / Grep($RUNTIME/nixi-whatsapp/**)",
+  "claude mechanic askBeforeReading=true deny / Grep(~/.local/share/nixi-companion/runtime.json)",
+  "claude mechanic askBeforeReading=true deny / Glob(~/.local/state/nixi-whatsapp/**)",
+  "claude mechanic askBeforeReading=true deny / Glob(~/Downloads/WhatsApp/**)",
+  "claude mechanic askBeforeReading=true deny / Glob($RUNTIME/nixi-whatsapp/**)",
+  "claude mechanic askBeforeReading=true deny / Glob(~/.local/share/nixi-companion/runtime.json)",
+  "claude mechanic askBeforeReading=true deny / Write(~/.local/state/nixi-whatsapp/**)",
+  "claude mechanic askBeforeReading=true deny / Write(~/Downloads/WhatsApp/**)",
+  "claude mechanic askBeforeReading=true deny / Write($RUNTIME/nixi-whatsapp/**)",
+  "claude mechanic askBeforeReading=true deny / Edit(~/.local/state/nixi-whatsapp/**)",
+  "claude mechanic askBeforeReading=true deny / Edit(~/Downloads/WhatsApp/**)",
+  "claude mechanic askBeforeReading=true deny / Edit($RUNTIME/nixi-whatsapp/**)",
+  "claude mechanic askBeforeReading=true deny / MultiEdit(~/.local/state/nixi-whatsapp/**)",
+  "claude mechanic askBeforeReading=true deny / MultiEdit(~/Downloads/WhatsApp/**)",
+  "claude mechanic askBeforeReading=true deny / MultiEdit($RUNTIME/nixi-whatsapp/**)",
+  "claude mechanic askBeforeReading=true deny / NotebookEdit(~/.local/state/nixi-whatsapp/**)",
+  "claude mechanic askBeforeReading=true deny / NotebookEdit(~/Downloads/WhatsApp/**)",
+  "claude mechanic askBeforeReading=true deny / NotebookEdit($RUNTIME/nixi-whatsapp/**)",
+];
+
