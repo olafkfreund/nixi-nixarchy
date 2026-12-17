@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 247
 spec: spec/2026-12-16-247-declarative-keys.md
 coders:
