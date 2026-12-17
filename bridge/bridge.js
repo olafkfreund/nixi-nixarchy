@@ -657,7 +657,7 @@ async function start() {
     codexRefused = true;
     await killChild(); // the module-load spawn is kept; its exit is expected, not a fatal
     emit({ type: "notice", text: CODEX_GUIDE_REFUSAL });
-    emit({ type: "ready", steeringSupported: false, images: false, permissionMode, trust });
+    emit({ type: "ready", steeringSupported: false, steeringIdleSafe: false, images: false, permissionMode, trust });
     return;
   }
   const stream = ndJsonStream(
@@ -715,6 +715,7 @@ async function start() {
   emit({
     type: "ready",
     steeringSupported,
+    steeringIdleSafe: true,
     images: imagesSupported,
     permissionMode,
     trust,
@@ -798,17 +799,22 @@ async function prompt(text, images = []) {
   }
 }
 
-async function steer(text) {
+function steerFailure(id, message, outcome = null) {
+  ack("steer", false, { outcome, id, message });
+}
+
+async function steer(text, id) {
   if (!connection || !sessionId) throw new Error("ACP session is not ready");
   if (!turnRunning) throw new Error("There is no active turn to steer");
   if (!steeringSupported) throw new Error("This ACP agent does not support steering");
   const response = await connection.request("_session/steering", {
     sessionId,
     prompt: [{ type: "text", text }],
+    _meta: { steering: { idleBehavior: "promptRequired" } },
   });
-  const outcome = response?.outcome || "failed";
-  if (outcome === "failed") throw new Error("The agent could not apply the steering prompt");
-  ack("steer", true, { outcome });
+  const outcome = response?.outcome ?? null;
+  if (outcome === "injected") ack("steer", true, { outcome, id });
+  else steerFailure(id, "The task had already finished", outcome);
 }
 
 // One JSON line per decision on a herdr write (#95). Append-only, 0600, and the
@@ -1015,6 +1021,7 @@ input.on("line", (line) => {
     );
     return;
   }
+  const steerId = typeof message.id === "string" ? message.id : null;
   if (codexRefused) {
     if (message.type === "prompt") emit({ type: "error", message: CODEX_GUIDE_REFUSAL });
     else if (message.type === "trust") {
@@ -1026,7 +1033,7 @@ input.on("line", (line) => {
         process.exit(0);
       }).catch((error) => { switchSettled(); ack("trust", false, { trust: "guide", message: `Could not change trust level: ${error.message}` }); });
     } else if (message.type === "close") process.exit(0);
-    else if (message.type === "steer") ack("steer", false, { message: CODEX_GUIDE_REFUSAL });
+    else if (message.type === "steer") steerFailure(steerId, CODEX_GUIDE_REFUSAL);
     else if (message.type === "permission_mode")
       ack("permission_mode", false, { mode: permissionMode, message: CODEX_GUIDE_REFUSAL });
     else if (message.type === "undo") emit({ type: "notice", text: "Nothing to undo: no session." });
@@ -1044,8 +1051,8 @@ input.on("line", (line) => {
       if (fatal) shutdown().finally(() => process.exit(1));
     });
   } else if (message.type === "steer") {
-    steer(String(message.text || "")).catch((error) => {
-      ack("steer", false, { message: error.message || String(error) });
+    steer(String(message.text || ""), steerId).catch((error) => {
+      steerFailure(steerId, error?.message ?? String(error));
     });
   } else if (message.type === "undo") {
     // Undo changes the machine; Guide promises nothing does. Leaving Guide is typed.

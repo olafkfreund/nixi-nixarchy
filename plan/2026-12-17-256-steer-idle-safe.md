@@ -122,6 +122,15 @@ None yet.
 
 ## Evidence
 
+- 1: `cd bridge && node --test steer-bridge.test.js` → 12 pass, 0 fail
+- 1: `cd bridge && node --test` → 345 pass, 0 fail
+- 1: `nix flake check` → exit 0
+- 1 red: `cd bridge && node --test steer-bridge.test.js` with the `_meta` line removed → fail 2: (b) meta missing `idleBehavior: 'promptRequired'`, (d2) actual `[ { method: 'newTurn' } ]`
+- 1 red: `cd bridge && node --test steer-bridge.test.js` with only the named outcomes rejected → fail 1: "(c) agent outcome weird fails with its outcome and id"
+- 1 red: `cd bridge && node --test steer-bridge.test.js` with the success id echo removed → fail 1: expected `id: 's1'` on the injected ack
+- O1: `cd bridge && node --test steer-bridge.test.js` → (b) injected with `idleBehavior: "promptRequired"`, ok, id echoed
+- O3: `cd bridge && node --test steer-bridge.test.js` → (c), (d), (d2), (d3), (e), (f) pass: every non-injected result acks ok false with its id
+
 ## Review triage
 
 - codex-plan r1: 3 findings
