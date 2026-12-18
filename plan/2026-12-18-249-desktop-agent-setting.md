@@ -199,6 +199,15 @@ behaviour returns (ai-mirror attached whenever it is pinned).
   `settings`, not the bare enabled list. "ack(..., { desktopAgents })" was ambiguous. The bare array would have
   made the companion (#214), which parses the ack like `ready`, hide its switch after every toggle. The manager
   fixed it after Codex's run; `desktop-agents.test.js` pins the shape.
+- Step 2 (the Claude diff review r1 F1): the bridge refuses a `desktopAgents` message until the session exists.
+  - The gap: a message that arrived during session start was accepted after the policy snapshot. The session then
+    started with ai-mirror while every event reported it off.
+  - The fix: the bridge now acks `false` with "Nixi is still starting. Try again in a moment."
+  - The test hooks: two files outside `files:` gained them. `bridge/testing/fake-agent.js` has
+    `FAKE_AGENT_SLOW_SESSION`, and `bridge/testing/run-bridge.js` has `options.early`.
+  - The companion is unaffected: it sends only after `ready`, which follows `sessionId`.
+- Step 3: the README note sits at the end of the Trust section, not beside the `keys.cancel` row. Placed there, it
+  separated the keys table from the sentence that explains it.
 
 ## Evidence
 
@@ -206,6 +215,12 @@ behaviour returns (ai-mirror attached whenever it is pinned).
 - 1 red: `(cd bridge && node --test --test-name-pattern='desktop agents' trust-policy.test.js)` on HEAD's trust-policy.js → 6 fail, 1 pass (resolveDesktopAgents is not a function; mirror server returned for [], "ai-mirror", null, {}, ["bogus"])
 - 2: `(cd bridge && node --test ./*.test.js)` → 391 pass, 0 fail, 0 skipped; companion end to end `NIXI_SRC=<this worktree> run_tests.py test_bridge.py test_desktop_agents.py` in snowflake #214 → 2/2 files passed, test_bridge not skipped
 - 3: `nix flake check` → exit 0 (x86_64-linux; aarch64 omitted); nix/hm-module.nix aiMirror description and README.md Trust-section note read back by the manager
+- 2 (r1 F1 fix): `(cd bridge && node --test ./*.test.js)` → 392 pass, 0 fail; `nix flake check` → exit 0
+- 2 red (r1 F1): `(cd bridge && node --test --test-name-pattern='while the session is starting' desktop-agents.test.js)` before the sessionId guard → 0 pass, 1 fail (ack ok: actual true, expected false)
+- O1: bridge/desktop-agents.test.js → pass (ready carries installed ["ai-mirror"]; the pinned path appears in no emitted line); the Omarchy half moves to A3 (#250)
+- O3: bridge/trust-policy.test.js and bridge/desktop-agents.test.js → pass (enabled [] at Mechanic gives no server; the message then a new session attaches nothing)
+- O4: bridge/never-laxer.test.js → pass (9 enabled values x 2 levels x 4 agents, the servers always a subset of the pin; a malformed message acks false and writes nothing)
+- O5: `nix flake check` → exit 0; `python3 tools/test_nixi.py` → all checks passed; trustPolicy with no enabled argument gives today's server
 - 2 red: `(cd bridge && node --test desktop-agents.test.js)` with HEAD's bridge.js and harness-policy.js → 0 pass, 9 fail
 
 ## Review triage
@@ -217,3 +232,7 @@ behaviour returns (ai-mirror attached whenever it is pinned).
 - codex-plan r1 F4 a stale file-follow read can overwrite a newer message value => fixed (Decisions: stdinSwitching and followGen; step 2 stale() recheck and test g)
 - codex-plan r1 F5 newSession and attachedMcpServers call currentPolicy separately => fixed (Decisions: one policy for each session; step 2)
 - codex-plan r1 F6 the integration red can fail for the wrong reason; two runs needed => fixed (step 2 test c)
+- claude-diff r1: 3 findings
+- claude-diff r1 F1 a desktopAgents message during session start is accepted after the policy snapshot: ai-mirror attached while the events report it off => fixed (bridge.js sessionId guard; desktop-agents.test.js "while the session is starting")
+- claude-diff r1 F2 an unparseable nixi.json counts as an absent key, so ai-mirror stays on => rejected: this matches the approved spec's absent-key rule and is no wider than before; the README says "malformed value", meaning the key
+- claude-diff r1 F3 the README note is not beside keys.cancel as the plan says => fixed (recorded in Deviations)

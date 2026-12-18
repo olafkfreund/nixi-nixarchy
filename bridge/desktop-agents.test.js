@@ -90,3 +90,14 @@ test("Codex at Guide reports the saved choice and refuses a change", async () =>
   assert.deepEqual(ready(run), { installed: mirror, enabled: [] });
   assert.deepEqual(run.settingsAfter, saved);
 });
+
+test("a desktopAgents message while the session is starting is refused and changes nothing", async () => {
+  const run = await runBridge({ env: { ...env, FAKE_AGENT_SLOW_SESSION: "1500" }, settings,
+    early: [{ after: 700, message: { type: "desktopAgents", enabled: [] } }] });
+  const refusal = run.events.find(ack);
+  assert.equal(refusal?.ok, false);
+  assert.deepEqual(servers(run).map(s => s.command), [pin]);
+  assert.deepEqual(ready(run), { installed: mirror, enabled: mirror });
+  assert.equal(run.settingsAfter.desktopAgents, undefined);
+});
+

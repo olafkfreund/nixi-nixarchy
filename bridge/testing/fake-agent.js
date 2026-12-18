@@ -56,6 +56,10 @@ new AgentSideConnection((conn) => ({
     log({ method: "newSession", cwd: params.cwd, mcpServers: params.mcpServers ?? [], meta: params._meta ?? null,
       opencodeConfig: process.env.OPENCODE_CONFIG_CONTENT ?? null,
       disableProjectConfig: process.env.OPENCODE_DISABLE_PROJECT_CONFIG ?? null });
+    // FAKE_AGENT_SLOW_SESSION=<ms>: a session that takes a while to start, so a test
+    // can send the bridge a message between its policy snapshot and its ready.
+    if (process.env.FAKE_AGENT_SLOW_SESSION)
+      await new Promise((r) => setTimeout(r, Number(process.env.FAKE_AGENT_SLOW_SESSION)));
     // FAKE_AGENT_MODES=config: modes only as a config option, the way OpenCode offers them.
     if (process.env.FAKE_AGENT_MODES === "config") return {
       sessionId: "fake-session",

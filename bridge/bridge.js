@@ -1102,6 +1102,9 @@ input.on("line", (line) => {
     answerPermission(message);
   } else if (message.type === "desktopAgents") {
     if (!Array.isArray(message.enabled)) return ack("desktopAgents", false, { message: "enabled must be an array" });
+    // Before the session exists its servers are being chosen: a change now could
+    // be reported as applied while the session starts with the old list.
+    if (!sessionId) return ack("desktopAgents", false, { message: "Nixi is still starting. Try again in a moment." });
     stdinSwitching++; followGen++;
     const next = enabledDesktopAgents(message.enabled);
     mergeSettings({ desktopAgents: next }).then(() => {
