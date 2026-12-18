@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 249
 intent: intent/2026-12-18-249-desktop-agent-setting.md
 ---
