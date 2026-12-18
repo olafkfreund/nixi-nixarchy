@@ -199,6 +199,9 @@ None yet.
 
 ## Evidence
 
+- 1: `(cd bridge && node --test trust-policy.test.js never-laxer.test.js)` → 105 pass, 0 fail; full suite `(cd bridge && node --test ./*.test.js)` → 382 pass, 0 fail, 0 skipped
+- 1 red: `(cd bridge && node --test --test-name-pattern='desktop agents' trust-policy.test.js)` on HEAD's trust-policy.js → 6 fail, 1 pass (resolveDesktopAgents is not a function; mirror server returned for [], "ai-mirror", null, {}, ["bogus"])
+
 ## Review triage
 
 - codex-plan r1: 6 findings

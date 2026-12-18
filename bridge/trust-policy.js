@@ -141,6 +141,12 @@ function opencodeRules() {
 // this list because nobody has proved the attached-server path for them; an
 // agent joins it when someone does, not when it seems likely.
 export const MCP_CAPABLE_AGENTS = ["claude"];
+export const DESKTOP_AGENTS = ["ai-mirror", "omarchy"];
+
+export function resolveDesktopAgents(value) {
+  if (value === undefined) return ["ai-mirror"];
+  return Array.isArray(value) ? DESKTOP_AGENTS.filter(name => value.includes(name)) : [];
+}
 
 // The bridge answers ordinary OpenCode reads silently unless askBeforeReading
 // is set; OpenCode must ask so the bridge can check symlink targets first.
@@ -325,11 +331,11 @@ export function claudePermissions(askBeforeReading, trust = "guide") {
 // mcpServers: what newSession may attach. Empty at Guide -- a desktop the agent
 // can drive after a dialog is still a desktop it can drive, and Guide's promise
 // is that it cannot act on the machine at all.
-export function trustPolicy(agent, trust, permissionMode, aiMirror = null) {
+export function trustPolicy(agent, trust, permissionMode, aiMirror = null, enabled = ["ai-mirror"]) {
   const level = resolveTrust(trust);
   const modeId = (MODES[agent] || MODES.claude)[level];
   if (level === "guide") return { modeId, permission: "cancel", mcpServers: [] };
-  const mcpServers = aiMirror && MCP_CAPABLE_AGENTS.includes(agent)
+  const mcpServers = aiMirror && MCP_CAPABLE_AGENTS.includes(agent) && Array.isArray(enabled) && enabled.includes("ai-mirror")
     ? [{ name: "ai-mirror", command: aiMirror[0], args: aiMirror.slice(1), env: [] }]
     : [];
   return { modeId, permission: permissionMode === "yolo" ? "yolo" : "ask", mcpServers };
