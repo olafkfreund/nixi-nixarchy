@@ -45,7 +45,13 @@ event shapes defined here.
   - anything else → `[]`.
 - **The gate.** `trustPolicy(agent, trust, permissionMode, aiMirror = null, enabled = ["ai-mirror"])` attaches
   ai-mirror only when it is pinned, the agent is in `MCP_CAPABLE_AGENTS`, trust is not Guide, **and**
-  `enabled.includes("ai-mirror")`. `enabled` can only remove servers.
+  `Array.isArray(enabled) && enabled.includes("ai-mirror")`.
+  - Only an omitted argument gets the default. A string, `null` or an object means no server; a bare `includes`
+    would match the string `"ai-mirror"` and throw on `null` (codex r1 F2).
+  - `enabled` can only remove servers.
+- **One policy for each session** (codex r1 F5). `newSession` (`bridge.js:696`) and the `attachedMcpServers`
+  bookkeeping (`:722`) both called `currentPolicy()`, with an await between them. Take one snapshot before the call
+  and derive both from it, so a settings change during startup cannot make them disagree.
 - **When it applies.** From the next session; the MCP servers are fixed at `newSession`. A running session keeps
   its servers.
 - **Installed names.** `installedDesktopAgents(env)` in `harness-policy.js` returns `["ai-mirror"]` when
@@ -54,7 +60,13 @@ event shapes defined here.
 - **Events.** `ready` and `settings` carry `desktopAgents: { installed, enabled }`. `enabled` is the resolved list,
   narrowed to installed names.
 - **The message.** `{ type: "desktopAgents", enabled: [...] }`:
-  1. Resolve the value, then keep only installed names.
+  1. If `enabled` is not an array, ack `false` with a message and write nothing. The spec's absent-key default is
+     for a **stored** key only, never for a message, so `{type:"desktopAgents"}` cannot turn a saved `[]` back on.
+     This tightens the spec's wording, as codex r1 F1 found.
+
+     Otherwise resolve the value, then keep only installed names. Bump `stdinSwitching` and `followGen` on receipt,
+     as the trust handler does (`bridge.js:1082-1083`), and settle them when the write succeeds or fails. The file
+     follow rechecks freshness before it applies a followed list (codex r1 F4).
   2. `mergeSettings({ desktopAgents })`.
   3. `ack("desktopAgents", true, { desktopAgents })`.
   4. Emit `settings`.
@@ -62,6 +74,12 @@ event shapes defined here.
      conversation."
 
   In the Codex Guide-refused path it acks without a change.
+- **Accepted risk: two bridge processes** (codex r1 F3). `mergeSettings` queues writes for one process only
+  (`bridge.js:222-250`). Another bridge, such as the card's, that reads and writes `nixi.json` at the same moment can
+  lose a write. The same is already true of `trust` today.
+  - The loss is visible: the file follow emits `settings`, and the companion shows the bridge's value, never its own
+    request.
+  - A cross-process lock is out of scope.
 - **Out of scope.** A Home Manager file of names; a Nix option for Omarchy (A3); detaching ai-mirror from a running
   session (A4).
 
@@ -80,12 +98,16 @@ event shapes defined here.
 1. `bridge/trust-policy.js:143` (beside `MCP_CAPABLE_AGENTS`): export `DESKTOP_AGENTS` and
    `resolveDesktopAgents`. Then at `:328-336`, add the `enabled` argument to `trustPolicy` and the
    `enabled.includes("ai-mirror")` condition. Tests:
-   - `bridge/trust-policy.test.js`: `resolveDesktopAgents` for absent, `[]`, `["ai-mirror"]`, `["omarchy"]`,
-     `["bogus","ai-mirror","ai-mirror"]`, `"ai-mirror"`, `null` and `{}`; `trustPolicy` at Mechanic for Claude with
-     `[]` (no servers), `["ai-mirror"]` and with no argument (both today's server); Guide with `["ai-mirror"]`
-     gives none.
-   - `bridge/testing/never-laxer-cases.js`: cases with each of those `enabled` values, at both trust levels, for
-     each agent in its inventory.
+   - `bridge/trust-policy.test.js`:
+     - `resolveDesktopAgents` for absent, `[]`, `["ai-mirror"]`, `["omarchy"]`,
+       `["bogus","ai-mirror","ai-mirror"]`, `["bogus"]`, `"ai-mirror"`, `null` and `{}`;
+     - `trustPolicy` at Mechanic for Claude: `[]`, `"ai-mirror"` (a string), `null`, `{}` and `["bogus"]` each
+       give no servers; `["ai-mirror"]` and no argument both give today's server;
+     - Guide with `["ai-mirror"]` gives none.
+   - `bridge/testing/never-laxer-cases.js`: cases with each of those `enabled` values, as a fifth input (the harness
+     spreads `...inputs` at `never-laxer.test.js:294`), at both trust levels, for each agent in its inventory.
+     Register every new case in the inventory (`:123-125` checks both directions). The harness itself needs no
+     change.
 
    → verify by `(cd bridge && node --test trust-policy.test.js never-laxer.test.js)`.
    Red first: the new `trust-policy.test.js` cases fail before the code change.
@@ -102,7 +124,10 @@ event shapes defined here.
      - Keep a `desktopAgents` variable. Set it in `loadSettings()` (`:111-120`) from the local file only, via
        `resolveDesktopAgents`, and refresh it in the file follow (`:122-219`). Include it in the `before`/after
        comparison that decides whether to emit `settings`.
-     - Pass it in `currentPolicy()` (`:268-269`).
+     - Pass it in `currentPolicy()` (`:268-269`). In session creation (`:692-722`), call `currentPolicy()` once
+       and use that snapshot for both `newSession`'s `mcpServers` and `attachedMcpServers`.
+     - In the file follow, recheck `stale()` after every await before applying the list. That includes the
+       `nextMode === "permission"` path (`:181-219`).
      - Add `desktopAgents: { installed, enabled }` to both `ready` emits (`:677`, `:733`) and the `settings` emit
        (`:219`).
      - Handle the `desktopAgents` message beside `trust` (`:1082`), plus the ack-only branch in the Codex refused
@@ -112,10 +137,19 @@ event shapes defined here.
      - (a) With a fake pinned `NIXI_AI_MIRROR_COMMAND` (a unique path), `ready` has
        `installed: ["ai-mirror"]`, `enabled: ["ai-mirror"]`, and the path string appears in no emitted line.
      - (b) With no pin, `installed: []`.
-     - (c) The `desktopAgents` message with `[]` acks, writes `desktopAgents: []` to the temp `nixi.json`, emits
-       `settings`, and the next session at Mechanic attaches no MCP server.
-     - (d) Editing `nixi.json` by hand to `"ai-mirror"` (a string) emits `settings` with `enabled: []`.
-     - (e) `["omarchy"]` is narrowed to `[]` (not installed).
+     - (c) Two `runBridge` runs with the same unique pin at Mechanic (`runBridge` waits only for the trust and
+       permission-mode acks, and removes its temp HOME on exit):
+       - Run 1: the fake agent's recorded `newSession` (`testing/fake-agent.js:55-56`) has the ai-mirror server.
+         Send `{type:"desktopAgents",enabled:[]}`, wait explicitly for its ack and the `settings` event, and read
+         `nixi.json`, which holds `desktopAgents: []`.
+       - Run 2: pass run 1's `settingsAfter` in. The recorded `newSession` has `mcpServers: []`.
+     - (d) `{type:"desktopAgents"}` with no `enabled` and with `enabled: "ai-mirror"` acks `false`. A saved `[]`
+       survives in `nixi.json`.
+     - (e) Editing `nixi.json` by hand to `"ai-mirror"` (a string) emits `settings` with `enabled: []`. Editing it
+       while a session is open also emits the next-conversation diagnostic.
+     - (f) `["omarchy"]` is narrowed to `[]` (not installed).
+     - (g) A file-follow read that overlaps a `desktopAgents` message does not overwrite the message's value. Use
+       the trust follow's race test in `settings-follow.test.js` as the pattern.
 
    → verify by `(cd bridge && node --test ./*.test.js)`.
    Red first: `desktop-agents.test.js` fails before the wiring.
@@ -166,3 +200,11 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- codex-plan r1: 6 findings
+- codex-plan r1 F1 [blocker] a message without enabled resolves to the absent-key default and re-enables ai-mirror => fixed (Decisions: the message ack is false for a non-array; step 2 test d)
+- codex-plan r1 F2 [blocker] enabled.includes matches a string and throws on null => fixed (Decisions: the Array.isArray gate; step 1 malformed cases)
+- codex-plan r1 F3 two bridge processes can lose a desktopAgents write => rejected: the same per-process queue as trust today; the loss is visible because the companion shows the bridge's followed value (Decisions: Accepted risk)
+- codex-plan r1 F4 a stale file-follow read can overwrite a newer message value => fixed (Decisions: stdinSwitching and followGen; step 2 stale() recheck and test g)
+- codex-plan r1 F5 newSession and attachedMcpServers call currentPolicy separately => fixed (Decisions: one policy for each session; step 2)
+- codex-plan r1 F6 the integration red can fail for the wrong reason; two runs needed => fixed (step 2 test c)
