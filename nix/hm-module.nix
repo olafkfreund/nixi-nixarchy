@@ -120,7 +120,9 @@ in
         your desktop: the server is attached only in **Mechanic**, never at
         Guide, and only on agents whose permission path Nixi has verified
         (today, Claude). ai-mirror then asks for control on your desktop
-        itself, and `SUPER+SHIFT+ESCAPE` revokes it.
+        itself, and `SUPER+SHIFT+ESCAPE` revokes it. Installing it turns it on;
+        Settings → Desktop agent in the companion can switch it off from the
+        next conversation.
       '';
     };
 

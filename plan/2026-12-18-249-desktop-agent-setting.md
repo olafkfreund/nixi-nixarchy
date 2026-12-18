@@ -205,6 +205,7 @@ behaviour returns (ai-mirror attached whenever it is pinned).
 - 1: `(cd bridge && node --test trust-policy.test.js never-laxer.test.js)` → 105 pass, 0 fail; full suite `(cd bridge && node --test ./*.test.js)` → 382 pass, 0 fail, 0 skipped
 - 1 red: `(cd bridge && node --test --test-name-pattern='desktop agents' trust-policy.test.js)` on HEAD's trust-policy.js → 6 fail, 1 pass (resolveDesktopAgents is not a function; mirror server returned for [], "ai-mirror", null, {}, ["bogus"])
 - 2: `(cd bridge && node --test ./*.test.js)` → 391 pass, 0 fail, 0 skipped; companion end to end `NIXI_SRC=<this worktree> run_tests.py test_bridge.py test_desktop_agents.py` in snowflake #214 → 2/2 files passed, test_bridge not skipped
+- 3: `nix flake check` → exit 0 (x86_64-linux; aarch64 omitted); nix/hm-module.nix aiMirror description and README.md Trust-section note read back by the manager
 - 2 red: `(cd bridge && node --test desktop-agents.test.js)` with HEAD's bridge.js and harness-policy.js → 0 pass, 9 fail
 
 ## Review triage
