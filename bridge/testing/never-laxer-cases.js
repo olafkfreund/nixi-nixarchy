@@ -227,6 +227,14 @@ function pinnedCases() {
   ]) {
     for (const [level, mode] of [["guide", guide], ["mechanic", mechanic]]) {
       add("mode", agent + " " + level, mode, agent, level);
+      for (const [enabled, allowsMirror] of [
+        [undefined, true], [[], false], [["ai-mirror"], true], [["omarchy"], false],
+        [["bogus", "ai-mirror", "ai-mirror"], true], [["bogus"], false], ["ai-mirror", false],
+        [null, false], [{}, false],
+      ]) {
+        const expected = agent === "claude" && level === "mechanic" && allowsMirror ? mirrorServer : [];
+        add("servers", `${agent} ${level} enabled ${JSON.stringify(enabled)}`, expected, agent, level, "ask", mirror, enabled);
+      }
     }
     add("servers", agent + " mechanic mirror", agent === "claude" ? mirrorServer : [], agent, "mechanic", "ask", mirror);
     add("servers", agent + " mechanic absent", [], agent, "mechanic", "ask");
@@ -348,6 +356,10 @@ export const INVENTORY = [
   "servers / unknown-agent mechanic mirror",
   "servers / unknown-agent mechanic absent",
   "servers / guide yolo mirror",
+  ...["claude", "codex", "opencode", "unknown-agent"].flatMap(agent =>
+    ["guide", "mechanic"].flatMap(level =>
+      [undefined, [], ["ai-mirror"], ["omarchy"], ["bogus", "ai-mirror", "ai-mirror"], ["bogus"], "ai-mirror", null, {}]
+        .map(enabled => `servers / ${agent} ${level} enabled ${JSON.stringify(enabled)}`))),
   "servers / trust unrecognised",
   "servers / trust undefined",
   "unknown Claude / trust unrecognised",

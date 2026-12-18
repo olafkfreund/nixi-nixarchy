@@ -43,6 +43,29 @@ test("every row of the trust table", () => {
       `${agent} / ${trust} / ${permissionMode}`);
 });
 
+test("desktop agents resolve stored names in enum order", async () => {
+  const { resolveDesktopAgents, DESKTOP_AGENTS } = await import("./trust-policy.js");
+  for (const [value, expected] of [
+    [undefined, ["ai-mirror"]], [[], []], [["ai-mirror"], ["ai-mirror"]], [["omarchy"], ["omarchy"]],
+    [["bogus", "ai-mirror", "ai-mirror"], ["ai-mirror"]], [["omarchy", "ai-mirror"], ["ai-mirror", "omarchy"]],
+    [["bogus"], []], ["ai-mirror", []], [null, []], [{}, []],
+  ]) assert.deepEqual(resolveDesktopAgents(value), expected, JSON.stringify(value));
+  assert.deepEqual(DESKTOP_AGENTS, ["ai-mirror", "omarchy"]);
+});
+
+for (const enabled of [[], "ai-mirror", null, {}, ["bogus"]]) {
+  test(`desktop agents exclude ai-mirror for ${JSON.stringify(enabled)}`, () => {
+    assert.deepEqual(trustPolicy("claude", "mechanic", "ask", ["mirror"], enabled).mcpServers, []);
+  });
+}
+
+test("desktop agents allow the default mirror only at Mechanic", () => {
+  const expected = [{ name: "ai-mirror", command: "mirror", args: [], env: [] }];
+  assert.deepEqual(trustPolicy("claude", "mechanic", "ask", ["mirror"]).mcpServers, expected);
+  assert.deepEqual(trustPolicy("claude", "mechanic", "ask", ["mirror"], ["ai-mirror"]).mcpServers, expected);
+  assert.deepEqual(trustPolicy("claude", "guide", "ask", ["mirror"], ["ai-mirror"]).mcpServers, []);
+});
+
 test("ai-mirror is attached only at Mechanic, and only where the path is proved", () => {
   const command = ["/nix/store/x/bin/ai-mirror", "mcp"];
   const servers = (agent, trust, mode = "permission") =>

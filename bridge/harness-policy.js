@@ -145,3 +145,7 @@ export function resolveAiMirror(env = process.env) {
     throw new Error("NIXI_AI_MIRROR_COMMAND must be a non-empty JSON array of non-empty strings");
   return command;
 }
+
+export function installedDesktopAgents(env = process.env) {
+  return resolveAiMirror(env) ? ["ai-mirror"] : [];
+}

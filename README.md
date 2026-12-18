@@ -300,6 +300,8 @@ staying stuck.
 
 ---
 
+**Desktop agent.** The `desktopAgents` key in `~/.config/omarchy/nixi.json` is a list of enabled desktop agent names (`"ai-mirror"`, and later `"omarchy"`). A missing key means `ai-mirror` stays on when installed, and a malformed value means off. Only the bridge writes it, and changes apply from the next conversation.
+
 ## Agent sessions by voice
 
 A voice front end such as the Snowflake companion can ask how a running herdr

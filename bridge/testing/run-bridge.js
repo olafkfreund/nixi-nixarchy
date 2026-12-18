@@ -73,6 +73,9 @@ exit 0
     ...(options.env || {}),
   };
   const child = spawn(process.execPath, [bridge], { env, stdio: ["pipe", "pipe", "pipe"] });
+  // options.early: [{ after: ms, message }] written that long after spawn, before ready.
+  for (const { after, message } of options.early || [])
+    setTimeout(() => child.stdin.write(JSON.stringify(message) + "\n"), after);
   const events = [];
   let exited = false;
   child.on("exit", () => { exited = true; });
