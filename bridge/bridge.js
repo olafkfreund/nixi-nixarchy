@@ -9,13 +9,13 @@ import { Readable, Writable } from "node:stream";
 import { join, resolve } from "node:path";
 import { mkdir, readFile, writeFile, rename, rm, realpath } from "node:fs/promises";
 import { existsSync, readFileSync, mkdirSync, appendFileSync, chmodSync, watch } from "node:fs";
-import { resolveHarness, resolveExecutable, resolveAdapter, adapterOverride, parseCommand, resolveAiMirror } from "./harness-policy.js";
+import { resolveHarness, resolveExecutable, resolveAdapter, adapterOverride, parseCommand, resolveAiMirror, installedDesktopAgents } from "./harness-policy.js";
 import { explainHarnessError, needsNewSession } from "./harness-errors.js";
 import { groundPrompt } from "./grounding.js";
 import { createLearnedFilter, appendLearned } from "./learned.js";
 import { blockMarkdown, prepareMediaDir } from "./media.js";
 import { createChartFilter } from "./chart.js";
-import { resolveTrust, trustPolicy, claudePermissions, opencodePermissions, isSecretPath, touchesSecret, isWhatsappRead } from "./trust-policy.js";
+import { resolveDesktopAgents, resolveTrust, trustPolicy, claudePermissions, opencodePermissions, isSecretPath, touchesSecret, isWhatsappRead } from "./trust-policy.js";
 import { leanOptions } from "./lean.js";
 import { isClickOnly, isGogSend, isWhatsapp, herdrWriteDetail, gogSendDetail } from "./send-policy.js";
 import { isDesktopAction } from "./desktop-tool.js";
@@ -99,6 +99,16 @@ const askBeforeReading = (() => {
   catch { return false; }
 })();
 
+const installed = startupValue(() => installedDesktopAgents());
+const enabledDesktopAgents = value => resolveDesktopAgents(value).filter(name => installed.includes(name));
+let desktopAgents = [];
+const desktopAgentSettings = () => ({ installed, enabled: desktopAgents });
+function emitSettings(source, desktopChanged) {
+  emit({ type: "settings", trust, permissionMode, source, desktopAgents: desktopAgentSettings() });
+  if (desktopChanged && sessionId)
+    emit({ type: "diagnostic", text: "Desktop agent changes apply to your next conversation." });
+}
+
 let permissionMode = "permission";
 // Guide unless nixi.json says otherwise; unknown values are Guide too.
 let trust = "guide";
@@ -114,6 +124,7 @@ async function loadSettings() {
   try {
     local = JSON.parse(await readFile(settingsPath, "utf8"));
   } catch {}
+  desktopAgents = enabledDesktopAgents(local?.desktopAgents);
   const settings = { ...shared, ...local };
   permissionMode = settings.permissionMode === "yolo" ? "yolo" : "permission";
   trust = resolveTrust(settings.trust);
@@ -174,6 +185,7 @@ async function followOnce() {
       return;
     }
   }
+  const nextDesktop = enabledDesktopAgents(settings.desktopAgents);
   settings = { ...shared, ...settings };
   followBroken = false;
   if (stale()) return;
@@ -210,13 +222,19 @@ async function followOnce() {
       }
     }
   }
+  if (stale()) {
+    // A completed move to Guide still needs publishing; discard the stale file selection.
+    if (`${trust}/${permissionMode}` !== before) emitSettings("file", false);
+    return;
+  }
   if (nextMode === "permission") permissionMode = "permission";
-  else if (stale()) return;
   else if (effectiveTrust() === "mechanic" && permissionMode !== "yolo") {
     permissionMode = "yolo";                   // YOLO only at Mechanic, as the card's own switch
     allowAllPendingPermissions().catch(() => {});
   }
-  if (`${trust}/${permissionMode}` !== before) emit({ type: "settings", trust, permissionMode, source: "file" });
+  const desktopChanged = desktopAgents.join() !== nextDesktop.join();
+  desktopAgents = nextDesktop;
+  if (desktopChanged || `${trust}/${permissionMode}` !== before) emitSettings("file", desktopChanged);
 }
 
 // One write at a time per bridge, and rename() so the card never reads a
@@ -266,7 +284,7 @@ async function savePermissionMode(mode) {
 }
 
 function currentPolicy() {
-  return trustPolicy(agentName, effectiveTrust(), permissionMode, aiMirrorCommand);
+  return trustPolicy(agentName, effectiveTrust(), permissionMode, aiMirrorCommand, desktopAgents);
 }
 
 function emit(event) {
@@ -674,7 +692,7 @@ async function start() {
     codexRefused = true;
     await killChild(); // the module-load spawn is kept; its exit is expected, not a fatal
     emit({ type: "notice", text: CODEX_GUIDE_REFUSAL });
-    emit({ type: "ready", steeringSupported: false, steeringIdleSafe: false, images: false, permissionMode, trust });
+    emit({ type: "ready", steeringSupported: false, steeringIdleSafe: false, images: false, permissionMode, trust, desktopAgents: desktopAgentSettings() });
     return;
   }
   const stream = ndJsonStream(
@@ -693,7 +711,8 @@ async function start() {
   // server afterwards. A session started at Guide therefore has no desktop
   // control even if the user switches to Mechanic later -- see the note in the
   // trust handler, which says so rather than leaving it a mystery.
-  const session = await connection.newSession({ cwd, mcpServers: currentPolicy().mcpServers,
+  const { mcpServers } = currentPolicy();
+  const session = await connection.newSession({ cwd, mcpServers,
     ...(agentName === "claude" ? {
       _meta: { claudeCode: { options: {
         ...(model ? { model } : {}),
@@ -719,7 +738,7 @@ async function start() {
     } : {}),
   });
   sessionId = session.sessionId;
-  attachedMcpServers = currentPolicy().mcpServers.map((server) => server.name);
+  attachedMcpServers = mcpServers.map((server) => server.name);
   sessionModes = session.modes || null;
   configOptions = session.configOptions || [];
   await applyRequestedModel(configOptions);
@@ -732,6 +751,7 @@ async function start() {
   emit({
     type: "ready",
     steeringSupported,
+    desktopAgents: desktopAgentSettings(),
     steeringIdleSafe: true,
     images: imagesSupported,
     permissionMode,
@@ -1052,6 +1072,7 @@ input.on("line", (line) => {
       }).catch((error) => { switchSettled(); ack("trust", false, { trust: "guide", message: `Could not change trust level: ${error.message}` }); });
     } else if (message.type === "close") process.exit(0);
     else if (message.type === "steer") steerFailure(steerId, CODEX_GUIDE_REFUSAL);
+    else if (message.type === "desktopAgents") ack("desktopAgents", false, { message: CODEX_GUIDE_REFUSAL });
     else if (message.type === "permission_mode")
       ack("permission_mode", false, { mode: permissionMode, message: CODEX_GUIDE_REFUSAL });
     else if (message.type === "undo") emit({ type: "notice", text: "Nothing to undo: no session." });
@@ -1079,6 +1100,16 @@ input.on("line", (line) => {
     else changes.undo().then((result) => emit({ type: "notice", text: result.message }));
   } else if (message.type === "permission") {
     answerPermission(message);
+  } else if (message.type === "desktopAgents") {
+    if (!Array.isArray(message.enabled)) return ack("desktopAgents", false, { message: "enabled must be an array" });
+    stdinSwitching++; followGen++;
+    const next = enabledDesktopAgents(message.enabled);
+    mergeSettings({ desktopAgents: next }).then(() => {
+      const changed = desktopAgents.join() !== next.join();
+      desktopAgents = next;
+      ack("desktopAgents", true, { desktopAgents: desktopAgentSettings() });   // same shape as ready and settings
+      emitSettings("stdin", changed);
+    }).catch(error => ack("desktopAgents", false, { message: error.message })).finally(switchSettled);
   } else if (message.type === "trust") {
     stdinSwitching++; followGen++;
     const next = resolveTrust(message.trust);
