@@ -181,3 +181,12 @@ test("gog audit detail reads only fixed command and recipient places", () => {
     assert.ok(!JSON.stringify(detail).includes("secret-body"), flag);
   }
 });
+
+test("an omarchy-phone-<verb> command called directly follows the same phone rule", () => {
+  for (const command of ["omarchy-phone-press Send", "omarchy-phone-type hello", "/x/bin/omarchy-phone-tap 1 2",
+    "omarchy-phone-open tel:1", "omarchy-phone-key enter", "omarchy-phone-swipe 1 2 3 4"])
+    assert.ok(isClickOnly(call(command)), command);
+  for (const command of ["omarchy-phone-status", "omarchy-phone-read", "omarchy-phone-key back", "omarchy-phone-open Maps",
+    "omarchy-phone-scroll down"])
+    assert.ok(!isClickOnly(call(command)), command);
+});

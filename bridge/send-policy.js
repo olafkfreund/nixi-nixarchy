@@ -69,7 +69,7 @@ export function isPhoneAct(toolCall) {
   if (Array.isArray(command)) command = command.join(" ");
   if (typeof command !== "string" || !commandReadings(command).some((text) => PHONE.test(text))) return false;
   if (/[$`{}*?\[;|&<>\r\n]/.test(command)) return true;
-  const match = /^[ \t]*(?:[\w./+-]*\/)?(?:omarchy[ \t]+phone|omarchy-phone)[ \t]+(.+?)[ \t]*$/.exec(command);
+  const match = /^[ \t]*(?:[\w./+-]*\/)?(?:omarchy[ \t]+phone[ \t]+|omarchy-phone[ \t]+|omarchy-phone-(?=[a-z]))(.+?)[ \t]*$/.exec(command);   // upstream ships one omarchy-phone-<verb> per verb
   if (!match) return true;
   const args = match[1].match(/(?:'[^']*'|"[^"]*"|[^ \t'"]+)+|['"]/g) ?? [];
   const words = [];
