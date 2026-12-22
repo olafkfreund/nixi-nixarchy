@@ -62,12 +62,17 @@ function isFlux(toolCall) {
 
 // Twin of app/server.py _is_phone_act in nixoarchy-snowflake.
 const PHONE = /\bomarchy(?:\s+|-)phone\b|\badb\b/;
-const PHONE_READ = /^(?:status|read|apps(?: --find [\w.-]+)?|controls(?: --(?:find|role) [\w.-]+| --boxes)*|screenshot(?: --scale \d+| --jpeg)*|key (?:back|home|recents)|scroll (?:up|down|left|right)(?: [\w.-]+)?)$/;
+const PHONE_READ = /^(?:status|read|apps(?: --find [\w.][\w.-]*)?|controls(?: --(?:find|role) [\w.][\w.-]*| --boxes)*|screenshot(?: --scale \d+| --jpeg)*|key (?:back|home|recents)|scroll (?:up|down|left|right)(?: [\w.][\w.-]*)?)$/;
+// A bare `omarchy` beside the word "phone" or any shell expansion may still build a phone command ("omarchy $(echo phone) press",
+// an interpreter's ['omarchy','phone',...] list): fail closed. A name split across strings is not caught; a deny-list can't be complete.
+const PHONE_OMARCHY = /(?<![\w.])omarchy(?![\w.])/;
+const PHONE_EXPAND = /[$`{}*?\[\\]/;
 
 export function isPhoneAct(toolCall) {
   let command = toolCall?.rawInput?.command;
   if (Array.isArray(command)) command = command.join(" ");
-  if (typeof command !== "string" || !commandReadings(command).some((text) => PHONE.test(text))) return false;
+  if (typeof command !== "string") return false;
+  if (!commandReadings(command).some((text) => PHONE.test(text)) && !(PHONE_OMARCHY.test(command) && (/\bphone\b/.test(command) || PHONE_EXPAND.test(command)))) return false;
   if (/[$`{}*?\[;|&<>\r\n]/.test(command)) return true;
   const match = /^[ \t]*(?:[\w./+-]*\/)?(?:omarchy[ \t]+phone[ \t]+|omarchy-phone[ \t]+|omarchy-phone-(?=[a-z]))(.+?)[ \t]*$/.exec(command);   // upstream ships one omarchy-phone-<verb> per verb
   if (!match) return true;
@@ -77,13 +82,13 @@ export function isPhoneAct(toolCall) {
     const arg = args[i];
     if (arg === "--json" || arg === "--no-changes") continue;
     if (arg === "--device") {
-      if (!args[i + 1] || !/^[\w.:-]+$/.test(args[++i])) return true;
+      if (!args[i + 1] || !/^[\w.:][\w.:-]*$/.test(args[++i])) return true;
       continue;
     }
     words.push(arg);
   }
   if (words[0] === "open" && words.length === 2)
-    return !/^(?:[^:\s'"\\()#!~]+|'[^':]+'|"[^":\\]+")$/u.test(words[1]);
+    return !/^(?:(?!-)[^:\s'"\\()#!~]+|'(?!-)[^':]+'|"(?!-)[^":\\]+")$/u.test(words[1]);
   return !PHONE_READ.test(words.join(" "));
 }
 

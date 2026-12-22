@@ -190,3 +190,14 @@ test("an omarchy-phone-<verb> command called directly follows the same phone rul
     "omarchy-phone-scroll down"])
     assert.ok(!isClickOnly(call(command)), command);
 });
+
+test("an expansion or interpreter that builds the phone command fails closed; flags never pass as names", () => {
+  for (const command of ["omarchy $(echo phone) press Send", "omarchy `echo phone` press Send", "p=phone; omarchy $p press Send",
+    "omarchy ph*ne press Send", "omarchy ph?ne press Send",
+    "python3 -c \"import subprocess; subprocess.run(['omarchy','phone','press','Send'])\"",
+    "omarchy phone open -x", "omarchy phone open --text", "omarchy phone scroll down --text",
+    "omarchy phone --device -x status", "omarchy phone open '-x'"])
+    assert.ok(isClickOnly(call(command)), command);
+  for (const command of ["omarchy theme set nord", "omarchy-theme-set nord", "ls ~/phone-backups", "omarchy phone open Maps", "omarchy phone scroll down list"])
+    assert.ok(!isClickOnly(call(command)), command);
+});
