@@ -46,14 +46,45 @@ export function isGogSend(toolCall) {
     GOG.test(words) && (API.test(words) || /[$`{}*?[]/.test(command) || SEND.test(words.replace(DRAFT_ONLY, ""))));
 }
 
+function commandReadings(command) {
+  const clean = command.replace(/\\\n/g, "").replace(/\$\{[^}]*\}/g, "").replace(/['"\\$]/g, "");
+  const defaults = command.replace(/\$\{[^}:]*:?[-=+?]([^}]*)\}/g, "$1").replace(/['"\\]/g, "");
+  return [command, clean, defaults];
+}
+
 function isFlux(toolCall) {
   let command = toolCall?.rawInput?.command;
   if (Array.isArray(command)) command = command.join(" ");
   if (typeof command !== "string") return false;
-  const clean = command.replace(/\\\n/g, "").replace(/\$\{[^}]*\}/g, "").replace(/['"\\$]/g, "");
-  const defaults = command.replace(/\$\{[^}:]*:?[-=+?]([^}]*)\}/g, "$1").replace(/['"\\]/g, "");
   const expands = /[$`\{\}*?[]/.test(command);   // (markers checked on the raw command: cleaning erases them)
-  return [command, clean, defaults].some((text) => FLUX.test(text) || (/\bflux(?:-cli|d)?\b/i.test(text) && expands));
+  return commandReadings(command).some((text) => FLUX.test(text) || (/\bflux(?:-cli|d)?\b/i.test(text) && expands));
+}
+
+// Twin of app/server.py _is_phone_act in nixoarchy-snowflake.
+const PHONE = /\bomarchy(?:\s+|-)phone\b|\badb\b/;
+const PHONE_READ = /^(?:status|read|apps(?: --find [\w.-]+)?|controls(?: --(?:find|role) [\w.-]+| --boxes)*|screenshot(?: --scale \d+| --jpeg)*|key (?:back|home|recents)|scroll (?:up|down|left|right)(?: [\w.-]+)?)$/;
+
+export function isPhoneAct(toolCall) {
+  let command = toolCall?.rawInput?.command;
+  if (Array.isArray(command)) command = command.join(" ");
+  if (typeof command !== "string" || !commandReadings(command).some((text) => PHONE.test(text))) return false;
+  if (/[$`{}*?\[;|&<>\r\n]/.test(command)) return true;
+  const match = /^[ \t]*(?:[\w./+-]*\/)?(?:omarchy[ \t]+phone|omarchy-phone)[ \t]+(.+?)[ \t]*$/.exec(command);
+  if (!match) return true;
+  const args = match[1].match(/(?:'[^']*'|"[^"]*"|[^ \t'"]+)+|['"]/g) ?? [];
+  const words = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--json" || arg === "--no-changes") continue;
+    if (arg === "--device") {
+      if (!args[i + 1] || !/^[\w.:-]+$/.test(args[++i])) return true;
+      continue;
+    }
+    words.push(arg);
+  }
+  if (words[0] === "open" && words.length === 2)
+    return !/^(?:[^:\s'"\\()#!~]+|'[^':]+'|"[^":\\]+")$/u.test(words[1]);
+  return !PHONE_READ.test(words.join(" "));
 }
 
 // Twin of app/server.py _WA_RE in nixoarchy-snowflake.
@@ -70,7 +101,7 @@ export function isWhatsapp(toolCall) {
     .some((text) => WHATSAPP.test(text) || (WA_EXPAND.test(command) && WA_HINT.test(text)));
 }
 
-export const isClickOnly = (toolCall) => isHerdrWrite(toolCall) || isGogSend(toolCall) || isFlux(toolCall) || isWhatsapp(toolCall);
+export const isClickOnly = (toolCall) => isHerdrWrite(toolCall) || isGogSend(toolCall) || isFlux(toolCall) || isWhatsapp(toolCall) || isPhoneAct(toolCall);
 
 const GOG_COMMANDS = [
   "chat messages create", "chat messages post", "chat messages send", "gmail drafts post",
