@@ -592,3 +592,11 @@ Each heavy step starts by writing its tests. Its red command is that test run **
 - codex-diff r2 F6 the closing notice never retries a failed record write => fixed (55abf96)
 - codex-diff r2 F7 list-valued agents are rejected though Ask.qml reads them => fixed (55abf96)
 - codex-diff r2 F8 a failed PR_SET_PDEATHSIG is ignored => fixed (55abf96)
+- codex-diff r3: 7 findings
+- codex-diff r3 F1 [blocker] Python strip() removes characters JavaScript trim() keeps, so the gate was wider than the bridge's => fixed (5cc9864)
+- codex-diff r3 F2 the gate was checked once per read, not before each command => fixed (5cc9864)
+- codex-diff r3 F3 startup cleanup can settle an id a second live helper still holds => rejected: needs two helpers at once; Ask.qml runs one per shell, recorded in Deviations
+- codex-diff r3 F4 a failed reservation write left its increment for the next id's write => fixed (5cc9864)
+- codex-diff r3 F5 a failed startup cleanup write was never retried => fixed (5cc9864)
+- codex-diff r3 F6 deeply nested agent lists raised RecursionError out of the gate => fixed (5cc9864)
+- codex-diff r3 F7 one diagnostic for several lost ids => fixed (5cc9864)
