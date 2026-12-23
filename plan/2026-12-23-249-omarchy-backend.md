@@ -872,3 +872,8 @@ None yet.
 - codex-diff r1 F8 the docs overstated the failed switch-off hold across conversations => fixed (fe0df89)
 - codex-diff r1 F9 the docs claimed the settings denies cover Codex => fixed (fe0df89)
 - codex-diff r1 F10 the docs presented the no-GPU placement as proven => fixed (fe0df89)
+- codex-diff r2: 4 findings
+- codex-diff r2 F1 [blocker] --foreground beside shell punctuation or quotes was not refused => fixed (23f4b92)
+- codex-diff r2 F2 the unreadable-follow sweep reread the file, so a repair in between left a card answerable => fixed (23f4b92)
+- codex-diff r2 F3 an always-only Omarchy answer left the call running and showed Working => fixed (23f4b92)
+- codex-diff r2 F4 the adapter's run-as-main check failed through a symlinked directory and on stdin import => fixed (23f4b92)
