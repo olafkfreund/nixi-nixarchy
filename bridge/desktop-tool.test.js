@@ -21,7 +21,7 @@ test("clipboard counts only when it writes (#259)", () => {
 
 test("read-only ai-mirror tools are not desktop actions (#259)", () => {
   for (const name of ["status", "screenshot", "windows", "a11y_tree", "a11y_find", "ocr", "terminal_read",
-    "browser_read", "index", "wait", "events", "shell_state", "control"])
+    "browser_read", "index", "wait", "events", "shell_state", "control", "watch"])
     assert.equal(isDesktopAction(tool(name), { action: "write" }), false, name);
 });
 

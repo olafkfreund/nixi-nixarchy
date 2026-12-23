@@ -30,6 +30,12 @@ Item {
   signal learnRequested()
   signal alwaysListed(var entries)
   property bool opened: false
+  // #266: the manager (Ask.qml) that runs the watch helper; set when the card is created.
+  property var watchManager: null
+  property real watchNow: Date.now() / 1000
+  readonly property bool watchShown: !!watchManager && watchManager.watchRunning
+  readonly property int watchMinutesLeft: watchShown
+    ? Math.max(1, Math.ceil((watchManager.watchExpiresAt - watchNow) / 60)) : 0
   property bool layoutReady: false
   property bool waiting: false
   property bool bridgeReady: false
@@ -1186,6 +1192,8 @@ Item {
     command: root.bridgeCommand
     stdinEnabled: true
     onExited: function(code) {
+      // Before the opened check: a closed card's bridge exit still ends its watch (#266).
+      if (root.watchManager) root.watchManager.conversationExited()
       root.clearPermissions()
       root.bridgeReady = false
       if (!root.opened) return
@@ -1559,6 +1567,34 @@ Item {
               font.family: Style.font.family
               font.pixelSize: root.agentSize
               wrapMode: Text.Wrap
+            }
+          }
+
+          Timer {
+            interval: 30000
+            repeat: true
+            running: root.watchShown
+            triggeredOnStart: true
+            onTriggered: root.watchNow = Date.now() / 1000
+          }
+
+          Row {
+            id: watchLine
+            width: stack.width
+            visible: root.watchShown
+            height: visible ? implicitHeight : 0
+            spacing: Style.space(12)
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              text: "Watching for " + String(root.watchManager ? root.watchManager.watchKind : "").replace(/_/g, " ")
+                + " \u00b7 " + root.watchMinutesLeft + " min left"
+              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.62)
+              font.family: Style.font.family
+              font.pixelSize: root.agentSize
+            }
+            Button {
+              text: "Cancel"
+              onClicked: if (root.watchManager) root.watchManager.cancelWatch()
             }
           }
 

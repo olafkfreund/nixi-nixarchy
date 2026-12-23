@@ -155,7 +155,7 @@ jobs:
           # The programs in bin/ have no .py suffix, so copy them somewhere
           # ruff will actually look at.
           tmp=$(mktemp -d)
-          for f in bin/nixi-watch bin/nixi-update-manual bin/nixi-context; do
+          for f in bin/nixi-watch bin/nixi-update-manual bin/nixi-context bin/nixi-watch-attention; do
             cp "$f" "$tmp/$(basename "$f").py"
           done
           ruff check --select=F,B,E9,E71,E72 --output-format=concise \
