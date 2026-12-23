@@ -39,9 +39,10 @@ The companion half, the wiring and the notification takeover, is nixoarchy-snowf
 - **O1.** At Mechanic, with ai-mirror enabled, the owner can say "tell me when <X>" and Nixi's agent starts one
   ai-mirror watch through the bridge's existing permission card. The reply says what is watched, for how long
   (the time limit ai-mirror reports, at most 30 minutes), and how to stop it.
-- **O2.** When a watch ends, the owner gets exactly one desktop notification for its `id`. This holds whether
-  Nixi sees the ended record at the top level of `watch.json` or only in `last`, and across a restart of the card
-  or of whatever reads the file.
+- **O2.** For every ended watch record Nixi observes, the owner gets exactly one desktop notification, and never
+  more than one per `id`. This holds whether the record is at the top level of `watch.json` or only in `last`, and
+  across a restart of the card or of whatever reads the file. Known limit: the file holds only the current record
+  and one `last`, so a watch that starts and ends entirely between two reads can be missed.
 - **O3.** The notification shows only the watch's kind and result, mapped from ai-mirror's closed lists (for
   example "Window appeared" or "Timed out after 30 min"). It never shows the watch's `label`, a window title or any
   other free text from the file.
@@ -117,4 +118,6 @@ The companion half, the wiring and the notification takeover, is nixoarchy-snowf
    `ai-mirror watch cancel`, plus the kill switch as today. A notification action is the alternative, but it
    depends on #225's takeover.
 
-**Decided** (2026-12-23, under the owner's pre-approval, which takes the recommendations): 1. the card reads `watch.json` and keeps the once-per-id record on disk; 2. notify for watches any agent starts; 3. every result notifies except `cancelled`; 4. warn once when a conversation ends with a watch running, then cancel; 5. a cancel button in the card runs the pinned `ai-mirror watch cancel`, plus the kill switch.
+**Decided** (2026-12-23, under the owner's pre-approval, which takes the recommendations): 1. the card reads `watch.json` and keeps the once-per-id record on disk; 2. notify for watches any agent starts; 3. every result notifies except `cancelled`; 4. when a conversation ends and the watch running at that moment ends `cancelled` within a few seconds, send one notice that its conversation closed. The notice comes just after the close, with no tracking of which conversation started the watch; 5. a cancel button in the card runs the pinned `ai-mirror watch cancel`, plus the kill switch.
+
+**Amended** 2026-12-23, after the spec review (Codex, findings F3 and F4): O2 now promises one notification for every ended record observed, and states the limit for watches that end between reads. Decided item 4 is now a notice sent just after the conversation closes.
