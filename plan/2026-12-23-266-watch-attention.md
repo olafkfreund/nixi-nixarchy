@@ -491,10 +491,13 @@ Each heavy step starts by writing its tests. Its red command is that test run **
 
 ## Deviations
 - Step 1: `start()` (the gate plus the first read) and `status()` (the stdout status line) land here, because step 1's marker test checks stdout; with the gate on, `main([])` reads once and exits until step 2 adds the loop. The test adds cases beyond the list (runtime dir not 0700, a world-writable ai-mirror dir, a too-long id, an unknown agent, an Omarchy default of claude). A malformed `NIXI_NOTIFY_COMMAND` falls back to `notify-send`, as an unset one does.
+- Step 2: `start()` from step 1 is removed (with the loop only tests would use it); step 1's positive controls now run `gate()` and a real `Tracker.poll()`, with `NIXI_NOTIFY_COMMAND` set to a fake that exits 0. `run()`, `Tracker`, `load_state` and `save_state` are the interface; tests inject `now` and `notify`. Diagnostics are fixed strings (could not be sent / saved / locked; folder not usable), the last three once per process; an unusable state folder sends nothing. The closing notice retries within its window under the same 3-attempt limit. Notify and cancel calls time out after 10 s.
 
 ## Evidence
 - 1: `python3 -B tools/test_nixi.py` → all checks passed (the watch helper's gate and reading case ok)
 - 1 red: `python3 -I -B -c 'import sys; sys.path.insert(0,"tools"); import test_nixi as t; t.test_watch_attention_read()'` with the step's test and no helper → FileNotFoundError: bin/nixi-watch-attention
+- 2: `python3 -B tools/test_nixi.py` → all checks passed (the record, seed, restart, two-helper, kill, lock-recovery, stale and closing-notice case ok)
+- 2 red: `python3 -I -B -c '...; t.test_watch_attention_record()'` on 8c5bfb7 with step 2's test file → AssertionError: one call per notifying result: [] after confirmed
 
 ## Review triage
 

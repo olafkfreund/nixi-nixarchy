@@ -15,15 +15,19 @@ build has `watch`. Settings are resolved exactly as the bridge resolves them.
     nixi-watch-attention          run (JSON lines on stdout, commands on stdin)
     nixi-watch-attention --gate   print true or false, read only the settings
 """
+import fcntl
 import json
 import math
 import os
 import re
+import select
 import stat
 import subprocess
 import sys
+import time
 
-_UID = os.getuid()
+# The descriptor-bound safe-IO floor (#60), installed next to this program; a script's own directory is sys.path[0].
+from nixi_safeio import _UID, _dirfd, _write  # noqa: E402
 
 WATCH_CAP = 16 * 1024
 SETTINGS_CAP = 64 * 1024
@@ -44,6 +48,17 @@ KIND_PHRASES = {
     "element": "an on-screen element",
 }
 BODY = "An ai-mirror watch ended."
+CLOSING = "Watch ended: its conversation closed"
+
+STATE_DIR = (".local", "state", "nixi")
+STATE_NAME = "watch-seen.json"
+LOCK_NAME = STATE_NAME + ".lock"     # flock lives on its own file: _write replaces the state file
+STATE_CAP = 64 * 1024
+KEEP = 64                             # ids kept in each of seen and stale
+STALE_AFTER = 10                      # ai-mirror's 5 s GRACE plus a 5 s margin
+ATTEMPTS = 3
+CLOSE_LOOKBACK = 3                    # the candidate was seen watching at or after T - 3 s
+CLOSE_BEFORE, CLOSE_AFTER = 2, 5      # its cancelled ended_at lies in [T - 2, T + 5]
 
 
 class Unsafe(Exception):
@@ -282,12 +297,219 @@ def emit(out, message):
     out.flush()
 
 
-def start(env, out):
-    """Check the gate; when it is off say so and read nothing. Otherwise the first read of watch.json."""
-    if not gate(env):
-        emit(out, {"type": "off"})
+def _ids(value):
+    return isinstance(value, list) and all(isinstance(i, str) and _ID.fullmatch(i) for i in value)
+
+
+def load_state(dfd):
+    """The once-per-id record, or None for a first run: missing, unreadable, not ours or invalid."""
+    try:
+        fd = os.open(STATE_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dfd)
+    except OSError:
         return None
-    return read_watch(env.get("XDG_RUNTIME_DIR"))
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != _UID or st.st_mode & 0o077:
+            return None
+        data = _read_capped(fd, STATE_CAP)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    try:
+        value = json.loads(data) if data is not None else None
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if (not isinstance(value, dict) or value.get("seeded") is not True
+            or not _ids(value.get("seen")) or not _ids(value.get("stale"))):
+        return None
+    return {"seen": value["seen"], "stale": value["stale"]}
+
+
+def save_state(dfd, state):
+    data = {"seeded": True, "seen": state["seen"][-KEEP:], "stale": state["stale"][-KEEP:]}
+    _write(dfd, STATE_NAME, json.dumps(data).encode(), 0o600)
+
+
+class Tracker:
+    """One helper's view: polls watch.json, settles each id once under the record's lock, and answers commands."""
+
+    def __init__(self, env, out, now=time.time, notify=None):
+        self.env, self.out, self.now = env, out, now
+        self.notify_cmd = notify_command(env)
+        self.mirror = mirror_command(env)
+        self.notify = notify or self._run_notify
+        self.seeded = False
+        self.known = set()        # ended ids settled in this process: no lock needed for them again
+        self.stale_known = set()  # watching ids already recorded as stale
+        self.attempts = {}
+        self.watching = None      # (id, when it was last seen watching)
+        self.closing = None       # (candidate id, T) after an exited
+        self.last_status = None
+        self.said = set()
+
+    def _run_notify(self, argv):
+        try:
+            return subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, env=self.env, timeout=10).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    def _diagnose(self, text, once=False):
+        if once and text in self.said:
+            return
+        self.said.add(text)
+        emit(self.out, {"type": "diagnostic", "text": text})
+
+    def _closing_record(self, top, last, now):
+        if not self.closing:
+            return None
+        cand, t = self.closing
+        if now > t + CLOSE_AFTER + 2:
+            self.closing = None
+            return None
+        for rec in (top, last):
+            if rec and rec["id"] == cand and rec["phase"] == "ended":
+                if rec["result"] == "cancelled" and t - CLOSE_BEFORE <= rec["ended_at"] <= t + CLOSE_AFTER:
+                    return rec
+                self.closing = None
+                return None
+        return None
+
+    def poll(self):
+        now = self.now()
+        top, last = parse_record(read_watch(self.env.get("XDG_RUNTIME_DIR")))
+        if top and top["phase"] == "watching":
+            self.watching = (top["id"], now)
+        line = status(top, now)
+        if line != self.last_status:
+            emit(self.out, line)
+            self.last_status = line
+        pending = [(rec, where) for rec, where in ((last, "last"), (top, "top")) if rec and (
+            (rec["phase"] == "ended" and rec["id"] not in self.known)
+            or (rec["phase"] == "watching" and now > rec["expires_at"] + STALE_AFTER
+                and rec["id"] not in self.stale_known))]
+        closing = self._closing_record(top, last, now)
+        if self.seeded and not pending and closing is None:
+            return
+        self._locked(lambda dfd: self._settle(dfd, top, last, pending, closing))
+
+    def _locked(self, fn):
+        home = self.env.get("HOME") or ""
+        try:
+            dfd = _dirfd(os.path.join(home, *STATE_DIR), create=True)
+        except OSError:
+            self._diagnose("the watch record folder is not usable", once=True)
+            return
+        try:
+            lfd = os.open(LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                          0o600, dir_fd=dfd)
+            try:
+                if not stat.S_ISREG(os.fstat(lfd).st_mode):
+                    raise PermissionError(LOCK_NAME)
+                fcntl.flock(lfd, fcntl.LOCK_EX)   # the kernel drops it if this process dies
+                fn(dfd)
+            finally:
+                os.close(lfd)
+        except OSError:
+            self._diagnose("the watch record could not be locked", once=True)
+        finally:
+            os.close(dfd)
+
+    def _save(self, dfd, state):
+        try:
+            save_state(dfd, state)
+        except OSError:
+            self._diagnose("the watch record could not be saved", once=True)
+
+    def _send(self, rec, summary, body):
+        """One attempt. True once the id is settled: sent, or given up after ATTEMPTS."""
+        n = self.attempts[rec["id"]] = self.attempts.get(rec["id"], 0) + 1
+        if self.notify(notify_argv(self.notify_cmd, summary, body)):
+            return True
+        if n >= ATTEMPTS:
+            self._diagnose("a watch notification could not be sent")
+            return True
+        return False
+
+    def _settle(self, dfd, top, last, pending, closing):
+        state = load_state(dfd)
+        if state is None:
+            # First run: every ended id present now is history, recorded without a notification.
+            ids = [rec["id"] for rec in (top, last) if rec and rec["phase"] == "ended"]
+            self._save(dfd, {"seen": ids, "stale": []})
+            self.known.update(ids)
+            self.seeded = True
+            return
+        self.seeded = True
+        seen, stale = state["seen"], state["stale"]
+        for rec, where in pending:
+            rid = rec["id"]
+            if rid in seen:
+                self.known.add(rid)
+            elif rec["phase"] == "watching":
+                if rid not in stale:
+                    stale.append(rid)
+                    self._save(dfd, state)
+                self.stale_known.add(rid)
+            elif rec["result"] == "cancelled":
+                self.known.add(rid)                     # silent; a closing notice is decided below
+            elif where == "last" and rid in stale:
+                seen.append(rid)                        # a stale watch's made-up ending stays silent
+                self._save(dfd, state)
+                self.known.add(rid)
+            elif self._send(rec, *notification_for(rec["kind"], rec["result"])):
+                seen.append(rid)                        # only after the send: a crash here can repeat it once
+                self.known.add(rid)
+                self._save(dfd, state)
+        if closing is not None:
+            if closing["id"] in seen or self._send(closing, CLOSING, BODY):
+                if closing["id"] not in seen:
+                    seen.append(closing["id"])
+                    self._save(dfd, state)
+                self.closing = None
+
+    def command(self, msg):
+        kind = msg.get("type") if isinstance(msg, dict) else None
+        if kind == "cancel":
+            code = -1
+            if self.mirror:
+                try:
+                    code = subprocess.run([self.mirror[0], "watch", "cancel"], stdin=subprocess.DEVNULL,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                          env=self.env, timeout=10).returncode
+                except (OSError, subprocess.SubprocessError):
+                    code = -1
+            emit(self.out, {"type": "cancelled", "code": code})
+        elif kind == "exited":
+            t = self.now()
+            if self.watching and self.watching[1] >= t - CLOSE_LOOKBACK:
+                self.closing = (self.watching[0], t)
+            self.poll()
+
+
+def run(env, out, fd=None, interval=1.0):
+    """Poll once a second and read commands from stdin until it ends."""
+    fd = sys.stdin.fileno() if fd is None else fd
+    tracker = Tracker(env, out)
+    buf, due = b"", 0.0
+    while True:
+        ready, _, _ = select.select([fd], [], [], max(0.0, due - time.monotonic()))
+        if ready:
+            data = os.read(fd, 4096)
+            if not data:
+                return 0
+            *lines, buf = (buf + data).split(b"\n")
+            if len(buf) > 4096:
+                buf = b""
+            for line in lines:
+                try:
+                    tracker.command(json.loads(line))
+                except ValueError:
+                    pass
+        if time.monotonic() >= due:
+            tracker.poll()
+            due = time.monotonic() + interval
 
 
 def main(argv=None, env=None, out=None):
@@ -301,8 +523,10 @@ def main(argv=None, env=None, out=None):
     if argv:
         sys.stderr.write("usage: nixi-watch-attention [--gate]\n")
         return 2
-    start(env, out)
-    return 0
+    if not gate(env):
+        emit(out, {"type": "off"})
+        return 0
+    return run(env, out)
 
 
 if __name__ == "__main__":
