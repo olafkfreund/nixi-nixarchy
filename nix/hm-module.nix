@@ -11,6 +11,13 @@ let
   cfg = config.services.nixi;
   hasNixarchy = options ? programs.nixarchy.plugins;
   hasAiMirror = (options ? programs.ai-mirror.enable) && config.programs.ai-mirror.enable;
+  # Omarchy's agent tools exist only on an Omarchy that ships them (edge 88171d0 on; not v4.6.x). Read the
+  # fetched source, never the built package, so the default forces no build (#249).
+  # A package without src metadata is unavailable, not an evaluation error (diff review F7).
+  shipsAgent = pkg: pkg ? src && builtins.pathExists "${pkg.src}/bin/omarchy-agent-computer";
+  hasOmarchyAgent = (options ? programs.nixarchy.package)
+    && config.programs.nixarchy.package != null
+    && shipsAgent config.programs.nixarchy.package;
   nixarchyBinds = cfg.companion.integration == "nixarchy"
     || (cfg.companion.integration == "auto" && hasNixarchy);
   companionKey = default: action: lib.mkOption {
@@ -31,6 +38,8 @@ let
     # ai-mirror is not in nixpkgs; it ships from its own flake, so the user
     # passes the package in. Null means Nixi never offers desktop control.
     aiMirror = cfg.aiMirror.package;
+    # Omarchy's agent desktop and browser, pinned to the nixarchy Omarchy tree or null (#249).
+    omarchyAgent = cfg.omarchyAgent.package;
   });
   share = "${nixiPkg}/share/nixi";
   companionPkg = cfg.companion.package.override {
@@ -123,6 +132,25 @@ in
         itself, and `SUPER+SHIFT+ESCAPE` revokes it. Installing it turns it on;
         Settings → Desktop agent in the companion can switch it off from the
         next conversation.
+      '';
+    };
+
+    omarchyAgent.package = lib.mkOption {
+      type = lib.types.nullOr lib.types.package;
+      default = if hasOmarchyAgent then config.programs.nixarchy.package else null;
+      defaultText = lib.literalExpression
+        "config.programs.nixarchy.package, when its Omarchy source ships bin/omarchy-agent-computer; otherwise null";
+      description = ''
+        The Omarchy tree whose agent browser and `ask` Nixi may offer, or
+        `null` to leave Omarchy's agent tools out entirely. Nixi runs only
+        this tree's `share/omarchy/bin/omarchy-agent-*` launchers, never
+        anything found on `PATH`.
+
+        The tools exist only on an Omarchy that ships them (nixarchy edge
+        today; not Omarchy v4.6.x, so on nixarchy main this defaults to
+        `null`). Installing is not enabling: the server is attached only in
+        **Mechanic**, and only after you switch Omarchy on in Settings →
+        Desktop agent. It is off until then.
       '';
     };
 
@@ -396,6 +424,12 @@ in
   config = lib.mkIf cfg.enable (lib.mkMerge [
     {
       home.packages = [ nixiPkg ];
+
+      # Always on, not under companion.enable: the bridge pins this tree whether or not the companion runs.
+      assertions = [{
+        assertion = cfg.omarchyAgent.package == null || shipsAgent cfg.omarchyAgent.package;
+        message = "services.nixi.omarchyAgent.package must be an Omarchy whose source has bin/omarchy-agent-computer (nixarchy edge), or null.";
+      }];
 
       xdg.configFile = {
         # The card: the whole plugin directory as one store symlink, the way

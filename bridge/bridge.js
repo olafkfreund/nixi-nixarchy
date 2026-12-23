@@ -8,8 +8,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Readable, Writable } from "node:stream";
 import { join, resolve } from "node:path";
 import { mkdir, readFile, writeFile, rename, rm, realpath } from "node:fs/promises";
-import { existsSync, readFileSync, mkdirSync, appendFileSync, chmodSync, watch } from "node:fs";
-import { resolveHarness, resolveExecutable, resolveAdapter, adapterOverride, parseCommand, resolveAiMirror, installedDesktopAgents } from "./harness-policy.js";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, chmodSync, watch } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { resolveHarness, resolveExecutable, resolveAdapter, adapterOverride, parseCommand, resolveAiMirror, resolveOmarchyAgent, installedDesktopAgents } from "./harness-policy.js";
 import { explainHarnessError, needsNewSession } from "./harness-errors.js";
 import { groundPrompt } from "./grounding.js";
 import { createLearnedFilter, appendLearned } from "./learned.js";
@@ -17,8 +18,8 @@ import { blockMarkdown, prepareMediaDir } from "./media.js";
 import { createChartFilter } from "./chart.js";
 import { resolveDesktopAgents, resolveTrust, trustPolicy, claudePermissions, opencodePermissions, isSecretPath, touchesSecret, isWhatsappRead } from "./trust-policy.js";
 import { leanOptions } from "./lean.js";
-import { isClickOnly, isGogSend, isWhatsapp, herdrWriteDetail, gogSendDetail } from "./send-policy.js";
-import { isDesktopAction } from "./desktop-tool.js";
+import { isClickOnly, isGogSend, isWhatsapp, herdrWriteDetail, gogSendDetail, isOmarchyAgent, omarchyScreenVerb, omarchyVerb } from "./send-policy.js";
+import { desktopAgentOf } from "./desktop-tool.js";
 import { createAlways, isChained, keyOf, rememberable, storePath } from "./always.js";
 import { permissionDetail } from "./permission-detail.js";
 import { createChanges } from "./changes.js";
@@ -48,6 +49,11 @@ const agentCommand = startupValue(configuredAgentCommand);
 // Desktop control. Null unless a build pinned ai-mirror, and even then the trust
 // policy decides whether a session may attach it (never at Guide).
 const aiMirrorCommand = startupValue(() => resolveAiMirror());
+// Omarchy's agent browser and ask (#249): Nixi's own adapter, given the pinned tree in its env.
+const omarchyAgent = startupValue(() => {
+  const pin = resolveOmarchyAgent();
+  return pin && { command: process.execPath, args: [fileURLToPath(new URL("./omarchy-mcp.js", import.meta.url))], path: pin.path };
+});
 // The agent runs in nixi's config directory when it exists, so Claude Code loads
 // nixi's CLAUDE.md -- the tutor brief that points it at the nixi skill and the
 // local manual. Without it, HOME, as upstream did.
@@ -102,11 +108,54 @@ const askBeforeReading = (() => {
 const installed = startupValue(() => installedDesktopAgents());
 const enabledDesktopAgents = value => resolveDesktopAgents(value).filter(name => installed.includes(name));
 let desktopAgents = [];
+// #249 revocation. desktopGen: only the newest desktopAgents message applies its result in memory.
+// desktopCeiling: the outstanding upper bound after a switch-off; follows, the fresh read in
+// omarchyBlocked and every other write of the file are intersected with it. Only the newest
+// message's successful write lifts it; a bridge restart starts without one.
+let desktopGen = 0;
+let desktopCeiling = null;
+const capped = list => desktopCeiling ? list.filter(name => desktopCeiling.includes(name)) : list;
 const desktopAgentSettings = () => ({ installed, enabled: desktopAgents });
 function emitSettings(source, desktopChanged) {
   emit({ type: "settings", trust, permissionMode, source, desktopAgents: desktopAgentSettings() });
   if (desktopChanged && sessionId)
-    emit({ type: "diagnostic", text: "Desktop agent changes apply to your next conversation." });
+    emit({ type: "diagnostic", text: "Desktop agent changes apply to your next conversation; switching Omarchy off stops it at once." });
+}
+
+// An Omarchy shell command or MCP tool, while the switch is off in memory OR in nixi.json read now
+// (closing the follow's 150 ms window). An unreadable file counts as off.
+const isOmarchyCall = (toolCall) => isOmarchyAgent(toolCall)
+  || String(toolCall?._meta?.claudeCode?.toolName ?? "").startsWith("mcp__omarchy__");
+function omarchyOnDisk() {
+  try {
+    const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+    if (!settings || typeof settings !== "object" || Array.isArray(settings)) return false;
+    return capped(enabledDesktopAgents(settings.desktopAgents)).includes("omarchy");
+  } catch { return false; }
+}
+const omarchyBlocked = (toolCall) => isOmarchyCall(toolCall) && (!desktopAgents.includes("omarchy") || !omarchyOnDisk());
+
+// Test-only pause points (#249): absent unless NIXI_TEST_PAUSE_DIR and NIXI_TEST_PAUSE_POINTS are both set,
+// and only the listed points are armed. They can only lengthen a wait (or, at the two write points, fail
+// a write), never change a decision: the race tests use them as barriers.
+const pauseDir = process.env.NIXI_TEST_PAUSE_DIR;
+const pausePoints = new Set(pauseDir ? String(process.env.NIXI_TEST_PAUSE_POINTS || "").split(",").filter(Boolean) : []);
+const pauseCounts = new Map();
+function pauseRecord(name, content = "") {
+  if (!pausePoints.has(name)) return null;
+  const n = (pauseCounts.get(name) || 0) + 1;
+  pauseCounts.set(name, n);
+  writeFileSync(join(pauseDir, `${name}.${n}.entered`), content);
+  return `${name}.${n}`;
+}
+async function pauseAt(name, { content = "", canFail = false } = {}) {
+  const tag = pauseRecord(name, content);
+  if (!tag) return;
+  for (const deadline = Date.now() + 5000; Date.now() < deadline; await delay(10)) {
+    if (existsSync(join(pauseDir, `${tag}.release`))) return;
+    if (canFail && existsSync(join(pauseDir, `${tag}.fail`))) throw new Error("test write failure");
+  }
+  emit({ type: "diagnostic", text: `test pause ${tag} timed out` });
 }
 
 let permissionMode = "permission";
@@ -180,12 +229,17 @@ async function followOnce() {
   } catch (error) {
     if (error.code === "ENOENT") settings = {};      // gone: the strictest level, as at a fresh start
     else {
+      if (pausePoints.size) await pauseAt("follow-unreadable");
+      // Unreadable counts as off for Omarchy: resolve its waiting cards on this failed read, not a reread
+      // (diff review F4, r2). Trust is left as it is.
+      rejectBlockedPermissions({ unreadable: true });
       if (!followBroken) emit({ type: "diagnostic", text: `${settingsPath} is unreadable; trust left as it is` });
       followBroken = true;
       return;
     }
   }
-  const nextDesktop = enabledDesktopAgents(settings.desktopAgents);
+  const nextDesktop = capped(enabledDesktopAgents(settings.desktopAgents));   // never past a held switch-off
+  const rev = settings.rev;
   settings = { ...shared, ...settings };
   followBroken = false;
   if (stale()) return;
@@ -234,15 +288,20 @@ async function followOnce() {
   }
   const desktopChanged = desktopAgents.join() !== nextDesktop.join();
   desktopAgents = nextDesktop;
+  rejectBlockedPermissions();
   if (desktopChanged || `${trust}/${permissionMode}` !== before) emitSettings("file", desktopChanged);
+  if (pausePoints.size) await pauseAt("follow-done", { content: JSON.stringify({ rev: rev ?? null }) });
 }
 
 // One write at a time per bridge, and rename() so the card never reads a
 // half-written file (#103).
 let settingsQueue = Promise.resolve();
 let settingsWrites = 0;
-function mergeSettings(patch) {
+// gen: only the desktopAgents handler passes it. Every other write, and a stale desktop one, is clamped to
+// desktopCeiling, so no bridge write can turn a held switch-off back on (#249).
+function mergeSettings(patch, gen) {
   const run = settingsQueue.then(async () => {
+    if (pausePoints.size) await pauseAt("settings-write", { canFail: true });
     await mkdir(settingsDir, { recursive: true });
     // The UI writes its own keys (font scale) to this file. Merge a fresh read
     // rather than replace so changing one setting cannot drop the others.
@@ -257,9 +316,12 @@ function mergeSettings(patch) {
     if (!settings || typeof settings !== "object" || Array.isArray(settings))
       throw new Error(`${settingsPath} does not hold a JSON object`);
     Object.assign(settings, patch);
+    if (desktopCeiling && !(gen !== undefined && gen === desktopGen))
+      settings.desktopAgents = resolveDesktopAgents(settings.desktopAgents).filter(name => desktopCeiling.includes(name));
     const tmp = `${settingsPath}.tmp-${process.pid}-${++settingsWrites}`;
     try {
       await writeFile(tmp, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
+      if (pausePoints.size) await pauseAt("settings-rename", { canFail: true });
       await rename(tmp, settingsPath);
     } catch (error) {
       await rm(tmp, { force: true });
@@ -284,7 +346,7 @@ async function savePermissionMode(mode) {
 }
 
 function currentPolicy() {
-  return trustPolicy(agentName, effectiveTrust(), permissionMode, aiMirrorCommand, desktopAgents);
+  return trustPolicy(agentName, effectiveTrust(), permissionMode, aiMirrorCommand, desktopAgents, omarchyAgent);
 }
 
 function emit(event) {
@@ -307,7 +369,7 @@ const STALL_TOOL_MS = 15 * 60000 * stallScale;
 const toolsInProgress = new Set();
 // #259: ids of calls to ai-mirror's acting tools, so a later update that does not
 // repeat the tool's name is still marked. Display metadata only; nothing here reads it.
-const desktopCalls = new Set();
+const desktopCalls = new Map();   // call id -> "ai-mirror" | "omarchy" (#249)
 let stallTimer = null;
 let stalled = false;
 
@@ -488,8 +550,11 @@ async function guarded(toolCall, outcome, options) {
   // Only an allow* answer is a yes; a reject must not copy anything.
   const picked = options.find((o) => o.id === outcome.outcome.optionId);
   if (!String(picked?.kind || "").startsWith("allow")) return outcome;
+  // Every allow from every caller passes here: a switched-off Omarchy is refused at the last moment (#249).
+  if (omarchyBlocked(toolCall)) return choose(options, "reject_once");
   if (effectiveTrust() !== "mechanic" || !EDIT_KINDS.has(toolCall?.kind)) return outcome;
   for (const text of await changes.backup(toolCall)) emit({ type: "notice", text });
+  if (omarchyBlocked(toolCall)) return choose(options, "reject_once");
   return outcome;
 }
 let steeringSupported = false;
@@ -556,7 +621,8 @@ const client = {
           changes.completed(update.toolCallId).catch((error) =>
             emit({ type: "diagnostic", text: `Could not record the finished edit: ${error.message}` }));
         }
-        if (isDesktopAction(update._meta?.claudeCode?.toolName, update.rawInput)) desktopCalls.add(update.toolCallId);
+        const desktopAgent = desktopAgentOf(update._meta?.claudeCode?.toolName, update.rawInput);
+        if (desktopAgent) desktopCalls.set(update.toolCallId, desktopAgent);
         emit({
           type: "tool",
           title: update.title || update.name || "Using a tool",
@@ -567,7 +633,8 @@ const client = {
           // that shows it. It marks the request, not that it ran: this event is sent before
           // any permission answer, so "the agent acted" is desktop with status "completed".
           // Absent otherwise, never false. Not a security signal. Never logged.
-          ...(desktopCalls.has(update.toolCallId) ? { desktop: true } : {}),
+          // desktopAgent (#249): which backend, beside desktop. Display metadata too. Never logged.
+          ...(desktopCalls.has(update.toolCallId) ? { desktop: true, desktopAgent: desktopCalls.get(update.toolCallId) } : {}),
         });
         // After the event is built, or the finished one would lose its mark.
         if (update.status === "completed" || update.status === "failed") desktopCalls.delete(update.toolCallId);
@@ -615,6 +682,14 @@ const client = {
         }
         if (!askBeforeReading) return guarded(params.toolCall, choose(options, "allow_once"), options);
       }
+      // #249: the person's own screen waits for A4's grant; a switched-off Omarchy is refused. No card either way.
+      for (const [refuse, text] of [[omarchyScreenVerb, "Omarchy on your screen waits for A4's grant"], [omarchyBlocked, "Omarchy is switched off"]]) {
+        if (!refuse(params.toolCall)) continue;
+        toolsInProgress.delete(params.toolCall?.toolCallId);
+        if (isClickOnly(params.toolCall)) auditSend(params.toolCall, options.find((o) => o.kind === "reject_once") ?? null);
+        emit({ type: "status", text });
+        return choose(options, "reject_once");
+      }
       const policy = currentPolicy();
       // Guide: non-read requests that ask for permission never run, and nothing
       // is shown to approve. OpenCode reads were checked above.
@@ -628,6 +703,7 @@ const client = {
       // A herdr write skips YOLO's auto-yes: the click is the only guard (#95).
       const clickOnly = isClickOnly(params.toolCall);
       const secret = policy.permission === "yolo" && await touchesSecret(params.toolCall, cwd);
+      if (pausePoints.size) await pauseAt("decision");
       if (policy.permission === "yolo" && currentPolicy().permission === "cancel") {
         refusedThisTurn = title;
         toolsInProgress.delete(params.toolCall?.toolCallId);
@@ -660,6 +736,13 @@ const client = {
           emit({ type: "status", text: `Remembered · ${title}` });
           return guarded(params.toolCall, choose(options, "allow_once"), options);
         }
+      }
+      // An await above may have ended after a switch-off's sweep: no card for it (#249).
+      if (omarchyBlocked(params.toolCall)) {
+        toolsInProgress.delete(params.toolCall?.toolCallId);
+        if (clickOnly) auditSend(params.toolCall, options.find((o) => o.kind === "reject_once") ?? null);
+        emit({ type: "status", text: "Omarchy is switched off" });
+        return choose(options, "reject_once");
       }
       const { detail, omitted } = permissionDetail(params.toolCall);
       const summary = params.toolCall?.rawInput?.description;  // plain words for the companion's question (S26)
@@ -711,7 +794,9 @@ async function start() {
   // server afterwards. A session started at Guide therefore has no desktop
   // control even if the user switches to Mechanic later -- see the note in the
   // trust handler, which says so rather than leaving it a mystery.
+  // One snapshot feeds both the servers and the permission rules (#249): copy the list before any await.
   const { mcpServers } = currentPolicy();
+  const enabledAtStart = [...desktopAgents];
   const session = await connection.newSession({ cwd, mcpServers,
     ...(agentName === "claude" ? {
       _meta: { claudeCode: { options: {
@@ -732,7 +817,7 @@ async function start() {
         ...leanOptions(process.env, agentName, effectiveTrust()),
         settings: {
           ...(model ? { model, availableModels: [model] } : {}),
-          permissions: claudePermissions(askBeforeReading, trust),
+          permissions: claudePermissions(askBeforeReading, trust, enabledAtStart),
         },
       } } },
     } : {}),
@@ -859,16 +944,19 @@ async function steer(text, id) {
 // command only: never terminal output.
 let sendsLogChecked = false;
 function auditSend(toolCall, picked) {
-  const whatsapp = isWhatsapp(toolCall);
+  // Omarchy (#249): the verb only, never the command's arguments.
+  const omarchy = isOmarchyAgent(toolCall);
+  const whatsapp = !omarchy && isWhatsapp(toolCall);
   const command = toolCall?.rawInput?.command;
-  const gog = isGogSend(toolCall);
-  const detail = whatsapp ? { kind: "whatsapp" } : gog ? gogSendDetail(toolCall) : (herdrWriteDetail(toolCall)
+  const gog = !omarchy && isGogSend(toolCall);
+  const detail = omarchy ? { kind: "omarchy", verb: omarchyVerb(toolCall) } : whatsapp ? { kind: "whatsapp" }
+    : gog ? gogSendDetail(toolCall) : (herdrWriteDetail(toolCall)
     || { pane: "", text: String(Array.isArray(command) ? command.join(" ") : (command ?? "")) });
   try {
     const path = join(learnedDir, "sends.log");
     mkdirSync(learnedDir, { recursive: true });
     appendFileSync(path, JSON.stringify({
-      ts: new Date().toISOString(), ...detail, ...(gog || whatsapp ? {} : { text: detail.text.slice(0, 500) }), cwd,
+      ts: new Date().toISOString(), ...detail, ...(gog || whatsapp || omarchy ? {} : { text: detail.text.slice(0, 500) }), cwd,
       // No picked option = cancelled (Guide, shutdown, trust change, an unknown id).
       decision: !picked ? "cancelled" : String(picked.kind).startsWith("allow") ? "allow" : "deny",
       optionKind: picked?.kind || "cancelled",
@@ -884,7 +972,22 @@ function answerPermission(message) {
   const pending = pendingPermissions.get(message.id);
   if (!pending) return;
   pendingPermissions.delete(message.id);
-  const picked = pending.options.find((item) => item.id === String(message.optionId || ""));
+  let picked = pending.options.find((item) => item.id === String(message.optionId || ""));
+  // #249: switched off since the card was shown (a hand edit counts before the follow publishes it).
+  if (omarchyBlocked(pending.toolCall)) {
+    toolsInProgress.delete(pending.toolCall?.toolCallId);
+    if (isClickOnly(pending.toolCall)) auditSend(pending.toolCall, pending.options.find((o) => o.kind === "reject_once") ?? null);
+    pending.resolve(choose(pending.options, "reject_once"));
+    emit({ type: "status", text: "Omarchy is switched off" });
+    return;
+  }
+  // No standing yes for Omarchy's MCP tools: "always" reaches the agent as once. With no allow_once, the call is
+  // cancelled and reported like any refusal (diff review F3, r2).
+  if (picked?.kind === "allow_always" && isOmarchyCall(pending.toolCall)) {
+    picked = pending.options.find((o) => o.kind === "allow_once");
+    pending.resolve(picked ? guarded(pending.toolCall, choose(pending.options, "allow_once"), pending.options)
+      : { outcome: { outcome: "cancelled" } });
+  } else
   // #114: "always" for a plain command is kept by the bridge; the adapter gets allow_once, so no
   // adapter-side rule (Claude's own can be wildcards) ever widens it. Anything else is forwarded as picked.
   if (picked?.kind === "allow_always" && rememberable(pending.toolCall, cwd)
@@ -898,7 +1001,7 @@ function answerPermission(message) {
     pending.resolve(guarded(pending.toolCall, select(pending.options, String(message.optionId || "")), pending.options));
   }
   if (!String(picked?.kind || "").startsWith("allow")) toolsInProgress.delete(pending.toolCall?.toolCallId);
-  if (isClickOnly(pending.toolCall)) auditSend(pending.toolCall, picked);
+  if (isClickOnly(pending.toolCall)) auditSend(pending.toolCall, picked ?? null);
   emit({ type: "status", text: String(picked?.kind || "").startsWith("allow") ? "Working…" : "Tool denied" });
 }
 
@@ -960,6 +1063,17 @@ function cancelAllPendingPermissions() {
   }
 }
 
+// A switch-off resolves every pending card it now blocks (#249).
+function rejectBlockedPermissions({ unreadable = false } = {}) {
+  for (const [id, pending] of [...pendingPermissions.entries()]) {
+    if (!(unreadable ? isOmarchyCall(pending.toolCall) : omarchyBlocked(pending.toolCall))) continue;
+    pendingPermissions.delete(id);
+    toolsInProgress.delete(pending.toolCall?.toolCallId);
+    if (isClickOnly(pending.toolCall)) auditSend(pending.toolCall, pending.options.find((o) => o.kind === "reject_once") ?? null);
+    pending.resolve(choose(pending.options, "reject_once"));
+  }
+}
+
 let sessionModes = null;
 let configOptions = [];
 // The MCP servers this session was created with. ACP fixes them at newSession,
@@ -1011,6 +1125,7 @@ async function allowAllPendingPermissions() {
     if (await touchesSecret(pending.toolCall, cwd)) continue; // so does a secret (#127)
     // The check awaited: the card may have been answered, or the trust level left.
     if (!pendingPermissions.has(id) || effectiveTrust() !== "mechanic" || permissionMode !== "yolo") continue;
+    if (omarchyBlocked(pending.toolCall)) continue;   // the switch-off sweep owns it (#249)
     pendingPermissions.delete(id);
     pending.resolve(guarded(pending.toolCall, choose(pending.options, "allow_once"), pending.options));
   }
@@ -1107,11 +1222,23 @@ input.on("line", (line) => {
     if (!sessionId) return ack("desktopAgents", false, { message: "Nixi is still starting. Try again in a moment." });
     stdinSwitching++; followGen++;
     const next = enabledDesktopAgents(message.enabled);
-    mergeSettings({ desktopAgents: next }).then(() => {
-      const changed = desktopAgents.join() !== next.join();
+    // #249: narrowing applies on receipt, the newest message wins, and a switch-off holds until a newer
+    // message's write succeeds (desktopCeiling). Widening still waits for the write.
+    const gen = ++desktopGen;
+    const before = desktopAgents;
+    desktopCeiling = (desktopCeiling ?? desktopAgents).filter(name => next.includes(name));
+    if (desktopAgents.some(name => !next.includes(name))) {
+      desktopAgents = desktopAgents.filter(name => next.includes(name));
+      rejectBlockedPermissions();
+    }
+    pauseRecord("desktop-received");
+    mergeSettings({ desktopAgents: next }, gen).then(() => {
+      if (gen !== desktopGen) return ack("desktopAgents", true, { desktopAgents: desktopAgentSettings() });   // stale: no settings event
       desktopAgents = next;
+      desktopCeiling = null;
+      rejectBlockedPermissions();
       ack("desktopAgents", true, { desktopAgents: desktopAgentSettings() });   // same shape as ready and settings
-      emitSettings("stdin", changed);
+      emitSettings("stdin", before.join() !== next.join());
     }).catch(error => ack("desktopAgents", false, { message: error.message })).finally(switchSettled);
   } else if (message.type === "trust") {
     stdinSwitching++; followGen++;

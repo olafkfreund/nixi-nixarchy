@@ -70,7 +70,48 @@ export function isWhatsapp(toolCall) {
     .some((text) => WHATSAPP.test(text) || (WA_EXPAND.test(command) && WA_HINT.test(text)));
 }
 
-export const isClickOnly = (toolCall) => isHerdrWrite(toolCall) || isGogSend(toolCall) || isFlux(toolCall) || isWhatsapp(toolCall);
+// Omarchy's agent tools and Nixi's own settings files, from the shell (#249). isWhatsapp's readings, with runs of
+// whitespace collapsed so `omarchy  agent\tcomputer` still reads as one phrase.
+function readings(toolCall) {
+  let command = toolCall?.rawInput?.command;
+  if (Array.isArray(command)) command = command.join(" ");
+  if (typeof command !== "string") return [];
+  const plain = command.replace(/\\\n/g, "").replace(/['"\\]/g, "");
+  const defaults = plain.replace(/\$\{[^}:]*:?[-=+?]([^}]*)\}/g, "$1");
+  return [command, defaults, plain.replace(/\$\{[^}]*\}/g, "").replace(/\$/g, "")].map((text) => text.replace(/\s+/g, " "));
+}
+const OMARCHY_AGENT = /omarchy agent (?:computer|browser)|omarchy-agent-|omarchy_computer/i;
+// The launcher, any options before the verb, then the verb.
+const OMARCHY_VERB = /(?:omarchy agent (?:computer|browser)|omarchy-agent-(?:computer|browser)|omarchy_computer)(?: --?[^\s]+)* ([\w-]+)/i;
+const OMARCHY_VERBS = new Set(["ask", "windows", "launch", "controls", "read", "press", "type", "key", "screenshot",
+  "click", "move", "scroll", "drag", "borrow", "show", "hide", "watch", "sequence", "click-at", "open", "back",
+  "forward", "reload", "tabs", "quit", "tab", "close", "dialog", "download"]);
+const NIXI_SETTINGS = /omarchy\/nixi(?:-shared)?\.json/i;
+
+export const isOmarchyAgent = (toolCall) => readings(toolCall).some((text) => OMARCHY_AGENT.test(text));
+
+// For the audit line only: the launcher verb, or "other".
+export function omarchyVerb(toolCall) {
+  for (const text of readings(toolCall)) {
+    const verb = OMARCHY_VERB.exec(text)?.[1]?.toLowerCase();
+    if (OMARCHY_VERBS.has(verb)) return verb;
+  }
+  return "other";
+}
+
+// The person's own screen: refused with no card until A4's grant (#251). Every invocation in the command
+// counts, and so does any abbreviation of --foreground, which the launcher's argparse accepts (diff review F1, F2).
+const SCREEN_VERBS = new Set(["borrow", "show", "hide"]);
+const OMARCHY_VERBS_ALL = new RegExp(OMARCHY_VERB.source, "gi");
+const foregroundFlag = (word) => /^--[a-z]/i.test(word) && "foreground".startsWith(word.slice(2).split("=")[0].toLowerCase());
+// Words split at whitespace, shell punctuation and quotes, so `--fore;` and `"--fore"` count too (r2).
+export const omarchyScreenVerb = (toolCall) => isOmarchyAgent(toolCall) && readings(toolCall).some((text) =>
+  text.split(/[\s;&|()<>`'"$]+/).some(foregroundFlag) || [...text.matchAll(OMARCHY_VERBS_ALL)].some((m) => SCREEN_VERBS.has(m[1].toLowerCase())));
+
+export const isNixiSettings = (toolCall) => readings(toolCall).some((text) => NIXI_SETTINGS.test(text));
+
+export const isClickOnly = (toolCall) => isHerdrWrite(toolCall) || isGogSend(toolCall) || isFlux(toolCall) || isWhatsapp(toolCall)
+  || isOmarchyAgent(toolCall) || isNixiSettings(toolCall);
 
 const GOG_COMMANDS = [
   "chat messages create", "chat messages post", "chat messages send", "gmail drafts post",

@@ -4,7 +4,9 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { resolveHarness, resolveExecutable, resolveAdapter, resolveAiMirror } from "./harness-policy.js";
+import { resolveHarness, resolveExecutable, resolveAdapter, resolveAiMirror, resolveOmarchyAgent, installedDesktopAgents } from "./harness-policy.js";
+import { chmodSync } from "node:fs";
+import { makeFakeOmarchy } from "./testing/fake-omarchy.js";
 
 test("system default, explicit override, and missing/unsupported defaults", () => {
   const home = mkdtempSync(join(tmpdir(), "ask-policy-"));
@@ -191,4 +193,44 @@ test("the ai-mirror command is pinned, validated, and absent by default", () => 
   // fails here rather than reaching spawn as something unintended.
   for (const bad of ['"ai-mirror"', "[]", "[1]", '[""]', "not json", "{}", '["a",null]'])
     assert.throws(() => resolveAiMirror({ NIXI_AI_MIRROR_COMMAND: bad }), /NIXI_AI_MIRROR_COMMAND/, bad);
+});
+
+test("the Omarchy agent tree is pinned, validated, and absent by default (#249)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nixi-omarchy-pin-"));
+  try {
+    assert.equal(resolveOmarchyAgent({}), null);
+    assert.equal(resolveOmarchyAgent({ NIXI_OMARCHY_AGENT_PATH: "" }), null);
+    assert.equal(resolveOmarchyAgent({ NIXI_OMARCHY_AGENT_PATH: "   " }), null);
+
+    const good = makeFakeOmarchy(join(dir, "good"));
+    assert.deepEqual(resolveOmarchyAgent({ NIXI_OMARCHY_AGENT_PATH: good }), { path: good });
+
+    // This names programs Nixi spawns for the user: a bad pin fails here, never at spawn.
+    const missing = makeFakeOmarchy(join(dir, "missing"));
+    rmSync(join(missing, "bin/omarchy-agent-browser"));
+    const plain = makeFakeOmarchy(join(dir, "plain"));
+    chmodSync(join(plain, "bin/omarchy-agent-computer"), 0o644);
+    const folder = makeFakeOmarchy(join(dir, "folder"));
+    rmSync(join(folder, "bin/omarchy-agent-browser"));
+    mkdirSync(join(folder, "bin/omarchy-agent-browser"));
+    for (const bad of ["share/omarchy", "./x", missing, plain, folder, join(dir, "absent")])
+      assert.throws(() => resolveOmarchyAgent({ NIXI_OMARCHY_AGENT_PATH: bad }), /NIXI_OMARCHY_AGENT_PATH/, bad);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("installed desktop agents name only the pins that resolve, in enum order (#249)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nixi-omarchy-installed-"));
+  try {
+    const omarchy = makeFakeOmarchy(dir);
+    const mirror = '["/nix/store/x/bin/ai-mirror","mcp"]';
+    assert.deepEqual(installedDesktopAgents({}), []);
+    assert.deepEqual(installedDesktopAgents({ NIXI_AI_MIRROR_COMMAND: mirror }), ["ai-mirror"]);
+    assert.deepEqual(installedDesktopAgents({ NIXI_OMARCHY_AGENT_PATH: omarchy }), ["omarchy"]);
+    assert.deepEqual(installedDesktopAgents({ NIXI_OMARCHY_AGENT_PATH: omarchy, NIXI_AI_MIRROR_COMMAND: mirror }),
+      ["ai-mirror", "omarchy"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
