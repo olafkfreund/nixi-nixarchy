@@ -2051,6 +2051,16 @@ def test_watch_attention_docs():
     print("  ok  the briefs and README describe the watch, its limit and how to stop it")
 
 
+def test_point_brief():
+    """#265 step 1: both briefs prefer ai-mirror point, which needs no grant, and say what found: false means."""
+    for name in ("share/CLAUDE.md", "share/AGENTS.md"):
+        brief = open(os.path.join(ROOT, name)).read()
+        for part in ("mcp__ai-mirror__point", "no control grant", "found: false", "absent or withheld",
+                     "never ask for control", "unsupported", "omarchy-restart-shell"):
+            assert part in brief, "%s lacks %r" % (name, part)
+    print("  ok  the briefs prefer point, which needs no grant")
+
+
 def test_watch_attention_review_r1():
     """#266 diff review r1: each case fails on the helper as committed in 7293840."""
     import io
