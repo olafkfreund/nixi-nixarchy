@@ -9,7 +9,8 @@ import { Readable, Writable } from "node:stream";
 import { join, resolve } from "node:path";
 import { mkdir, readFile, writeFile, rename, rm, realpath } from "node:fs/promises";
 import { existsSync, readFileSync, mkdirSync, appendFileSync, chmodSync, watch } from "node:fs";
-import { resolveHarness, resolveExecutable, resolveAdapter, adapterOverride, parseCommand, resolveAiMirror, installedDesktopAgents } from "./harness-policy.js";
+import { fileURLToPath } from "node:url";
+import { resolveHarness, resolveExecutable, resolveAdapter, adapterOverride, parseCommand, resolveAiMirror, resolveOmarchyAgent, installedDesktopAgents } from "./harness-policy.js";
 import { explainHarnessError, needsNewSession } from "./harness-errors.js";
 import { groundPrompt } from "./grounding.js";
 import { createLearnedFilter, appendLearned } from "./learned.js";
@@ -48,6 +49,11 @@ const agentCommand = startupValue(configuredAgentCommand);
 // Desktop control. Null unless a build pinned ai-mirror, and even then the trust
 // policy decides whether a session may attach it (never at Guide).
 const aiMirrorCommand = startupValue(() => resolveAiMirror());
+// Omarchy's agent browser and ask (#249): Nixi's own adapter, given the pinned tree in its env.
+const omarchyAgent = startupValue(() => {
+  const pin = resolveOmarchyAgent();
+  return pin && { command: process.execPath, args: [fileURLToPath(new URL("./omarchy-mcp.js", import.meta.url))], path: pin.path };
+});
 // The agent runs in nixi's config directory when it exists, so Claude Code loads
 // nixi's CLAUDE.md -- the tutor brief that points it at the nixi skill and the
 // local manual. Without it, HOME, as upstream did.
@@ -106,7 +112,7 @@ const desktopAgentSettings = () => ({ installed, enabled: desktopAgents });
 function emitSettings(source, desktopChanged) {
   emit({ type: "settings", trust, permissionMode, source, desktopAgents: desktopAgentSettings() });
   if (desktopChanged && sessionId)
-    emit({ type: "diagnostic", text: "Desktop agent changes apply to your next conversation." });
+    emit({ type: "diagnostic", text: "Desktop agent changes apply to your next conversation; switching Omarchy off stops it at once." });
 }
 
 let permissionMode = "permission";
@@ -284,7 +290,7 @@ async function savePermissionMode(mode) {
 }
 
 function currentPolicy() {
-  return trustPolicy(agentName, effectiveTrust(), permissionMode, aiMirrorCommand, desktopAgents);
+  return trustPolicy(agentName, effectiveTrust(), permissionMode, aiMirrorCommand, desktopAgents, omarchyAgent);
 }
 
 function emit(event) {
@@ -711,7 +717,9 @@ async function start() {
   // server afterwards. A session started at Guide therefore has no desktop
   // control even if the user switches to Mechanic later -- see the note in the
   // trust handler, which says so rather than leaving it a mystery.
+  // One snapshot feeds both the servers and the permission rules (#249): copy the list before any await.
   const { mcpServers } = currentPolicy();
+  const enabledAtStart = [...desktopAgents];
   const session = await connection.newSession({ cwd, mcpServers,
     ...(agentName === "claude" ? {
       _meta: { claudeCode: { options: {
@@ -732,7 +740,7 @@ async function start() {
         ...leanOptions(process.env, agentName, effectiveTrust()),
         settings: {
           ...(model ? { model, availableModels: [model] } : {}),
-          permissions: claudePermissions(askBeforeReading, trust),
+          permissions: claudePermissions(askBeforeReading, trust, enabledAtStart),
         },
       } } },
     } : {}),

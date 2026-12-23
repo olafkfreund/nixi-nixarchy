@@ -768,6 +768,8 @@ None yet.
 - 2 red: `cd bridge && node --test --test-name-pattern='[Oo]marchy' trust-policy.test.js harness-policy.test.js` on 14865f4 with step 2's tests and fake-omarchy.js → pass 0, fail 4: no export resolveOmarchyAgent; guide ["omarchy"] asks Bash(*omarchy agent*)
 - 3: `cd bridge && node --test ./*.test.js` (as CI runs it) on p620 → tests 404, pass 404, fail 0 (omarchy-mcp.test.js 7/7 included)
 - 3 red: `cd bridge && node --test omarchy-mcp.test.js` on 651ad06 with step 3's test and fake-omarchy.js, no adapter → pass 0, fail 7: no answer to initialize (the adapter module is missing)
+- 4: `cd bridge && node --test ./*.test.js` (as CI runs it) on p620 → tests 407, pass 407, fail 0
+- 4 red: `cd bridge && node --test --test-name-pattern='omarchy' desktop-agents.test.js` on 1df2369 with step 4's test → pass 3, fail 1: the second run's session has no omarchy server
 
 ## Review triage
 
