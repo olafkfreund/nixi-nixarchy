@@ -805,8 +805,9 @@ test("the deliberate exclusions stay excluded (#52)", () => {
   // demo and contradict SKILL.md:90. The line is who pulls the trigger, and a
   // keybinding waits for the user. If a later broadening takes hypr with it,
   // this fails rather than shipping.
+  // ~/.config/omarchy/nixi.json left this list with #249: its spec amendment approved denying it.
   const { deny } = claudePermissions(false);
-  for (const excluded of ["~/.config/hypr/", "~/.config/omarchy/nixi.json", "/.bashrc", "/.zshrc"])
+  for (const excluded of ["~/.config/hypr/", "/.bashrc", "/.zshrc"])
     assert.ok(!deny.some((rule) => rule.includes(excluded)),
       `${excluded} is denied; that was an explicit non-goal, so it needs its own approval`);
   // Not a deny of the cwd's .claude: #66 removed the capability instead.
@@ -1075,5 +1076,63 @@ test("a symlinked ~/.local/state does not hide the real WhatsApp folder", async 
   } finally {
     process.env.HOME = saved;
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// #249: Omarchy's agent browser and ask, attached as a second desktop agent.
+const omarchyPin = { command: "/nix/store/x/bin/node", args: ["/b/omarchy-mcp.js"], path: "/nix/store/o/share/omarchy" };
+const omarchyServer = {
+  name: "omarchy", command: omarchyPin.command, args: omarchyPin.args,
+  env: [{ name: "NIXI_OMARCHY_AGENT_PATH", value: omarchyPin.path }],
+};
+const OMARCHY_RULES = ["Bash(*omarchy agent*)", "Bash(*omarchy-agent-*)", "Bash(*omarchy_computer*)", "mcp__omarchy"];
+const SETTINGS_FILES = ["~/.config/omarchy/nixi.json", "~/.config/omarchy/nixi.json.*", "~/.config/omarchy/nixi-shared.json"];
+const mirrorCommand = ["/nix/store/x/bin/ai-mirror", "mcp"];
+
+test("omarchy is attached only when enabled, at Mechanic, for Claude", () => {
+  const servers = (enabled, agent = "claude", trust = "mechanic", mirror = null) =>
+    trustPolicy(agent, trust, "ask", mirror, enabled, omarchyPin).mcpServers;
+  assert.deepEqual(servers(["omarchy"]), [omarchyServer]);
+  assert.deepEqual(servers(["ai-mirror", "omarchy"], "claude", "mechanic", mirrorCommand), [
+    { name: "ai-mirror", command: mirrorCommand[0], args: ["mcp"], env: [] }, omarchyServer]);
+  for (const enabled of [[], ["ai-mirror"], undefined, "omarchy", null, {}])
+    assert.deepEqual(servers(enabled), [], JSON.stringify(enabled));
+  assert.deepEqual(servers(["omarchy"], "claude", "guide"), [], "Guide");
+  assert.deepEqual(servers(["omarchy"], "claude", "root"), [], "an unknown level is Guide");
+  for (const agent of ["codex", "opencode"]) assert.deepEqual(servers(["omarchy"], agent), [], agent);
+  // No pin: no Omarchy server, whatever is enabled.
+  assert.deepEqual(trustPolicy("claude", "mechanic", "ask", null, ["omarchy"], null).mcpServers, []);
+  // No sixth argument: exactly today's result.
+  assert.deepEqual(trustPolicy("claude", "mechanic", "ask", mirrorCommand, ["ai-mirror", "omarchy"]),
+    trustPolicy("claude", "mechanic", "ask", mirrorCommand, ["ai-mirror"]));
+});
+
+test("omarchy shell and MCP rules ask only when omarchy is enabled, deny otherwise", () => {
+  for (const trust of ["guide", "mechanic"]) {
+    for (const enabled of [["omarchy"], ["ai-mirror", "omarchy"]]) {
+      const lists = claudePermissions(false, trust, enabled);
+      for (const rule of OMARCHY_RULES) {
+        assert.ok(lists.ask.includes(rule), `${trust} ${JSON.stringify(enabled)} asks ${rule}`);
+        assert.ok(!lists.deny.includes(rule), `${trust} ${JSON.stringify(enabled)} does not deny ${rule}`);
+      }
+    }
+    for (const enabled of [[], ["ai-mirror"], undefined, "omarchy", null, {}]) {
+      const lists = enabled === undefined ? claudePermissions(false, trust) : claudePermissions(false, trust, enabled);
+      for (const rule of OMARCHY_RULES)
+        assert.ok(lists.deny.includes(rule), `${trust} ${JSON.stringify(enabled)} denies ${rule}`);
+    }
+  }
+});
+
+test("the omarchy settings files are the owner's: writes denied, shell asks, at every level", () => {
+  for (const path of SETTINGS_FILES) assert.ok(EXEC_WRITE_PATHS.includes(path), path);
+  for (const trust of ["guide", "mechanic"]) for (const askFirst of [false, true]) {
+    for (const enabled of [undefined, ["omarchy"]]) {
+      const lists = claudePermissions(askFirst, trust, enabled);
+      for (const tool of ["Write", "Edit", "MultiEdit", "NotebookEdit"]) for (const path of SETTINGS_FILES)
+        assert.ok(lists.deny.includes(`${tool}(${path})`), `${trust} denies ${tool}(${path})`);
+      for (const rule of ["Bash(*omarchy/nixi.json*)", "Bash(*omarchy/nixi-shared.json*)"])
+        assert.ok(lists.ask.includes(rule), `${trust} asks ${rule}`);
+    }
   }
 });

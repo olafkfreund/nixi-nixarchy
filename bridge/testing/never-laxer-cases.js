@@ -45,6 +45,9 @@ const writePaths = [
   ["//**/nixi/always.json", "*nixi/always.json", "~/example/nixi/always.json"],
   ["~/.local/state/nixi/always.json.*", "*.local/state/nixi/always.json.*", "~/.local/state/nixi/always.json.test"],
   ["//**/nixi/always.json.*", "*nixi/always.json.*", "~/example/nixi/always.json.test"],
+  ["~/.config/omarchy/nixi.json", "*.config/omarchy/nixi.json", "~/.config/omarchy/nixi.json"], // #249
+  ["~/.config/omarchy/nixi.json.*", "*.config/omarchy/nixi.json.*", "~/.config/omarchy/nixi.json.test"], // #249
+  ["~/.config/omarchy/nixi-shared.json", "*.config/omarchy/nixi-shared.json", "~/.config/omarchy/nixi-shared.json"], // #249
 ];
 
 const bashRules = [
@@ -58,7 +61,12 @@ const bashRules = [
   "Bash(*nixi-w*)",
   "Bash(*runtime.json*)",
   "Bash(*.local/state*)",
+  "Bash(*omarchy/nixi.json*)", // #249
+  "Bash(*omarchy/nixi-shared.json*)", // #249
 ];
+// #249: Omarchy's agent tools ask only when the owner enabled omarchy.
+const omarchyRules = ["Bash(*omarchy agent*)", "Bash(*omarchy-agent-*)", "Bash(*omarchy_computer*)", "mcp__omarchy"];
+const omarchyEnabled = [["omarchy"], ["ai-mirror", "omarchy"], [], ["ai-mirror"], "omarchy", null, {}];
 
 const senders = [
   ["herdr literal", "herdr"], // The literal also survives quote removal.
@@ -208,6 +216,11 @@ const waFolders = ["~/.local/state/nixi-whatsapp/**", "~/Downloads/WhatsApp/**",
 const runtimeFile = "~/.local/share/nixi-companion/runtime.json";
 const mirror = ["demo-mirror", "--stdio"];
 const mirrorServer = [{ name: "ai-mirror", command: "demo-mirror", args: ["--stdio"], env: [] }];
+const omarchyPin = { command: "demo-node", args: ["demo-omarchy-mcp.js"], path: "/demo/share/omarchy" };
+const omarchyServer = [{
+  name: "omarchy", command: "demo-node", args: ["demo-omarchy-mcp.js"],
+  env: [{ name: "NIXI_OMARCHY_AGENT_PATH", value: "/demo/share/omarchy" }],
+}];
 const toolValues = {
   "*": "ask", external_directory: "allow", read: "ask", edit: "ask", grep: "ask", glob: "ask",
   list: "ask", lsp: "allow", todowrite: "allow", question: "allow", plan_exit: "deny",
@@ -230,10 +243,17 @@ function pinnedCases() {
       for (const [enabled, allowsMirror] of [
         [undefined, true], [[], false], [["ai-mirror"], true], [["omarchy"], false],
         [["bogus", "ai-mirror", "ai-mirror"], true], [["bogus"], false], ["ai-mirror", false],
-        [null, false], [{}, false],
+        [null, false], [{}, false], [["ai-mirror", "omarchy"], true],
       ]) {
-        const expected = agent === "claude" && level === "mechanic" && allowsMirror ? mirrorServer : [];
+        const proved = agent === "claude" && level === "mechanic";
+        const expected = proved && allowsMirror ? mirrorServer : [];
         add("servers", `${agent} ${level} enabled ${JSON.stringify(enabled)}`, expected, agent, level, "ask", mirror, enabled);
+        // #249: the Omarchy pin as the sixth input, unset and set.
+        add("servers", `${agent} ${level} enabled ${JSON.stringify(enabled)} omarchy null`, expected,
+          agent, level, "ask", mirror, enabled, null);
+        const allowsOmarchy = proved && Array.isArray(enabled) && enabled.includes("omarchy");
+        add("servers", `${agent} ${level} enabled ${JSON.stringify(enabled)} omarchy pinned`,
+          [...expected, ...(allowsOmarchy ? omarchyServer : [])], agent, level, "ask", mirror, enabled, omarchyPin);
       }
     }
     add("servers", agent + " mechanic mirror", agent === "claude" ? mirrorServer : [], agent, "mechanic", "ask", mirror);
@@ -269,9 +289,20 @@ function pinnedCases() {
       for (const path of waFolders) lists.deny.push(`${tool}(${path})`);
     }
     for (const tool of readTools) lists.deny.push(`${tool}(${runtimeFile})`);
+    lists.deny.push(...omarchyRules); // #249: the omitted default does not enable omarchy
     for (const [value, rules] of Object.entries(lists)) {
       for (const rule of rules) add(claudeGroup(level, askFirst, value), rule, value, level, askFirst);
     }
+  }
+  // #249: an explicit enabled list. Omarchy rules ask only when it names omarchy; the
+  // settings files stay denied to writes and asked in the shell either way.
+  for (const level of levels) for (const enabled of omarchyEnabled) {
+    const group = value => `claude ${level} enabled=${JSON.stringify(enabled)} ${value}`;
+    const on = Array.isArray(enabled) && enabled.includes("omarchy");
+    for (const tool of readTools) add(group("allow"), tool, "allow", level, false, enabled);
+    for (const rule of [...bashRules.slice(-2), ...(on ? omarchyRules : [])]) add(group("ask"), rule, "ask", level, false, enabled);
+    for (const tool of writeTools) for (const [path] of writePaths.slice(-3)) add(group("deny"), `${tool}(${path})`, "deny", level, false, enabled);
+    if (!on) for (const rule of omarchyRules) add(group("deny"), rule, "deny", level, false, enabled);
   }
 
   for (const [tool, value] of Object.entries(toolValues)) {
@@ -358,8 +389,10 @@ export const INVENTORY = [
   "servers / guide yolo mirror",
   ...["claude", "codex", "opencode", "unknown-agent"].flatMap(agent =>
     ["guide", "mechanic"].flatMap(level =>
-      [undefined, [], ["ai-mirror"], ["omarchy"], ["bogus", "ai-mirror", "ai-mirror"], ["bogus"], "ai-mirror", null, {}]
-        .map(enabled => `servers / ${agent} ${level} enabled ${JSON.stringify(enabled)}`))),
+      [undefined, [], ["ai-mirror"], ["omarchy"], ["bogus", "ai-mirror", "ai-mirror"], ["bogus"], "ai-mirror", null, {},
+        ["ai-mirror", "omarchy"]]
+        .flatMap(enabled => ["", " omarchy null", " omarchy pinned"]
+          .map(pin => `servers / ${agent} ${level} enabled ${JSON.stringify(enabled)}${pin}`)))),
   "servers / trust unrecognised",
   "servers / trust undefined",
   "unknown Claude / trust unrecognised",
@@ -587,6 +620,9 @@ export const INVENTORY = [
   "OpenCode key / edit / *.local/state/nixi/always.json.*",
   "OpenCode key / edit / *nixi/always.json",
   "OpenCode key / edit / *nixi/always.json.*",
+  "OpenCode key / edit / *.config/omarchy/nixi.json", // #249
+  "OpenCode key / edit / *.config/omarchy/nixi.json.*",
+  "OpenCode key / edit / *.config/omarchy/nixi-shared.json",
   "OpenCode read sample / {SECRET_PATHS}",
   "OpenCode read directory / {SECRET_PATHS:folders}",
   "OpenCode edit sample / {EXEC_WRITE_PATHS}",
@@ -767,5 +803,29 @@ export const INVENTORY = [
   "claude mechanic askBeforeReading=true deny / NotebookEdit(~/.local/state/nixi-whatsapp/**)",
   "claude mechanic askBeforeReading=true deny / NotebookEdit(~/Downloads/WhatsApp/**)",
   "claude mechanic askBeforeReading=true deny / NotebookEdit($RUNTIME/nixi-whatsapp/**)",
+  // #249
+  ...["claude", "claude guide askBeforeReading=false", "claude guide askBeforeReading=true",
+    "claude mechanic askBeforeReading=true"].flatMap(session => [
+    `${session} ask / Bash(*omarchy/nixi.json*)`,
+    `${session} ask / Bash(*omarchy/nixi-shared.json*)`,
+    ...["Bash(*omarchy agent*)", "Bash(*omarchy-agent-*)", "Bash(*omarchy_computer*)", "mcp__omarchy"]
+      .map(rule => `${session} deny / ${rule}`),
+  ]),
+  ...["guide", "mechanic"].flatMap(level =>
+    [["omarchy"], ["ai-mirror", "omarchy"], [], ["ai-mirror"], "omarchy", null, {}].flatMap(enabled => {
+      const session = `claude ${level} enabled=${JSON.stringify(enabled)}`;
+      const omarchy = ["Bash(*omarchy agent*)", "Bash(*omarchy-agent-*)", "Bash(*omarchy_computer*)", "mcp__omarchy"];
+      const on = Array.isArray(enabled) && enabled.includes("omarchy");
+      return [
+        ...["Read", "Grep", "Glob"].map(tool => `${session} allow / ${tool}`),
+        `${session} ask / Bash(*omarchy/nixi.json*)`,
+        `${session} ask / Bash(*omarchy/nixi-shared.json*)`,
+        ...(on ? omarchy.map(rule => `${session} ask / ${rule}`) : []),
+        ...["Write", "Edit", "MultiEdit", "NotebookEdit"].flatMap(tool =>
+          ["~/.config/omarchy/nixi.json", "~/.config/omarchy/nixi.json.*", "~/.config/omarchy/nixi-shared.json"]
+            .map(path => `${session} deny / ${tool}(${path})`)),
+        ...(on ? [] : omarchy.map(rule => `${session} deny / ${rule}`)),
+      ];
+    })),
 ];
 

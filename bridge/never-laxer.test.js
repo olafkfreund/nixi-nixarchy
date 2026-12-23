@@ -277,8 +277,13 @@ for (const xdgSet of [true, false]) test(`real policy meets every inventoried fl
   for (const { id, group, name, decision, inputs } of CASES) {
     const [first, second] = inputs;
     if (group.startsWith("claude ")) {
-      const session = first + "/" + second;
-      if (!claude.has(session)) claude.set(session, { level: first, askFirst: second, allow: [], ask: [], deny: [] });
+      // #249: Claude sessions are keyed by (level, askFirst, enabled); two inputs mean the omitted default.
+      const explicit = inputs.length > 2;
+      const session = first + "/" + second + (explicit ? "/" + JSON.stringify(inputs[2]) : "");
+      if (!claude.has(session)) claude.set(session, {
+        level: first, askFirst: second, explicit, enabled: inputs[2],
+        prefix: group.slice(0, -decision.length), allow: [], ask: [], deny: [],
+      });
       claude.get(session)[decision].push(name.replace("$RUNTIME", "/" + runtime));
     } else if (group === "OpenCode key") {
       if (second === undefined) pinnedOpenCode[first] = decision;
@@ -320,9 +325,9 @@ for (const xdgSet of [true, false]) test(`real policy meets every inventoried fl
   }
   for (const { rules } of openCode) checkOpenCode(pinnedOpenCode, rules);
   for (const pin of claude.values()) {
-    const { level, askFirst } = pin;
-    checkClaude(pin, policy.claudePermissions(askFirst, level), value => level === "mechanic" && !askFirst
-      ? "claude " + value : `claude ${level} askBeforeReading=${askFirst} ${value}`);
+    const { level, askFirst, explicit, enabled, prefix } = pin;
+    const now = explicit ? policy.claudePermissions(askFirst, level, enabled) : policy.claudePermissions(askFirst, level);
+    checkClaude(pin, now, value => prefix + value);
   }
 });
 

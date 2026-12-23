@@ -230,6 +230,12 @@ export const EXEC_WRITE_PATHS = [
   // ...and its lock and temp files: a planted lock would stall every remembered request.
   "~/.local/state/nixi/always.json.*",
   "//**/nixi/always.json.*",
+  // The desktop-agent switch's file is the owner's (#249). This also closes a gap older than #249: an
+  // agent could write its own trust and permissionMode here, or in nixi-shared.json, which the bridge
+  // reads for those two keys when the local ones are absent.
+  "~/.config/omarchy/nixi.json",
+  "~/.config/omarchy/nixi.json.*",
+  "~/.config/omarchy/nixi-shared.json",
 ];
 
 export const OPENCODE_PERMISSIONS = opencodeRules();
@@ -313,7 +319,13 @@ export const namesSecret = (command) => {
 // Guide a bare `Bash` ask makes every shell command a request, which Guide
 // cancels: otherwise `head ~/x.age` ran with no request at all. An unknown trust
 // is Guide.
-export function claudePermissions(askBeforeReading, trust = "guide") {
+// Omarchy's agent tools from the shell or MCP (#249): ask when the owner enabled
+// omarchy, deny otherwise. Anything but a real array is "not enabled".
+const OMARCHY_RULES = ["Bash(*omarchy agent*)", "Bash(*omarchy-agent-*)", "Bash(*omarchy_computer*)", "mcp__omarchy"];
+const omarchyEnabled = (enabled) => Array.isArray(enabled) && enabled.includes("omarchy");
+
+export function claudePermissions(askBeforeReading, trust = "guide", enabled = ["ai-mirror"]) {
+  const omarchy = omarchyEnabled(enabled) ? OMARCHY_RULES : [];
   return {
     allow: askBeforeReading ? [] : READ_TOOLS,
     // ask beats the user's own allow rules (Bash(env:*), Bash(python3:*) ...), which
@@ -322,8 +334,9 @@ export function claudePermissions(askBeforeReading, trust = "guide") {
     // The same for a gog send (#219): `env gog gmail send …` matches Bash(env:*).
     ask: [...new Set([...SECRET_READS, "Bash(*herdr*)", "Bash(*HERDR_SOCKET*)", "Bash(*gog *)", "Bash(*gog)",
       "Bash(*whatsapp*)", "Bash(*WhatsApp*)", "Bash(*messages.db*)", "Bash(*nixi-w*)", "Bash(*runtime.json*)", "Bash(*.local/state*)",
+      "Bash(*omarchy/nixi.json*)", "Bash(*omarchy/nixi-shared.json*)", ...omarchy,
       ...(resolveTrust(trust) === "guide" ? ["Bash"] : secretBashRules())])],
-    deny: [...EXEC_WRITES, ...WHATSAPP_DENIES],
+    deny: [...EXEC_WRITES, ...WHATSAPP_DENIES, ...(omarchy.length ? [] : OMARCHY_RULES)],
   };
 }
 
@@ -331,12 +344,16 @@ export function claudePermissions(askBeforeReading, trust = "guide") {
 // mcpServers: what newSession may attach. Empty at Guide -- a desktop the agent
 // can drive after a dialog is still a desktop it can drive, and Guide's promise
 // is that it cannot act on the machine at all.
-export function trustPolicy(agent, trust, permissionMode, aiMirror = null, enabled = ["ai-mirror"]) {
+// omarchy: { command, args, path } for bridge/omarchy-mcp.js when the Omarchy pin resolves (#249).
+export function trustPolicy(agent, trust, permissionMode, aiMirror = null, enabled = ["ai-mirror"], omarchy = null) {
   const level = resolveTrust(trust);
   const modeId = (MODES[agent] || MODES.claude)[level];
   if (level === "guide") return { modeId, permission: "cancel", mcpServers: [] };
   const mcpServers = aiMirror && MCP_CAPABLE_AGENTS.includes(agent) && Array.isArray(enabled) && enabled.includes("ai-mirror")
     ? [{ name: "ai-mirror", command: aiMirror[0], args: aiMirror.slice(1), env: [] }]
     : [];
+  if (omarchy && MCP_CAPABLE_AGENTS.includes(agent) && omarchyEnabled(enabled))
+    mcpServers.push({ name: "omarchy", command: omarchy.command, args: omarchy.args,
+      env: [{ name: "NIXI_OMARCHY_AGENT_PATH", value: omarchy.path }] });
   return { modeId, permission: permissionMode === "yolo" ? "yolo" : "ask", mcpServers };
 }

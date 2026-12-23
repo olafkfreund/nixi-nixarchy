@@ -753,10 +753,13 @@ Revert the merge commit.
 
 None yet.
 - Step 1: the worker ran the checks as `path:` flakes because the new fixture was untracked; the manager reran them after the commit as a git flake. The nested `programs` stub in both new checks also declares `bash.initExtra` and `zsh.initContent`, as `hm-companion-binds` does, because the module writes them. `installedDesktopAgents()` reports only ai-mirror until step 2, so the `[]` assertion is trivially true until then.
+- Step 2: `trust-policy.test.js` "the deliberate exclusions stay excluded (#52)" listed `~/.config/omarchy/nixi.json` as a path that must never be denied without its own approval. The spec amendment (F3) is that approval, so that path left the list, with a comment; hypr, `.bashrc` and `.zshrc` stay excluded. The red for `harness-policy.test.js` is a module-load SyntaxError (missing export `resolveOmarchyAgent`), not "is not a function". The worker ran the bridge tests in a scratch copy of the tree, borrowing the packaged `node_modules`, because the worktree has none (CI runs `npm ci`). Two `#27` read-rules tests fail under an isolated `XDG_RUNTIME_DIR` both at 14865f4 and after the change, because the spawned bridge falls back to `/run/user/<uid>`. They pass when the test process uses that same path.
 
 ## Evidence
 - 1: `nix build path:$PWD#checks.x86_64-linux.hm-omarchy-agent` and `...wrapper-pins` on p620 → both exit 0
 - 1 red: `nix build path:$PWD#checks.x86_64-linux.wrapper-pins -L` on baae62e with step 1's flake.nix and fixture → module defaults: inherited pins survive the wrapper: ["[\"/inherited/ai-mirror\",\"mcp\"]","/inherited/omarchy"]
+- 2: `cd bridge && node --test ./*.test.js` (as CI runs it, after `npm ci`) on p620 → tests 397, pass 397, fail 0; the two #27 read-rules tests fail only with XDG_RUNTIME_DIR isolated, identically on 14865f4
+- 2 red: `cd bridge && node --test --test-name-pattern='[Oo]marchy' trust-policy.test.js harness-policy.test.js` on 14865f4 with step 2's tests and fake-omarchy.js → pass 0, fail 4: no export resolveOmarchyAgent; guide ["omarchy"] asks Bash(*omarchy agent*)
 
 ## Review triage
 
