@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 266
 intent: intent/2026-12-23-266-watch-attention.md
 ---
