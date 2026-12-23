@@ -742,8 +742,9 @@ const client = {
         }
         if (!askBeforeReading) return guarded(params.toolCall, choose(options, "allow_once"), options, reqTurn);
       }
-      // #249: the person's own screen waits for A4's grant; a switched-off Omarchy is refused. No card either way.
-      for (const [refuse, text] of [[omarchyScreenVerb, "Omarchy on your screen waits for A4's grant"], [omarchyBlocked, "Omarchy is switched off"]]) {
+      // #251: Omarchy's desktop from the shell is refused, a live grant included; a switched-off Omarchy is refused.
+      // No card either way.
+      for (const [refuse, text] of [[omarchyScreenVerb, "Omarchy's desktop only through Nixi's tools"], [omarchyBlocked, "Omarchy is switched off"]]) {
         if (!refuse(params.toolCall)) continue;
         toolsInProgress.delete(params.toolCall?.toolCallId);
         if (isClickOnly(params.toolCall)) auditSend(params.toolCall, options.find((o) => o.kind === "reject_once") ?? null);

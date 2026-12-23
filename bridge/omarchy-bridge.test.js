@@ -116,7 +116,7 @@ function bridge({ mode = "permission", desktopAgents = ["omarchy"], points = [],
 
 test("in YOLO, an Omarchy shell command gets a click card and is not auto-allowed", async () => {
   await bridge({ mode: "yolo", messages: [async ctx => {
-    const call = shell("omarchy agent computer windows");
+    const call = shell('omarchy agent computer ask "x"');
     assert.equal(await request(ctx, call), "card");
     assert.equal(ctx.events.find(e => e.toolCallId === call.toolCallId && e.type === "permission").confirm, "click");
   }] }).run;
@@ -130,7 +130,7 @@ for (const mode of ["permission", "yolo"]) {
         assert.equal(await request(ctx, call), "reject", command);
       }
       assert.equal(ctx.events.filter(e => e.type === "permission").length, 0);
-      assert.ok(ctx.events.some(e => e.type === "status" && /A4/.test(e.text)));
+      assert.ok(ctx.events.some(e => e.type === "status" && e.text === "Omarchy's desktop only through Nixi's tools"));
     }] }).run;
   });
 }
@@ -139,7 +139,7 @@ test("after a switch-off mid-session, new shell and MCP requests are refused", a
   await bridge({ messages: [async ctx => {
     ctx.send({ type: "desktopAgents", enabled: [] });
     assert.equal((await nextAck(ctx, 1)).ok, true);
-    assert.equal(await request(ctx, shell("omarchy agent computer windows")), "reject");
+    assert.equal(await request(ctx, shell('omarchy agent computer ask "x"')), "reject");
     assert.equal(await request(ctx, mcp()), "reject");
     assert.equal(ctx.events.filter(e => e.type === "permission").length, 0);
   }] }).run;
@@ -147,7 +147,7 @@ test("after a switch-off mid-session, new shell and MCP requests are refused", a
 
 test("a card answered allow after a hand edit, before the follow publishes it, is refused", async () => {
   await bridge({ messages: [async ctx => {
-    const call = shell("omarchy agent computer windows");
+    const call = shell('omarchy agent computer ask "x"');
     ctx.send(prompt(call));
     const card = await ctx.until(e => e.type === "permission" && e.toolCallId === call.toolCallId, "card");
     writeFileSync(settingsFile(ctx.home), JSON.stringify({ trust: "mechanic", desktopAgents: [], rev: "B" }));
@@ -174,7 +174,7 @@ for (const command of ["echo x > ~/.config/omarchy/nixi.json", "echo x > ~/.conf
 for (const how of ["message", "file"]) {
   test(`pending shell and MCP cards are rejected by a switch-off (${how})`, async () => {
     await bridge({ messages: [async ctx => {
-      const calls = [shell("omarchy agent computer windows"), mcp()];
+      const calls = [shell('omarchy agent computer ask "x"'), mcp()];
       ctx.send(prompt(calls));
       await ctx.until(() => ctx.events.filter(e => e.type === "permission").length >= 2, "two cards");
       if (how === "message") ctx.send({ type: "desktopAgents", enabled: [] });
@@ -250,7 +250,7 @@ test("paused decision, auto-allow path: a switch-off during the pause refuses", 
 
 test("paused decision, card path: no card, refused", async () => {
   const b = bridge({ mode: "yolo", points: ["decision"], messages: [async ctx => {
-    const call = shell("omarchy agent computer windows");
+    const call = shell('omarchy agent computer ask "x"');
     ctx.send(prompt(call));
     await barrier(b.pauseDir, "decision.1");
     ctx.send({ type: "desktopAgents", enabled: [] });
@@ -981,5 +981,21 @@ test("socket: an adapter connection reset mid-line leaves the bridge up", async 
     await g.report(call);
     assert.ok(!(await b.run(call.toolCallId, "agent_browser_back")).isError);
     assert.equal((await g.stop("alive")).ok, true);
+  });
+});
+
+test("shell: omarchy agent computer windows --own is refused with no card while an agent-desktop grant is live", async () => {
+  await withGrants({ mode: "permission" }, async (ctx, g) => {
+    const call = mcp("agent_desktop_windows");
+    await g.report(call);
+    const a = await g.adapter();
+    const granted = a.run(call.toolCallId, "agent_desktop_windows");
+    await g.grant("agent-desktop");
+    assert.ok(!(await granted).isError);
+    assert.equal(ctx.events.filter(e => e.type === "grants").at(-1).agentDesktop, true);
+    const cards = ctx.events.filter(e => e.type === "permission").length;
+    assert.equal(await request(ctx, shell("omarchy agent computer windows --own")), "reject");
+    assert.equal(ctx.events.filter(e => e.type === "permission").length, cards);
+    assert.ok(ctx.events.some(e => e.type === "status" && e.text === "Omarchy's desktop only through Nixi's tools"));
   });
 });

@@ -369,8 +369,10 @@ function pinnedCases() {
     ["stale turn", { stoppedThrough: 1 }, null, 1],
     ["foreground from an ended turn", { turnRunning: false }, "foreground", 1],
   ]) add("admitDecision", name, false, on, state, scope, callTurn);
-  // #251: the shell's screen verbs stay refused. windows --own, press and launch join when step 5 widens the verb.
-  add("omarchyScreenVerb", "borrow", true, 'omarchy agent computer borrow "x"');
+  // #251: the shell's screen verbs stay refused: every computer verb but ask.
+  for (const [name, command] of [["windows --own", "omarchy agent computer windows --own"], ["press", 'omarchy agent computer press "OK"'],
+    ["launch", "omarchy agent computer launch --app-id=x.desktop firefox"], ["borrow", 'omarchy agent computer borrow "x"']])
+    add("omarchyScreenVerb", name, true, command);
   return rows;
 }
 
@@ -564,7 +566,7 @@ export const INVENTORY = [
   // #251
   ...["card absent", "card 0", "card space 1", "card true", "Guide", "Omarchy off in memory", "Omarchy off on disk",
     "no session", "stale turn", "foreground from an ended turn"].map(name => `admitDecision / ${name}`),
-  "omarchyScreenVerb / borrow",
+  ...["windows --own", "press", "launch", "borrow"].map(name => `omarchyScreenVerb / ${name}`),
   "OpenCode sample / external_directory",
   "OpenCode sample / read",
   "OpenCode sample / edit",

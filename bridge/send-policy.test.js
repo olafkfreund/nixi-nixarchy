@@ -161,13 +161,18 @@ test("Omarchy agent commands need a click across shell spellings (#249)", () => 
     assert.ok(!isOmarchyAgent(call(command)), command);
 });
 
-test("Omarchy screen verbs: --foreground, borrow, show and hide; windows is not one (#249)", () => {
+test("Omarchy screen verbs: --foreground, and every computer verb but ask (#249, #251)", () => {
   for (const command of ["omarchy agent computer windows --foreground", 'omarchy agent computer borrow "x"',
     "omarchy agent computer show", "omarchy agent computer hide", "omarchy-agent-computer --foreground click 1 2",
-    "omarchy agent computer --json borrow"])
+    "omarchy agent computer --json borrow", "omarchy agent computer windows", "omarchy agent computer windows --own",
+    'omarchy agent computer press "OK"', "omarchy agent computer launch --app-id=x.desktop firefox",
+    "omarchy agent computer screenshot", "omarchy agent computer screenshot --own", "omarchy agent computer windows --fore",
+    "python -m omarchy_computer windows", "omarchy agent browser tabs && omarchy-agent-computer read --own"])
     assert.ok(omarchyScreenVerb(call(command)), command);
-  for (const command of ["omarchy agent computer windows", 'omarchy agent computer ask "show me the hide button"',
-    "omarchy agent browser open https://example.com", "echo borrow --foreground"])
+  for (const command of ['omarchy agent computer ask "show me the hide button"', "omarchy agent browser open https://example.com",
+    "echo borrow --foreground", "omarchy agent browser read", 'omarchy agent browser press "OK"', "omarchy agent browser type x",
+    "omarchy agent browser key Return", "omarchy agent browser screenshot --full", "omarchy agent browser open x",
+    "omarchy-agent-browser screenshot", "python -m omarchy_computer.browser read", "omarchy agent computer --json ask x"])
     assert.ok(!omarchyScreenVerb(call(command)), command);
   assert.equal(omarchyVerb(call("omarchy agent browser open https://example.com")), "open");
   assert.equal(omarchyVerb(call("omarchy-agent-computer --json windows")), "windows");
@@ -196,8 +201,11 @@ test("every Omarchy invocation in a command is checked for screen verbs (#249 di
 test("abbreviations of --foreground count, as the launcher's argparse accepts them (#249 diff review F2)", () => {
   for (const flag of ["--f", "--fo", "--fore", "--foregr", "--foreground"])
     assert.ok(omarchyScreenVerb(call(`omarchy agent computer windows ${flag}`)), flag);
-  for (const command of ["omarchy agent computer controls --find x", "omarchy agent browser screenshot --full",
-    "omarchy agent computer windows --own", "omarchy agent computer windows --forex"])
+  // #251: the computer launcher's verbs now count on their own; --forex is not --foreground on the browser.
+  for (const command of ["omarchy agent computer controls --find x", "omarchy agent computer windows --own",
+    "omarchy agent computer windows --forex"])
+    assert.ok(omarchyScreenVerb(call(command)), command);
+  for (const command of ["omarchy agent browser screenshot --full", "omarchy agent browser open --forex"])
     assert.ok(!omarchyScreenVerb(call(command)), command);
 });
 
@@ -208,5 +216,7 @@ test("--foreground and its abbreviations count next to shell separators and quot
     "omarchy agent computer windows\t--foreground", "omarchy agent computer windows --foreground=1;"])
     assert.ok(omarchyScreenVerb(call(command)), command);
   for (const command of ["omarchy agent computer windows --own;echo", "omarchy agent computer controls --find x|cat"])
+    assert.ok(omarchyScreenVerb(call(command)), command);   // #251: computer verbs count on their own
+  for (const command of ["omarchy agent browser read;echo", "omarchy agent browser open x|cat"])
     assert.ok(!omarchyScreenVerb(call(command)), command);
 });

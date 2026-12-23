@@ -81,8 +81,9 @@ function readings(toolCall) {
   return [command, defaults, plain.replace(/\$\{[^}]*\}/g, "").replace(/\$/g, "")].map((text) => text.replace(/\s+/g, " "));
 }
 const OMARCHY_AGENT = /omarchy agent (?:computer|browser)|omarchy-agent-|omarchy_computer/i;
-// The launcher, any options before the verb, then the verb.
-const OMARCHY_VERB = /(?:omarchy agent (?:computer|browser)|omarchy-agent-(?:computer|browser)|omarchy_computer)(?: --?[^\s]+)* ([\w-]+)/i;
+// The launcher (group 1, which names its kind), any options before the verb, then the verb (group 2).
+// omarchy_computer.browser is the browser launcher's module, not the computer launcher.
+const OMARCHY_VERB = /(omarchy agent (?:computer|browser)|omarchy-agent-(?:computer|browser)|omarchy_computer(?!\.browser))(?: --?[^\s]+)* ([\w-]+)/i;
 const OMARCHY_VERBS = new Set(["ask", "windows", "launch", "controls", "read", "press", "type", "key", "screenshot",
   "click", "move", "scroll", "drag", "borrow", "show", "hide", "watch", "sequence", "click-at", "open", "back",
   "forward", "reload", "tabs", "quit", "tab", "close", "dialog", "download"]);
@@ -93,20 +94,21 @@ export const isOmarchyAgent = (toolCall) => readings(toolCall).some((text) => OM
 // For the audit line only: the launcher verb, or "other".
 export function omarchyVerb(toolCall) {
   for (const text of readings(toolCall)) {
-    const verb = OMARCHY_VERB.exec(text)?.[1]?.toLowerCase();
+    const verb = OMARCHY_VERB.exec(text)?.[2]?.toLowerCase();
     if (OMARCHY_VERBS.has(verb)) return verb;
   }
   return "other";
 }
 
-// The person's own screen: refused with no card until A4's grant (#251). Every invocation in the command
-// counts, and so does any abbreviation of --foreground, which the launcher's argparse accepts (diff review F1, F2).
-const SCREEN_VERBS = new Set(["borrow", "show", "hide"]);
+// Omarchy's desktop only through Nixi's tools (#251): from the shell, every computer launcher verb but ask is refused
+// with no card, a live grant included. Every invocation in the command counts, and so does any abbreviation of
+// --foreground, which the launcher's argparse accepts (diff review F1, F2). Browser verbs never match.
+const computerVerb = (m) => !/browser/i.test(m[1]) && m[2].toLowerCase() !== "ask";
 const OMARCHY_VERBS_ALL = new RegExp(OMARCHY_VERB.source, "gi");
 const foregroundFlag = (word) => /^--[a-z]/i.test(word) && "foreground".startsWith(word.slice(2).split("=")[0].toLowerCase());
 // Words split at whitespace, shell punctuation and quotes, so `--fore;` and `"--fore"` count too (r2).
 export const omarchyScreenVerb = (toolCall) => isOmarchyAgent(toolCall) && readings(toolCall).some((text) =>
-  text.split(/[\s;&|()<>`'"$]+/).some(foregroundFlag) || [...text.matchAll(OMARCHY_VERBS_ALL)].some((m) => SCREEN_VERBS.has(m[1].toLowerCase())));
+  text.split(/[\s;&|()<>`'"$]+/).some(foregroundFlag) || [...text.matchAll(OMARCHY_VERBS_ALL)].some(computerVerb));
 
 export const isNixiSettings = (toolCall) => readings(toolCall).some((text) => NIXI_SETTINGS.test(text));
 
