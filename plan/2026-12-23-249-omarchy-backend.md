@@ -760,6 +760,14 @@ None yet.
   - Refusal shapes: an unknown tool returns JSON-RPC error -32602 "Unknown tool"; a bad argument, the switch being off and a missing pin return an `isError` result. A cancelled request gets no response.
   - "No logged argv contains `--foreground`" is checked per argv element (none equals or starts with `--foreground`). An option value such as `--find=--foreground` is a single element and stays allowed.
   - The red shows as `no answer to initialize` in each test: the missing module makes the spawned adapter exit with ERR_MODULE_NOT_FOUND before it answers.
+- Step 5:
+  - `testing/fake-agent.js` gained a `PLEASE_TOOL <json>` hook. Its argument is one tool call or an array requested together, and it logs each outcome with its `toolCallId`. The file is listed for exactly this.
+  - Most race tests run in YOLO, where "not refused" means auto-allowed and "refused" means `reject_once`. "A failed switch-off holds" starts in ask mode, and its step 4 permission-mode change is the switch to YOLO.
+  - In-memory narrowing on receipt is also covered by the ceiling-capped disk read in `omarchyBlocked`, so refusals alone don't detect its absence. The overlapping-messages test therefore also asserts that the stale first ack reports `enabled: []`.
+  - `follow-done` is recorded only when a follow runs to its end, not on its stale or unreadable early returns. A stale follow reruns, so the barrier still arrives.
+  - A refused click-only Omarchy shell command (screen verb, switched off, blocked at card time, blocked in an answer or by the sweep) is audited with the reject option.
+  - Test-side barriers poll the pause-point files every 10 ms and fail after 5 s. A helper releases every occurrence of the points the test does not hold.
+- Step 5 (manager): the Omarchy refusals on arrival run before the Guide branch, as the plan places them, so at Guide such a request is refused with an Omarchy status instead of "Guide · not run". Both refuse; accepted.
 
 ## Evidence
 - 1: `nix build path:$PWD#checks.x86_64-linux.hm-omarchy-agent` and `...wrapper-pins` on p620 → both exit 0
@@ -770,6 +778,8 @@ None yet.
 - 3 red: `cd bridge && node --test omarchy-mcp.test.js` on 651ad06 with step 3's test and fake-omarchy.js, no adapter → pass 0, fail 7: no answer to initialize (the adapter module is missing)
 - 4: `cd bridge && node --test ./*.test.js` (as CI runs it) on p620 → tests 407, pass 407, fail 0
 - 4 red: `cd bridge && node --test --test-name-pattern='omarchy' desktop-agents.test.js` on 1df2369 with step 4's test → pass 3, fail 1: the second run's session has no omarchy server
+- 5: `cd bridge && node --test ./*.test.js` (as CI runs it) on p620 → tests 429, pass 429, fail 0; `node --test omarchy-bridge.test.js` three more times → 19/19 each
+- 5 red: `cd bridge && node --test omarchy-bridge.test.js` on ab09769 with step 5's test and fake-agent.js → pass 0, fail 19: allow where reject was expected, a card for --foreground, barriers timed out with no pause points
 
 ## Review triage
 

@@ -257,6 +257,15 @@ new AgentSideConnection((conn) => ({
           rawInput: tool === "Read" ? { file_path: path } : tool === "Grep" ? { path, pattern: "x" } : { pattern: path } };
       })()
       : null;
+    // PLEASE_TOOL <json>: the tool call (or an array of them, requested together) as given (#249).
+    if (text.startsWith("PLEASE_TOOL ")) {
+      const calls = [].concat(JSON.parse(text.slice("PLEASE_TOOL ".length)));
+      await Promise.all(calls.map(async (call) => {
+        const { outcome } = await conn.requestPermission({ sessionId: params.sessionId, toolCall: call, options: permissionOptions() });
+        log({ method: "permissionOutcome", toolCallId: call.toolCallId, outcome });
+      }));
+      return { stopReason: "end_turn" };
+    }
     if (toolCall) {
       const outcome = await conn.requestPermission({
         sessionId: params.sessionId,

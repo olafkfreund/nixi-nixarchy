@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isHerdrWrite, herdrWriteDetail, isGogSend, isClickOnly, gogSendDetail, isWhatsapp } from "./send-policy.js";
+import { isHerdrWrite, herdrWriteDetail, isGogSend, isClickOnly, gogSendDetail, isWhatsapp, isOmarchyAgent, omarchyScreenVerb, omarchyVerb, isNixiSettings } from "./send-policy.js";
 
 const call = (command) => ({ rawInput: { command } });
 
@@ -144,4 +144,44 @@ test("gog audit detail reads only fixed command and recipient places", () => {
     assert.deepEqual(detail, { kind: "gog", command: "gmail send", to: "a@b" }, flag);
     assert.ok(!JSON.stringify(detail).includes("secret-body"), flag);
   }
+});
+
+test("Omarchy agent commands need a click across shell spellings (#249)", () => {
+  for (const command of [
+    "omarchy agent computer windows", "omarchy agent browser open https://example.com",
+    "/nix/store/x/share/omarchy/bin/omarchy-agent-browser read", "python3 -m omarchy_computer windows",
+    "'omarchy' agent \"computer\" windows", "omarchy  agent\tbrowser   tabs", "omarchy \\\nagent computer ask hi",
+    "${X:-omarchy} agent computer windows", "o${U}marchy agent computer windows", "env omarchy agent computer windows",
+  ]) {
+    assert.ok(isOmarchyAgent(call(command)), command);
+    assert.ok(isClickOnly(call(command)), command);
+  }
+  assert.ok(isOmarchyAgent(call(["bash", "-lc", "omarchy agent browser tabs"])), "argv");
+  for (const command of ["omarchy menu", "omarchy theme set x", "omarchy-agent", "echo agent computer", "omarchy agentx computer"])
+    assert.ok(!isOmarchyAgent(call(command)), command);
+});
+
+test("Omarchy screen verbs: --foreground, borrow, show and hide; windows is not one (#249)", () => {
+  for (const command of ["omarchy agent computer windows --foreground", 'omarchy agent computer borrow "x"',
+    "omarchy agent computer show", "omarchy agent computer hide", "omarchy-agent-computer --foreground click 1 2",
+    "omarchy agent computer --json borrow"])
+    assert.ok(omarchyScreenVerb(call(command)), command);
+  for (const command of ["omarchy agent computer windows", 'omarchy agent computer ask "show me the hide button"',
+    "omarchy agent browser open https://example.com", "echo borrow --foreground"])
+    assert.ok(!omarchyScreenVerb(call(command)), command);
+  assert.equal(omarchyVerb(call("omarchy agent browser open https://example.com")), "open");
+  assert.equal(omarchyVerb(call("omarchy-agent-computer --json windows")), "windows");
+  assert.equal(omarchyVerb(call("omarchy agent computer frobnicate")), "other");
+  assert.equal(omarchyVerb(call("echo hi")), "other");
+});
+
+test("shell commands naming Nixi's settings files need a click (#249)", () => {
+  for (const command of ["echo x > ~/.config/omarchy/nixi.json", "cat ~/.config/omarchy/nixi-shared.json",
+    "jq . '/home/u/.config/omarchy/nixi.json'", 'sed -i s/a/b/ "${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/nixi.json"',
+    "cp x ${XDG_CONFIG_HOME:-~/.config}/omarchy/nixi-shared.json"]) {
+    assert.ok(isNixiSettings(call(command)), command);
+    assert.ok(isClickOnly(call(command)), command);
+  }
+  for (const command of ["cat ~/.config/omarchy/nixi-other.json", "cat ~/.config/nixi/nixi.json", "cat nixi.json"])
+    assert.ok(!isNixiSettings(call(command)), command);
 });
