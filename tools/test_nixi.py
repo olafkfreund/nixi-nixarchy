@@ -559,9 +559,14 @@ def test_prefers_nixarchy_plugins():
               "Try something in a throwaway VM"):
         assert q in faq, f"FAQ has no entry {q!r}"
     vm = faq["Try something in a throwaway VM"]
-    for fact in ("--share", ":rw", "four", "readOnly = false", "~/.ssh", "~/.gnupg",
-                 "~/.config/op", "~/.password-store", "/run/agenix", "/etc/ssh", "/root"):
-        assert fact in vm, f"the VM answer does not mention {fact!r} (sharing a folder, #238)"
+    # Phrases that tie each setting to its effect, so opposite advice fails (#238 review).
+    for fact in ("--share", "read-only by default", "temporary layer", "vanish when it stops",
+                 ":rw at the end (…:/work:rw) to write through", "Up to four shares",
+                 "your home directory itself", "are refused", "set readOnly = false on any share its VM must write through",
+                 "~/.ssh", "~/.gnupg", "~/.config/op", "~/.password-store", "/run/agenix", "/etc/ssh", "/root",
+                 "removing the VM does not undo them"):
+        assert fact in vm, f"the VM answer does not say {fact!r} (sharing a folder, #238)"
+    assert "are allowed" not in vm and "nothing is left behind." not in vm, "the VM answer overpromises (#238)"
     # A static answer cannot check the machine, so each one that sends people
     # to a panel must also say what to do when that panel is off.
     for q, a in faq.items():
