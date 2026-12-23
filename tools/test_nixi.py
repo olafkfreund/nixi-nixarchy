@@ -2311,6 +2311,126 @@ def test_watch_attention_review_r2():
           "no send without a reservation, a used-up budget, and the closing notice's record write")
 
 
+def test_watch_attention_review_r3():
+    """#266 diff review r3: each case fails on the helper as committed in a82b803."""
+    import io
+    env, saved, rig = _watch_rig()
+    try:
+        m = load("nixi_watch_attention", "bin/nixi-watch-attention")
+        cfg = os.path.join(env["HOME"], ".config", "omarchy")
+        os.makedirs(os.path.join(cfg, "defaults"), exist_ok=True)
+        local = os.path.join(cfg, "nixi.json")
+
+        def settings(agent_json, default="claude"):
+            with open(local, "w") as f:
+                f.write('{"trust": "mechanic", "agent": %s}' % agent_json)
+            with open(os.path.join(cfg, "defaults", "agent"), "w") as f:
+                f.write(default + "\n")
+
+        def gate():
+            try:
+                return m.settings_gate(env)
+            except RecursionError:
+                return "raised"
+
+        # r3 F1: JavaScript's trim(), not Python's strip(): U+0085 is not whitespace to resolveHarness.
+        for value, default, want in (('"\\u0085claude"', "codex", False), ('["\\u0085claude"]', "codex", False),
+                                     ('"\\u00a0claude\\u3000"', "codex", True), ('""', "\u0085claude", False)):
+            settings(value, default)
+            assert gate() is want, "r3 F1: agent %s, default %r" % (value, default)
+        assert m.mirror_command({"NIXI_AI_MIRROR_COMMAND": "\u0085" + json.dumps(["/x", "mcp"])}) is None, \
+            "r3 F1: JSON.parse rejects a U+0085 the helper stripped"
+        # r3 F6: a deeply nested agent list is a decision (off), never a crash.
+        settings("[" * 2000 + '"claude"' + "]" * 2000, "codex")
+        assert gate() is False, "r3 F6: %r" % gate()
+        settings('"claude"')
+
+        # r3 F2: the gate is re-checked before each command, not once per read.
+        calls, real_command = [], m.Tracker.command
+
+        def command(self, msg):
+            calls.append(msg)
+            settings('"codex"', "codex")        # the owner switches away while the first command runs
+        m.Tracker.command = command
+        r, w = os.pipe()
+        os.write(w, b'{"type": "cancel"}\n{"type": "cancel"}\n')
+        os.close(w)
+        out = io.StringIO()
+        try:
+            m.run(env, out, fd=r, interval=3600)
+        finally:
+            m.Tracker.command = real_command
+            os.close(r)
+        assert len(calls) == 1 and '"off"' in out.getvalue(), "r3 F2: %d commands ran" % len(calls)
+        settings('"claude"')
+
+        clock = [1000.0]
+
+        def tracker(results, sent):
+            def notify(argv):
+                sent.append(argv)
+                return results.pop(0) if results else True
+            out = io.StringIO()
+            return m.Tracker(env, out, now=lambda: clock[0], notify=notify), out
+
+        def state(**kw):
+            _watch_put(env, None)
+            _watch_seed(env)
+            with open(_watch_state_path(env), "w") as f:
+                json.dump({"seeded": True, "seen": [], "stale": [], "tries": {}, **kw}, f)
+
+        def stored():
+            return json.load(open(_watch_state_path(env)))
+        real_save = m.save_state
+
+        # r3 F7: one diagnostic per lost id.
+        state(tries={_wid(5): 1, _wid(7): 1})
+        t, out = tracker([], [])
+        t.poll()
+        assert out.getvalue().count("could not be sent") == 2, "r3 F7: %r" % out.getvalue()
+
+        # r3 F5: a failed startup write is retried, and the diagnostic is not repeated.
+        state(tries={_wid(5): 1})
+        failures = [1]
+
+        def flaky(dfd, st):
+            if failures:
+                failures.pop()
+                raise OSError("disk full")
+            return real_save(dfd, st)
+        m.save_state = flaky
+        try:
+            t, out = tracker([], [])
+            t.poll()
+            t.poll()
+        finally:
+            m.save_state = real_save
+        assert _wid(5) in stored()["seen"] and out.getvalue().count("could not be sent") == 1, \
+            "r3 F5: %r, %r" % (stored(), out.getvalue())
+
+        # r3 F4: a reservation whose write failed is not carried into the next id's write.
+        state(tries={_wid(8): 1})
+        _watch_put(env, _ended(9, "confirmed", last=_as_last(_ended(8, "confirmed"))))
+        failures = [1]
+
+        def flaky8(dfd, st):
+            if failures and st["tries"].get(_wid(8)) == 2:
+                failures.pop()
+                raise OSError("disk full")
+            return real_save(dfd, st)
+        m.save_state = flaky8
+        try:
+            t, _ = tracker([False] * 9, [])
+            t.poll()
+        finally:
+            m.save_state = real_save
+        assert stored()["tries"].get(_wid(8)) == 1, "r3 F4: %r" % stored()["tries"]
+    finally:
+        _watch_rig_done(env, saved, rig, [])
+    print("  ok  diff review r3: JavaScript trim, a nesting limit, the gate per command, a diagnostic per lost id, "
+          "a retried startup write, and no leaked reservation")
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

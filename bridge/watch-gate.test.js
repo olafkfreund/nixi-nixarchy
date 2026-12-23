@@ -106,6 +106,9 @@ for (const [name, raw, allowed] of [
   ["agent [null]", '{"trust": "mechanic", "agent": [null]}'],
   ["agent [\"codex\"]", '{"trust": "mechanic", "agent": ["codex"]}'],
   ["agent [\"claude\", \"x\"]", '{"trust": "mechanic", "agent": ["claude", "x"]}'],
+  // trim() keeps U+0085, which Python's strip() drops (diff review r3 F1).
+  ["agent [\"\\u0085claude\"]", '{"trust": "mechanic", "agent": ["\\u0085claude"]}'],
+  ["agent \"\\u0085claude\"", '{"trust": "mechanic", "agent": "\\u0085claude"}'],
 ]) fixtures.push([name, { localRaw: raw, shared: { trust: "guide" }, defaultAgent: "claude" }, allowed]);
 // A valid integer past Python's default digit limit must not discard a restrictive local file (r2 F2).
 fixtures.push(["huge integer in local guide over shared mechanic", { localRaw: '{"trust": "guide", "agent": "claude", "pad": '

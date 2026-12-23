@@ -137,12 +137,12 @@ def _read_text(path):
         os.close(fd)
     if data is None:
         raise Unsafe(path)
-    return data.decode("utf-8", "replace").strip()
+    return data.decode("utf-8", "replace").strip(JS_SPACE)
 
 
 def mirror_command(env):
     """NIXI_AI_MIRROR_COMMAND validated as bridge/harness-policy.js parseCommand does, or None."""
-    raw = str(env.get("NIXI_AI_MIRROR_COMMAND") or "").strip()
+    raw = str(env.get("NIXI_AI_MIRROR_COMMAND") or "").strip(JS_SPACE)
     if not raw:
         return None
     try:
@@ -186,8 +186,17 @@ def gate(env):
     return command is not None and _has_watch(command, env)
 
 
-def _js_text(value, nested=False):
-    """JavaScript's String(value) for parsed JSON, as far as a harness name can depend on it."""
+# String.prototype.trim()'s set: ECMAScript WhiteSpace and LineTerminator. Python's strip() also drops U+001C-U+001F
+# and U+0085, which would accept a name the bridge rejects.
+JS_SPACE = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a" \
+           "\u2028\u2029\u202f\u205f\u3000\ufeff"
+JS_DEPTH = 32
+
+
+def _js_text(value, depth=0):
+    """JavaScript's String(value) for parsed JSON, as far as a harness name can depend on it. Nesting past
+    JS_DEPTH fails closed (Unsafe) rather than run out of stack."""
+    nested = depth > 0
     if isinstance(value, str):
         return value
     if value is None:
@@ -195,7 +204,9 @@ def _js_text(value, nested=False):
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, list):
-        return ",".join(_js_text(v, True) for v in value)
+        if depth >= JS_DEPTH:
+            raise Unsafe("agent")
+        return ",".join(_js_text(v, depth + 1) for v in value)
     if isinstance(value, dict):
         return "[object Object]"
     return repr(value)                            # a number: never a harness name
@@ -220,7 +231,7 @@ def settings_gate(env):
         agent = local["agent"] if "agent" in local else shared.get("agent")
         if agent is None or agent is False or agent == "" or (type(agent) in (int, float) and agent == 0):
             agent = ""
-        agent = _js_text(agent).strip()
+        agent = _js_text(agent).strip(JS_SPACE)
         if not agent:
             agent = _read_text(os.path.join(cfg, "defaults", "agent"))
     except Unsafe:
@@ -407,6 +418,7 @@ class Tracker:
         self.stale_known = set()  # watching ids already recorded as stale
         self.held = {}            # id -> (record, where): observed, not yet settled, kept even after the file moves on
         self.sent = set()         # sent by this process but not yet recorded: record it, never send it again
+        self.reported = set()     # lost ids already reported at startup
         self.watching = None      # (id, when it was last seen watching)
         self.closing = None       # (candidate id, T) after an exited
         self.last_status = None
@@ -514,9 +526,14 @@ class Tracker:
         if n >= ATTEMPTS:                        # used up by a helper that died before settling it
             self._diagnose("a watch notification could not be sent")
             return True
-        n = state["tries"][rid] = n + 1
+        state["tries"][rid] = n + 1
         if not self._save(dfd, state):           # no attempt that is not on record: it stays held instead
+            if n:
+                state["tries"][rid] = n          # and the count it did not use must not reach a later write
+            else:
+                del state["tries"][rid]
             return False
+        n += 1
         if self.notify(notify_argv(self.notify_cmd, summary, body)):
             self.sent.add(rid)
             return True
@@ -542,12 +559,14 @@ class Tracker:
             # A replacement cannot rebuild a half-tried result the file no longer shows: say so, and settle it.
             here = {rec["id"] for rec in (top, last) if rec}
             lost = [rid for rid in state["tries"] if rid not in seen and rid not in here]
-            if lost:
-                self._diagnose("a watch notification could not be sent")
-                for rid in lost:
-                    seen.append(rid)
-                    state["tries"].pop(rid)
-                self._save(dfd, state)
+            for rid in lost:
+                if rid not in self.reported:          # one diagnostic per id, even if the write is retried
+                    self.reported.add(rid)
+                    self._diagnose("a watch notification could not be sent")
+                seen.append(rid)
+                state["tries"].pop(rid)
+            if lost and not self._save(dfd, state):
+                return                                # still unseeded: the next poll retries the write
         self.seeded = True
         for rec, where in pending:
             rid = rec["id"]
@@ -607,10 +626,10 @@ def run(env, out, fd=None, interval=1.0):
             *lines, buf = (buf + data).split(b"\n")
             if len(buf) > 4096:
                 buf = b""
-            if lines and not settings_gate(env):    # a command acts on the file or the mirror: gate it too
-                emit(out, {"type": "off"})
-                return 0
             for line in lines:
+                if not settings_gate(env):          # each command acts on the file or the mirror: gate each one
+                    emit(out, {"type": "off"})
+                    return 0
                 try:
                     tracker.command(json.loads(line))
                 except ValueError:

@@ -516,6 +516,13 @@ Each heavy step starts by writing its tests. Its red command is that test run **
   - A sent id whose record write failed is retried even when it is already known, which covers the closing notice's cancelled record.
   - A refused `prctl` stops the notifier before exec.
   - A result whose send failed is retried only by the helper that saw it. If that helper restarts before the retry and the file has moved on, the replacement cannot rebuild the notification. On its first poll it emits "a watch notification could not be sent" for each such `tries` id (neither seen nor in the file) and records it as seen, so a failed send is never silently dropped (r2 F5).
+- Codex diff review r3 fixes (steps 1-4 code):
+  - The agent, the Omarchy default and the mirror command are trimmed with JavaScript's `trim()` set (`JS_SPACE`), not Python's `strip()`, which also drops U+0085 and U+001C-U+001F.
+  - `_js_text` stops at 32 levels of nesting and turns the gate off, instead of running out of stack.
+  - The gate is re-checked before each command in a read, not once per read.
+  - The startup cleanup emits one diagnostic per lost id. When its write fails, the helper stays unseeded and retries the write on the next poll without repeating the diagnostic.
+  - A reservation whose write failed is undone in memory, so a later write in the same poll cannot record an attempt that was never made.
+  - Accepted, not changed: the startup cleanup assumes one helper per shell, as Ask.qml runs it. A second helper started while the first still holds a failed send can settle that id early, and then that notification gets the diagnostic instead of its remaining attempts (r3 F3).
 
 ## Evidence
 - 1: `python3 -B tools/test_nixi.py` → all checks passed (the watch helper's gate and reading case ok)
