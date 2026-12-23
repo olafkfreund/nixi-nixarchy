@@ -25,6 +25,15 @@ test("Omarchy's read-only browser tools are not marked (#249)", () => {
     assert.equal(desktopAgentOf(omarchy(`agent_browser_${name}`), { action: "write" }), null, name);
 });
 
+test("Omarchy's agent_desktop acting tools are marked; windows, controls, read and screenshot are not (#251)", () => {
+  for (const verb of ["press", "type", "key", "launch", "click", "move", "scroll", "drag", "borrow", "show", "hide"]) {
+    assert.equal(desktopAgentOf(omarchy(`agent_desktop_${verb}`), {}), "omarchy", verb);
+    assert.equal(desktopAgentOf(omarchy(`agent_desktop_${verb}`)), "omarchy", `${verb} with no input`);
+  }
+  for (const verb of ["windows", "controls", "read", "screenshot"])
+    assert.equal(desktopAgentOf(omarchy(`agent_desktop_${verb}`), { foreground: true }), null, verb);
+});
+
 test("clipboard counts only when it writes (#259)", () => {
   assert.equal(desktopAgentOf(tool("clipboard"), { action: "write", text: "x" }), "ai-mirror");
   assert.equal(desktopAgentOf(tool("clipboard"), { action: "read" }), null);
