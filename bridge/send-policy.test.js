@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isHerdrWrite, herdrWriteDetail, isGogSend, isClickOnly, gogSendDetail, isWhatsapp, isOmarchyAgent, omarchyScreenVerb, omarchyVerb, isNixiSettings } from "./send-policy.js";
+import { isHerdrWrite, herdrWriteDetail, isGogSend, isClickOnly, gogSendDetail, isWhatsapp, isOmarchyAgent, omarchyScreenVerb, omarchyVerb, isNixiSettings, isPhoneAct } from "./send-policy.js";
 
 const call = (command) => ({ rawInput: { command } });
 
@@ -209,4 +209,32 @@ test("--foreground and its abbreviations count next to shell separators and quot
     assert.ok(omarchyScreenVerb(call(command)), command);
   for (const command of ["omarchy agent computer windows --own;echo", "omarchy agent computer controls --find x|cat"])
     assert.ok(!omarchyScreenVerb(call(command)), command);
+});
+
+test("adb, wrapped phone actions and shell spellings need a click", () => {
+  for (const command of ["adb shell input tap 1 1", "/opt/bin/adb devices", ["adb", "version"],
+    "/bin/omarchy phone tap 1 2", "env /bin/omarchy-phone press ok", 'om""archy phone tap',
+    "om${X}archy-phone press", "om${X:-archy} phone type hi"])
+    assert.ok(isClickOnly(call(command)), JSON.stringify(command));
+});
+
+test("an omarchy-phone-<verb> command called directly follows the same phone rule", () => {
+  for (const command of ["omarchy-phone-press Send", "omarchy-phone-type hello", "/x/bin/omarchy-phone-tap 1 2",
+    "omarchy-phone-open tel:1", "omarchy-phone-key enter", "omarchy-phone-swipe 1 2 3 4"])
+    assert.ok(isClickOnly(call(command)), command);
+  for (const command of ["omarchy-phone-status", "omarchy-phone-read", "omarchy-phone-key back", "omarchy-phone-open Maps",
+    "omarchy-phone-scroll down"])
+    assert.ok(!isClickOnly(call(command)), command);
+});
+
+test("an expansion or interpreter that builds the phone command fails closed; flags never pass as names", () => {
+  for (const command of ["omarchy $(echo phone) press Send", "omarchy `echo phone` press Send", "p=phone; omarchy $p press Send",
+    "omarchy ph*ne press Send", "omarchy ph?ne press Send",
+    "python3 -c \"import subprocess; subprocess.run(['omarchy','phone','press','Send'])\"",
+    "python3 -c \"import subprocess; subprocess.run(['omarchy', 'phone', 'tap', '1', '2'])\"",
+    "omarchy phone open -x", "omarchy phone open --text", "omarchy phone scroll down --text",
+    "omarchy phone --device -x status", "omarchy phone open '-x'"])
+    assert.ok(isClickOnly(call(command)), command);
+  for (const command of ["omarchy theme set nord", "omarchy-theme-set nord", "ls ~/phone-backups", "omarchy phone open Maps", "omarchy phone scroll down list"])
+    assert.ok(!isClickOnly(call(command)), command);
 });
