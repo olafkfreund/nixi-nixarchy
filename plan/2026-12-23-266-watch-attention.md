@@ -193,7 +193,7 @@ can be followed without opening the intent or the spec.
 | Outcome | Proven by | When |
 |---|---|---|
 | O1 At Mechanic with ai-mirror enabled the owner says "tell me when X" and the agent starts one watch through the existing permission card; the reply gives what, how long and how to stop | step 6 text check and step 3 WATCH card test pre-merge; desk check on p620 (Post-merge 2) | post-merge |
-| O2 One notification (up to 3 send attempts) for every ended record with a notifying result first observed after tracking starts, at most one per id except the named crash window, across top level or last and across restarts | `python3 tools/test_nixi.py` (step 2 cases) | pre-merge |
+| O2 One notification (up to 3 send attempts) for every ended record with a notifying result first observed after tracking starts, at most one per id except the named crash or failed-write window, across top level or last and across restarts | `python3 tools/test_nixi.py` (step 2 cases) | pre-merge |
 | O3 The notification shows only kind and result from the closed lists, never label, titles or other free text | `python3 tools/test_nixi.py` (step 1 marker and table cases) | pre-merge |
 | O4 A stale watching record past expires_at gets no notification; a missing, unreadable or malformed file gets none and no crash | `python3 tools/test_nixi.py` (steps 1-2 fixture cases) | pre-merge |
 | O5 The owner can cancel a running watch from Nixi with ai-mirror's own cancel, and the kill switch also works | step 2 argv test pre-merge; desk check on p620 (Post-merge 2) | post-merge |
