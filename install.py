@@ -219,7 +219,7 @@ def src(*parts):
 def install_core(j, svc):
     for f in ("CLAUDE.md", "KNOWLEDGE.md", "faq.json", "AGENTS.md"):
         j.place(DIR, f, read_src(src("share", f)), dir_mode=0o700)
-    for b in ("nixi", "nixi-context", "nixi-update-manual"):
+    for b in ("nixi", "nixi-context", "nixi-update-manual", "nixi-watch-attention"):
         j.place(BIN, b, read_src(src("bin", b)), mode=0o755)
     # The safe-IO module the suffix-less programs import. It has to land in the
     # SAME directory as them: that directory is their sys.path[0]. Not executable.

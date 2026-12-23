@@ -1976,6 +1976,32 @@ def test_watch_attention_card():
     print("  ok  the card runs one watch helper, sends exited, restarts on settings, and shows Cancel")
 
 
+def test_watch_attention_packaged():
+    """#266 step 5: both install paths ship the helper, the store copy is wrapped and compiled, the built Ask.qml
+    names it by store path, and CI lints it."""
+    nix = open(os.path.join(ROOT, "nix", "package.nix")).read()
+    loop = re.search(r"for p in ([^;]*); do", nix)
+    assert loop and "nixi-watch-attention" in loop.group(1).split(), "the helper is not in package.nix's Python loop"
+    check = nix[nix.index("installCheckPhase"):]
+    assert "$out/bin/.nixi-watch-attention-wrapped" in check[:check.index("nixi_safeio.py")], \
+        "the wrapped helper is not py_compiled in installCheck"
+    at = nix.find("wrapProgram $out/bin/nixi-watch-attention")
+    assert at >= 0, "the helper is not wrapped"
+    wrap = nix[at:nix.index("\n\n", at)]
+    assert "--set NIXI_NOTIFY_COMMAND" in wrap and "libnotify}/bin/notify-send" in wrap, wrap
+    assert "${mirrorFlag}" in wrap and "mirrorFlag" in nix[nix.index("adapterFlags ="):nix.index("in\nstdenvNoCC")], \
+        "one mirrorFlag, used by the bridge and the helper"
+    assert re.search(r"substituteInPlace \$plugin/Ask\.qml\s*\\\s*--replace-fail '\"nixi-watch-attention\"'", nix), \
+        "the built Ask.qml does not pin the helper"
+    install = open(os.path.join(ROOT, "install.py")).read()
+    tup = re.search(r'for b in \(([^)]*)\):\n\s*j\.place\(BIN, b', install)
+    assert tup and '"nixi-watch-attention"' in tup.group(1), "install.py does not install the helper"
+    ci = open(os.path.join(ROOT, ".github", "workflows", "ci.yml")).read()
+    ruff = re.search(r"for f in (bin/[^;]*); do\n\s*cp", ci)
+    assert ruff and "bin/nixi-watch-attention" in ruff.group(1).split(), "CI's ruff loop skips the helper"
+    print("  ok  the watch helper is packaged, wrapped, compiled, pinned in Ask.qml, installed and linted")
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):
