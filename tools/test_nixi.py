@@ -2060,6 +2060,29 @@ def test_watch_attention_docs():
     print("  ok  the briefs and README describe the watch, its limit and how to stop it")
 
 
+def test_point_brief():
+    """#265 step 1: both briefs, in their Pointing paragraph, say when to call point, what a miss means and the fallback."""
+    paras = []
+    for name in ("share/CLAUDE.md", "share/AGENTS.md"):
+        brief = open(os.path.join(ROOT, name)).read()
+        assert brief.count("Pointing:") == 1, "%s needs exactly one Pointing paragraph" % name
+        para = " ".join(brief[brief.index("Pointing:"):].split("\n\n")[0].split())
+        paras.append(para)
+        for part in ("where something is on the desktop and `mcp__ai-mirror__point` is available, call it instead of "
+                     "taking control",
+                     "sends no input and needs no control grant",
+                     "If the tool is not available, describe where it is from the local manual and KNOWLEDGE.md, "
+                     "without asking for more access",
+                     "`found: false` means the control is absent or withheld: say so, and never ask for control "
+                     "just to find it",
+                     "If no marker appears, describe where it is in words",
+                     "Only if `ai-mirror doctor` reports `\"point\": \"unsupported\"`, suggest `omarchy-restart-shell`; "
+                     "never run it yourself"):
+            assert part in para, "%s's Pointing paragraph lacks %r" % (name, part)
+    assert paras[0] == paras[1], "the two Pointing paragraphs differ"
+    print("  ok  the briefs' Pointing paragraph is conditional, handles a miss and suggests, never runs, the restart")
+
+
 def test_watch_attention_review_r1():
     """#266 diff review r1: each case fails on the helper as committed in 7293840."""
     import io
