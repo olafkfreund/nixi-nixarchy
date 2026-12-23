@@ -420,7 +420,7 @@ class Tracker:
         self.sent = set()         # sent by this process but not yet recorded: record it, never send it again
         self.reported = set()     # lost ids already reported at startup
         self.watching = None      # (id, when it was last seen watching)
-        self.closing = None       # (candidate id, T) after an exited
+        self.closing = None       # (candidate id, T), then (id, T, record) once validated, after an exited
         self.last_status = None
         self.said = set()
 
@@ -441,13 +441,16 @@ class Tracker:
     def _closing_record(self, top, last, now):
         if not self.closing:
             return None
-        cand, t = self.closing
+        cand, t, *held = self.closing
+        if held:
+            return held[0]                    # validated: kept until its send settles, past the window
         if now > t + CLOSE_AFTER + 2:
             self.closing = None
             return None
         for rec in (top, last):
             if rec and rec["id"] == cand and rec["phase"] == "ended":
                 if rec["result"] == "cancelled" and t - CLOSE_BEFORE <= rec["ended_at"] <= t + CLOSE_AFTER:
+                    self.closing = (cand, t, rec)
                     return rec
                 self.closing = None
                 return None
@@ -607,7 +610,7 @@ class Tracker:
             emit(self.out, {"type": "cancelled", "code": code})
         elif kind == "exited":
             t = self.now()
-            if self.watching and self.watching[1] >= t - CLOSE_LOOKBACK:
+            if self.watching and self.watching[1] >= t - CLOSE_LOOKBACK and not (self.closing and len(self.closing) == 3):
                 self.closing = (self.watching[0], t)
             self.poll()
 

@@ -1952,6 +1952,20 @@ def test_watch_attention_record():
         got, _ = closing_case([(100.0, _watching(A), "poll"), (101.0, _ended(A, "cancelled", ended_at=100.8), "exited"),
                                (101.5, None, "exited"), (102.0, None, "poll")])
         assert len(got) == 1, "a bridge exit after the close adds no second notice: %r" % got
+        # PR #268 review: a validated closing notice whose send failed (the notifier may take 10 s) is retried
+        # after the 7 s window has passed.
+        fresh()
+        t, sent, out = tracker(results=[False])
+        clock[0] = 100.0
+        _watch_put(env, _watching(A))
+        t.poll()
+        clock[0] = 101.0
+        _watch_put(env, _ended(A, "cancelled", ended_at=100.8))
+        t.command({"type": "exited"})
+        clock[0] = 111.0
+        t.poll()
+        got = [a for a in sent if closing in a]
+        assert len(got) == 2, "a failed closing notice is retried after its window: %r" % got
     finally:
         _watch_rig_done(env, saved, rig)
     print("  ok  the watch helper notifies once per id across restarts, helpers and kills, seeds silently, "
