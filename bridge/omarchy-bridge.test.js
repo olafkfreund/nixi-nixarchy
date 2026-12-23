@@ -421,3 +421,20 @@ test("two failed switch-offs: still off", async () => {
   }] });
   await b.run;
 });
+
+// ---- Marking the backend (display metadata only).
+for (const [kind, id, desktopAgent] of [["DESKTOP", "d2", "ai-mirror"], ["DESKTOP_OMARCHY", "d9", "omarchy"]]) {
+  test(`a named first update and an unnamed completed one carry desktopAgent ${desktopAgent}`, async () => {
+    const { events } = await runBridge({ messages: [{ type: "prompt", text: `PLEASE_${kind} now` }] });
+    const tools = events.filter(e => e.type === "tool" && e.toolCallId === id);
+    assert.deepEqual(tools.map(e => e.status), ["pending", "completed"]);
+    assert.deepEqual(tools.map(e => [e.desktop, e.desktopAgent]), [[true, desktopAgent], [true, desktopAgent]]);
+  });
+}
+
+test("Omarchy's read-only browser tool has no desktop fields", async () => {
+  const { events } = await runBridge({ messages: [{ type: "prompt", text: "PLEASE_DESKTOP_OMARCHYREAD now" }] });
+  const tools = events.filter(e => e.type === "tool" && e.toolCallId === "d10");
+  assert.equal(tools.length, 2);
+  assert.ok(tools.every(e => !("desktop" in e) && !("desktopAgent" in e)));
+});

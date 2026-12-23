@@ -202,6 +202,9 @@ new AgentSideConnection((conn) => ({
         OTHER: { toolCallId: "d6", title: "Other input", ...meta("mcp__other__input"), rawInput: {} },
         BUILTIN: { toolCallId: "d7", title: "uname", ...meta("Bash"), rawInput: { command: "uname" } },
         NONAME: { toolCallId: "d8", title: "Unnamed tool" },
+        // #249: Omarchy's adapter, an acting tool and a read-only one.
+        OMARCHY: { toolCallId: "d9", title: "Open a page", ...meta("mcp__omarchy__agent_browser_open"), rawInput: { url: "example.com" } },
+        OMARCHYREAD: { toolCallId: "d10", title: "List tabs", ...meta("mcp__omarchy__agent_browser_tabs"), rawInput: {} },
         ASK: { toolCallId: "d1", title: "Type text", kind: "other", ...meta("mcp__ai-mirror__input"), rawInput: {} },
         // The same id as ASK, on purpose: a refused call must not mark a later one.
         REUSE: { toolCallId: "d1", title: "uname", ...meta("Bash"), rawInput: { command: "uname" } },

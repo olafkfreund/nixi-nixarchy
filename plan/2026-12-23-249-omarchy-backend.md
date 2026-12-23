@@ -780,6 +780,8 @@ None yet.
 - 4 red: `cd bridge && node --test --test-name-pattern='omarchy' desktop-agents.test.js` on 1df2369 with step 4's test → pass 3, fail 1: the second run's session has no omarchy server
 - 5: `cd bridge && node --test ./*.test.js` (as CI runs it) on p620 → tests 429, pass 429, fail 0; `node --test omarchy-bridge.test.js` three more times → 19/19 each
 - 5 red: `cd bridge && node --test omarchy-bridge.test.js` on ab09769 with step 5's test and fake-agent.js → pass 0, fail 19: allow where reject was expected, a card for --foreground, barriers timed out with no pause points
+- 6: `cd bridge && node --test ./*.test.js` (as CI runs it) on p620 → tests 434, pass 434, fail 0
+- 6 red: `cd bridge && node --test desktop-tool.test.js omarchy-bridge.test.js desktop-bridge.test.js` on a5682ec with step 6's tests → fail 3: no export desktopAgentOf; tool events carry no desktopAgent
 
 ## Review triage
 

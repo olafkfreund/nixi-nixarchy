@@ -19,7 +19,7 @@ import { createChartFilter } from "./chart.js";
 import { resolveDesktopAgents, resolveTrust, trustPolicy, claudePermissions, opencodePermissions, isSecretPath, touchesSecret, isWhatsappRead } from "./trust-policy.js";
 import { leanOptions } from "./lean.js";
 import { isClickOnly, isGogSend, isWhatsapp, herdrWriteDetail, gogSendDetail, isOmarchyAgent, omarchyScreenVerb, omarchyVerb } from "./send-policy.js";
-import { isDesktopAction } from "./desktop-tool.js";
+import { desktopAgentOf } from "./desktop-tool.js";
 import { createAlways, isChained, keyOf, rememberable, storePath } from "./always.js";
 import { permissionDetail } from "./permission-detail.js";
 import { createChanges } from "./changes.js";
@@ -365,7 +365,7 @@ const STALL_TOOL_MS = 15 * 60000 * stallScale;
 const toolsInProgress = new Set();
 // #259: ids of calls to ai-mirror's acting tools, so a later update that does not
 // repeat the tool's name is still marked. Display metadata only; nothing here reads it.
-const desktopCalls = new Set();
+const desktopCalls = new Map();   // call id -> "ai-mirror" | "omarchy" (#249)
 let stallTimer = null;
 let stalled = false;
 
@@ -617,7 +617,8 @@ const client = {
           changes.completed(update.toolCallId).catch((error) =>
             emit({ type: "diagnostic", text: `Could not record the finished edit: ${error.message}` }));
         }
-        if (isDesktopAction(update._meta?.claudeCode?.toolName, update.rawInput)) desktopCalls.add(update.toolCallId);
+        const desktopAgent = desktopAgentOf(update._meta?.claudeCode?.toolName, update.rawInput);
+        if (desktopAgent) desktopCalls.set(update.toolCallId, desktopAgent);
         emit({
           type: "tool",
           title: update.title || update.name || "Using a tool",
@@ -628,7 +629,8 @@ const client = {
           // that shows it. It marks the request, not that it ran: this event is sent before
           // any permission answer, so "the agent acted" is desktop with status "completed".
           // Absent otherwise, never false. Not a security signal. Never logged.
-          ...(desktopCalls.has(update.toolCallId) ? { desktop: true } : {}),
+          // desktopAgent (#249): which backend, beside desktop. Display metadata too. Never logged.
+          ...(desktopCalls.has(update.toolCallId) ? { desktop: true, desktopAgent: desktopCalls.get(update.toolCallId) } : {}),
         });
         // After the event is built, or the finished one would lose its mark.
         if (update.status === "completed" || update.status === "failed") desktopCalls.delete(update.toolCallId);
