@@ -131,6 +131,83 @@ Item {
     onTriggered: root.reconcileShortcutSubmap()
   }
 
+  // #266: one watch helper per shell, so pinned cards never notify twice. The helper decides everything (gate,
+  // once-per-id record, wording); this only runs it, shows what it reports and passes two commands on.
+  property bool watchRunning: false
+  property string watchKind: ""
+  property real watchExpiresAt: 0
+  property bool watchOff: false
+  property bool watchRestartPending: false
+  property int watchFailures: 0
+
+  function clearWatch() {
+    watchRunning = false
+    watchKind = ""
+    watchExpiresAt = 0
+  }
+
+  // Settings changed: the gate may have too. Start again; after "off" this is the only way back on.
+  function restartWatch() {
+    watchRetry.stop()
+    watchFailures = 0
+    watchOff = false
+    if (watchProc.running) {
+      watchRestartPending = true
+      watchProc.running = false
+    } else {
+      watchProc.running = true
+    }
+  }
+
+  function handleWatchLine(line) {
+    var msg
+    try { msg = JSON.parse(line) } catch (error) { return }
+    if (!msg || typeof msg !== "object") return
+    if (msg.type === "off") {
+      watchOff = true
+      clearWatch()
+    } else if (msg.type === "watch") {
+      var running = msg.running === true
+      watchRunning = running
+      watchKind = running ? String(msg.kind || "") : ""
+      watchExpiresAt = running ? (Number(msg.expiresAt) || 0) : 0
+    }
+  }
+
+  function cancelWatch() {
+    if (watchProc.running) watchProc.write(JSON.stringify({ type: "cancel" }) + "\n")
+  }
+
+  // A conversation closed or its bridge exited: the helper decides whether a watch ended with it.
+  function conversationExited() {
+    if (watchProc.running) watchProc.write(JSON.stringify({ type: "exited" }) + "\n")
+  }
+
+  Process {
+    id: watchProc
+    command: ["nixi-watch-attention"]
+    stdinEnabled: true
+    stdout: SplitParser { onRead: function(line) { root.handleWatchLine(line) } }
+    onExited: function(exitCode) {
+      root.clearWatch()
+      if (root.watchRestartPending) {
+        root.watchRestartPending = false
+        running = true
+        return
+      }
+      if (root.watchOff) return
+      root.watchFailures++
+      watchRetry.interval = Math.min(60000, 1000 * Math.pow(2, Math.min(6, root.watchFailures - 1)))
+      watchRetry.restart()
+    }
+  }
+
+  Timer {
+    id: watchRetry
+    repeat: false
+    onTriggered: watchProc.running = true
+  }
+
   Component.onDestruction: {
     // Best effort for graceful plugin unload. SUPER+ESCAPE remains the crash
     // recovery path because no in-process cleanup can run after SIGKILL.
@@ -276,6 +353,7 @@ Item {
     onLoaded: {
       if (root.flushPending) root.writeSettings(text())
       else if (!settingsSaveTimer.running) root.loadSettings(text())
+      root.restartWatch()
     }
     // First run: load defaults even though the local file does not exist yet.
     // Only a missing file can be written from scratch; any other failure keeps the file.
@@ -283,6 +361,7 @@ Item {
       if (!root.flushPending) root.loadSettings("")
       else if (error === FileViewError.FileNotFound) root.writeSettings("{}")
       else root.flushPending = false
+      root.restartWatch()
     }
     onFileChanged: reload()
   }
@@ -425,6 +504,7 @@ Item {
   }
 
   function removeConversation(conversation) {
+    conversationExited()
     if (tourCard === conversation) tourCard = null
     if (activeOverlay === conversation) activeOverlay = null
     var remaining = []
@@ -450,6 +530,7 @@ Item {
     conversation.keyboardDeceleration = Qt.binding(function() { return root.keyboardDeceleration })
     conversation.fileOpenCommand = Qt.binding(function() { return root.fileOpenCommand })
     conversation.fileEditCommand = Qt.binding(function() { return root.fileEditCommand })
+    conversation.watchManager = root
     conversation.agentName = root.selectedAgent
     conversation.modelName = root.selectedModel
     conversation.reasoningEffort = root.selectedReasoningEffort

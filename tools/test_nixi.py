@@ -1945,6 +1945,37 @@ def test_watch_attention_record():
 
 
 
+def test_watch_attention_card():
+    """#266 step 4: Ask.qml runs one watch helper per shell and tells it when a conversation goes away; the card
+    shows the running watch and can cancel it. Text checks only: no CI test runs the QML."""
+    ask = open(os.path.join(ROOT, "Ask.qml")).read()
+    card = open(os.path.join(ROOT, "Conversation.qml")).read()
+    assert ask.count('"nixi-watch-attention"') == 1, "exactly one helper literal (package.nix pins it)"
+    lit = ask.index('"nixi-watch-attention"')
+    proc = _block(ask, ask.rindex("Process {", 0, lit))
+    assert '"nixi-watch-attention"' in proc and "stdinEnabled: true" in proc and "SplitParser" in proc, proc
+    for prop in ("watchRunning", "watchKind", "watchExpiresAt"):
+        assert re.search(r"property \w+ " + prop + r":", ask), prop
+    exited = _block(ask, ask.index("function conversationExited"))
+    assert '"exited"' in exited, exited
+    assert '"cancel"' in _block(ask, ask.index("function cancelWatch"))
+    assert "conversationExited()" in _block(ask, ask.index("function removeConversation")), \
+        "removeConversation sends exited"
+    settings = _block(ask, ask.index("id: settingsFile") - 20)
+    failed = settings[settings.index("onLoadFailed"):]
+    assert "restartWatch()" in _block(failed, 0), "a restart from onLoadFailed"
+    assert "restartWatch()" in _block(settings, settings.index("onLoaded")), "a restart from onLoaded"
+    assert "watchManager = root" in _block(ask, ask.index("function createConversation"))
+    # The card: the manager hears about an agent exit even when the card is closed.
+    agent = _block(card, card.index("id: agent") - 20)
+    on_exit = _block(agent, agent.index("onExited"))
+    assert "conversationExited()" in on_exit, on_exit
+    assert on_exit.index("conversationExited()") < on_exit.index("if (!root.opened) return"), on_exit
+    assert re.search(r'text:\s*"Cancel"\s*\n\s*onClicked:[^\n]*cancelWatch\(\)', card), "a Cancel that calls cancelWatch"
+    assert "Watching for" in card and "min left" in card
+    print("  ok  the card runs one watch helper, sends exited, restarts on settings, and shows Cancel")
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):
