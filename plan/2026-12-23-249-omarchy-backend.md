@@ -752,8 +752,11 @@ Revert the merge commit.
 ## Deviations
 
 None yet.
+- Step 1: the worker ran the checks as `path:` flakes because the new fixture was untracked; the manager reran them after the commit as a git flake. The nested `programs` stub in both new checks also declares `bash.initExtra` and `zsh.initContent`, as `hm-companion-binds` does, because the module writes them. `installedDesktopAgents()` reports only ai-mirror until step 2, so the `[]` assertion is trivially true until then.
 
 ## Evidence
+- 1: `nix build path:$PWD#checks.x86_64-linux.hm-omarchy-agent` and `...wrapper-pins` on p620 → both exit 0
+- 1 red: `nix build path:$PWD#checks.x86_64-linux.wrapper-pins -L` on baae62e with step 1's flake.nix and fixture → module defaults: inherited pins survive the wrapper: ["[\"/inherited/ai-mirror\",\"mcp\"]","/inherited/omarchy"]
 
 ## Review triage
 

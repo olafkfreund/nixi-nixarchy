@@ -23,6 +23,9 @@
   # -- so the user's config supplies it, like the adapters above. Left null, the
   # bridge never offers desktop control at all.
 , aiMirror ? null
+  # Omarchy's agent desktop and browser (#249): the nixarchy Omarchy tree, whose
+  # share/omarchy/bin/omarchy-agent-* the bridge runs. Null: never offered.
+, omarchyAgent ? null
 , runCommandLocal
   # Omarchy's source, for MenuModel.js. The flake passes its pinned input;
   # left null, MenuSearch keeps its /run/current-system import.
@@ -81,8 +84,13 @@ let
       "--set NIXI_CODEX_ACP_COMMAND ${lib.escapeShellArg (builtins.toJSON [ "${codexAcp}/bin/codex-acp" ])}"
     ++ lib.optional (opencodeAcp != null)
       "--set NIXI_OPENCODE_COMMAND ${lib.escapeShellArg (builtins.toJSON [ "${opencodeAcp}/bin/opencode" "acp" ])}"
-    ++ lib.optional (aiMirror != null)
-      "--set NIXI_AI_MIRROR_COMMAND ${lib.escapeShellArg (builtins.toJSON [ "${aiMirror}/bin/ai-mirror" "mcp" ])}"
+    # Unset when not pinned: an inherited value would attach whatever it names (#249).
+    ++ [ (if aiMirror != null
+      then "--set NIXI_AI_MIRROR_COMMAND ${lib.escapeShellArg (builtins.toJSON [ "${aiMirror}/bin/ai-mirror" "mcp" ])}"
+      else "--unset NIXI_AI_MIRROR_COMMAND") ]
+    ++ [ (if omarchyAgent != null
+      then "--set NIXI_OMARCHY_AGENT_PATH ${lib.escapeShellArg "${omarchyAgent}/share/omarchy"}"
+      else "--unset NIXI_OMARCHY_AGENT_PATH") ]
   );
 
   # One file, not ${omarchySrc}: the tree is 128 MiB and would become a runtime dependency.
