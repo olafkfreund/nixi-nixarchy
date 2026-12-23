@@ -495,6 +495,19 @@ Each heavy step starts by writing its tests. Its red command is that test run **
 - Step 3: `trust-policy.js` also denies OpenCode edits of `*nixi/watch-seen.json` and `*nixi/watch-seen.json.*`, the same pair `always.json` has, because `opencodePathDenies` drops the `//**` spellings and never-laxer's OpenCode edit floor requires the record denied under a non-default XDG_STATE_HOME; it only adds denies. watch-gate's mirror is always watch-capable (the old-mirror case is step 1's). The `watch` not-acting entry and watch-gate.test.js already passed on 2b129d0, since the gate logic is step 1's; the step's red covers trust/never-laxer and desktop-bridge as the plan names them. `bridge/node_modules` was installed with `npm ci` for the tests and is not committed.
 - Step 4: `removeConversation` calls `conversationExited()` instead of writing `"exited"` again, so a closing card usually sends `exited` twice; step 2 shows a second one adds nothing. The card uses its existing Text and `Button` styles (the plan's "#223 design vocabulary" is the snowflake repo's). The card reaches the manager through a `watchManager` property set in `createConversation`, not a signal. Any settings reload restarts the helper, including the card's own saves; a restart in the 5 s after a close can drop that one closing notice. Accepted: the record prevents repeats, and the notice is best effort under O5's stated limits.
 - Step 5: `adapterFlags` uses `lib.optional (aiMirror != null) mirrorFlag` (no empty element), so the test expects `${mirrorFlag}` only in the helper's wrapProgram line.
+- Codex diff review r1 fixes (steps 1-4 code):
+  - Settings are parsed as the bridge parses them: bad UTF-8 becomes U+FFFD, and NaN or Infinity is invalid JSON (counts as `{}`). A UTF-8 BOM on a settings file turns the gate off, because QML's text decoding and Node's may disagree. A parser `RecursionError` on a settings file turns the gate off too.
+  - A non-string, truthy `agent` turns the gate off, because Ask.qml would pass its text (`"true"`), which `resolveHarness` rejects. Falsy values still mean "no choice".
+  - The settings half of the gate (`settings_gate`) is re-checked before every poll, and the helper prints `off` and exits when it closes. Ask.qml also watches `~/.config/omarchy/defaults/agent` with a FileView that restarts the helper. Both catch a change of the Omarchy default agent, which no Nixi settings event announces.
+  - Observed records stay held until settled, so a failed send is retried even after `last` moves on.
+  - A send that succeeded but whose record write failed is recorded on the next poll and never resent by that process.
+  - The attempt count is kept in the record (`tries`, counted before each send), so 3 attempts hold across helpers and restarts.
+  - The first run also records a watch already past its grace as stale.
+  - `RecursionError` from parsing watch.json or the record means no record. A time too large for a float is invalid.
+  - The notifier gets `PR_SET_PDEATHSIG(SIGKILL)`, so it cannot outlive a killed helper. Step 2's kill test now kills only the helper; its harness requires the orphaned notifier to die and the count to stay 1.
+  - Step 2's disk-full test now covers a transient write failure, and expects 1 send, not 2.
+  - `trust-policy.js` also denies `~/.local/state/nixi/.watch-seen.json.*` and `//**/nixi/.watch-seen.json.*`, plus the OpenCode key `*nixi/.watch-seen.json.*`. These cover nixi_safeio's temp name, `.watch-seen.json.<hex>.tmp`, and only add denies.
+  - Residual, not covered by O2's wording: if the record write keeps failing until the helper restarts, the replacement repeats that one notification (see the r1 F5 triage).
 
 ## Evidence
 - 1: `python3 -B tools/test_nixi.py` → all checks passed (the watch helper's gate and reading case ok)

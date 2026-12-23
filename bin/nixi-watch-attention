@@ -15,6 +15,7 @@ build has `watch`. Settings are resolved exactly as the bridge resolves them.
     nixi-watch-attention          run (JSON lines on stdout, commands on stdin)
     nixi-watch-attention --gate   print true or false, read only the settings
 """
+import ctypes
 import fcntl
 import json
 import math
@@ -96,13 +97,25 @@ def _read_settings(path):
         raise Unsafe(path) from e
     finally:
         os.close(fd)
-    if data is None:
+    if data is None or data.startswith(b"\xef\xbb\xbf"):
+        # A BOM: Node's JSON.parse rejects it, QML's text decoding may not. Fail closed rather than guess.
         raise Unsafe(path)
     try:
-        value = json.loads(data)
-    except (ValueError, UnicodeDecodeError):
+        value = _bridge_json(data)
+    except ValueError:
         return {}
+    except RecursionError as e:
+        raise Unsafe(path) from e
     return value if isinstance(value, dict) else {}
+
+
+def _no_constant(name):
+    raise ValueError("not JSON: " + name)
+
+
+def _bridge_json(data):
+    """JSON as readFile(..., "utf8") + JSON.parse read it: bad UTF-8 becomes U+FFFD, NaN and Infinity are errors."""
+    return json.loads(data.decode("utf-8", "replace"), parse_constant=_no_constant)
 
 
 def _read_text(path):
@@ -133,7 +146,7 @@ def mirror_command(env):
         return None
     try:
         command = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if isinstance(command, list) and command and all(isinstance(p, str) and p for p in command):
         return command
@@ -166,6 +179,15 @@ def gate(env):
     """True only where the bridge would attach ai-mirror (bridge/trust-policy.js trustPolicy), resolved as
     bridge.js and Ask.qml resolve it. An empty agent with no Omarchy default is off: the bridge would fall
     back to the first startable adapter, so this can under-notify, never over-read."""
+    if not settings_gate(env):
+        return False
+    command = mirror_command(env)
+    return command is not None and _has_watch(command, env)
+
+
+def settings_gate(env):
+    """The settings half of gate(): cheap enough to re-check on every poll, which catches a change no Nixi
+    settings event announces (the Omarchy default agent)."""
     home = env.get("HOME") or ""
     if not os.path.isabs(home):
         return False
@@ -177,9 +199,15 @@ def gate(env):
         trust = local["trust"] if "trust" in local else shared.get("trust")
         if trust != "mechanic":                     # resolveTrust: anything else is Guide
             return False
-        # Ask.qml tests the local key's presence; String(x || "") turns null into "".
+        # Ask.qml tests the local key's presence and passes String(x || ""): a falsy value means "no choice",
+        # any other non-string becomes text such as "true" that resolveHarness rejects -- so off, never the default.
         agent = local["agent"] if "agent" in local else shared.get("agent")
-        agent = (agent if isinstance(agent, str) else "").strip()
+        if agent is None or agent is False or agent == "" or (type(agent) in (int, float) and agent == 0):
+            agent = ""
+        elif isinstance(agent, str):
+            agent = agent.strip()
+        else:
+            return False
         if not agent:
             agent = _read_text(os.path.join(cfg, "defaults", "agent"))
     except Unsafe:
@@ -191,8 +219,7 @@ def gate(env):
         enabled = local["desktopAgents"]
         if not isinstance(enabled, list) or "ai-mirror" not in enabled:
             return False
-    command = mirror_command(env)
-    return command is not None and _has_watch(command, env)
+    return True
 
 
 def read_watch(runtime):
@@ -218,7 +245,7 @@ def read_watch(runtime):
             return None
         data = _read_capped(fds[-1], WATCH_CAP)
         return None if data is None else json.loads(data)
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError):   # nesting is not bounded by the cap
         return None
     finally:
         for fd in fds:
@@ -226,7 +253,12 @@ def read_watch(runtime):
 
 
 def _time(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:                      # an integer too large for a float
+        return False
 
 
 def _common(raw):
@@ -318,17 +350,35 @@ def load_state(dfd):
         os.close(fd)
     try:
         value = json.loads(data) if data is not None else None
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
         return None
     if (not isinstance(value, dict) or value.get("seeded") is not True
             or not _ids(value.get("seen")) or not _ids(value.get("stale"))):
         return None
-    return {"seen": value["seen"], "stale": value["stale"]}
+    tries = value.get("tries")
+    if not (isinstance(tries, dict) and _ids(list(tries)) and all(
+            type(n) is int and 0 < n <= ATTEMPTS for n in tries.values())):
+        tries = {}
+    return {"seen": value["seen"], "stale": value["stale"], "tries": tries}
 
 
 def save_state(dfd, state):
-    data = {"seeded": True, "seen": state["seen"][-KEEP:], "stale": state["stale"][-KEEP:]}
+    tries = dict(list(state["tries"].items())[-KEEP:])
+    data = {"seeded": True, "seen": state["seen"][-KEEP:], "stale": state["stale"][-KEEP:], "tries": tries}
     _write(dfd, STATE_NAME, json.dumps(data).encode(), 0o600)
+
+
+_LIBC = ctypes.CDLL(None, use_errno=True)
+PR_SET_PDEATHSIG = 1
+
+
+def _die_with(parent):
+    """A notifier must not outlive its helper: a replacement helper would send the same id again (#266 r1 F6)."""
+    def preexec():
+        _LIBC.prctl(PR_SET_PDEATHSIG, 9, 0, 0, 0)    # SIGKILL when the helper dies
+        if os.getppid() != parent:                   # it already died before prctl took effect
+            os._exit(1)
+    return preexec
 
 
 class Tracker:
@@ -342,7 +392,8 @@ class Tracker:
         self.seeded = False
         self.known = set()        # ended ids settled in this process: no lock needed for them again
         self.stale_known = set()  # watching ids already recorded as stale
-        self.attempts = {}
+        self.held = {}            # id -> (record, where): observed, not yet settled, kept even after the file moves on
+        self.sent = set()         # sent by this process but not yet recorded: record it, never send it again
         self.watching = None      # (id, when it was last seen watching)
         self.closing = None       # (candidate id, T) after an exited
         self.last_status = None
@@ -351,7 +402,8 @@ class Tracker:
     def _run_notify(self, argv):
         try:
             return subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL, env=self.env, timeout=10).returncode == 0
+                                  stderr=subprocess.DEVNULL, env=self.env, timeout=10,
+                                  preexec_fn=_die_with(os.getpid())).returncode == 0
         except (OSError, subprocess.SubprocessError):
             return False
 
@@ -385,10 +437,12 @@ class Tracker:
         if line != self.last_status:
             emit(self.out, line)
             self.last_status = line
-        pending = [(rec, where) for rec, where in ((last, "last"), (top, "top")) if rec and (
+        current = [(rec, where) for rec, where in ((last, "last"), (top, "top")) if rec and (
             (rec["phase"] == "ended" and rec["id"] not in self.known)
             or (rec["phase"] == "watching" and now > rec["expires_at"] + STALE_AFTER
                 and rec["id"] not in self.stale_known))]
+        ids = {rec["id"] for rec, _ in current}
+        pending = [held for rid, held in self.held.items() if rid not in ids and rid not in self.known] + current
         closing = self._closing_record(top, last, now)
         if self.seeded and not pending and closing is None:
             return
@@ -419,13 +473,33 @@ class Tracker:
     def _save(self, dfd, state):
         try:
             save_state(dfd, state)
+            return True
         except OSError:
             self._diagnose("the watch record could not be saved", once=True)
+            return False
 
-    def _send(self, rec, summary, body):
-        """One attempt. True once the id is settled: sent, or given up after ATTEMPTS."""
-        n = self.attempts[rec["id"]] = self.attempts.get(rec["id"], 0) + 1
+    def _settled(self, dfd, state, rec, where):
+        """Record rec's id as seen. Until that write lands the id stays held, so a later poll retries the write."""
+        rid = rec["id"]
+        if rid not in state["seen"]:
+            state["seen"].append(rid)
+        state["tries"].pop(rid, None)
+        if self._save(dfd, state):
+            self.known.add(rid)
+            self.held.pop(rid, None)
+            self.sent.discard(rid)
+        else:
+            self.held[rid] = (rec, where)
+
+    def _send(self, dfd, state, rec, summary, body):
+        """One attempt, counted in the record before it is made, so the budget holds across helpers and
+        restarts. True once the id is done: sent, or given up after ATTEMPTS."""
+        rid = rec["id"]
+        n = state["tries"].get(rid, 0) + 1
+        state["tries"][rid] = n
+        self._save(dfd, state)
         if self.notify(notify_argv(self.notify_cmd, summary, body)):
+            self.sent.add(rid)
             return True
         if n >= ATTEMPTS:
             self._diagnose("a watch notification could not be sent")
@@ -435,11 +509,14 @@ class Tracker:
     def _settle(self, dfd, top, last, pending, closing):
         state = load_state(dfd)
         if state is None:
-            # First run: every ended id present now is history, recorded without a notification.
+            # First run: every ended id present now is history, recorded without a notification, and a watch
+            # already past its grace is stale, so its made-up ending stays silent too.
             ids = [rec["id"] for rec in (top, last) if rec and rec["phase"] == "ended"]
-            self._save(dfd, {"seen": ids, "stale": []})
-            self.known.update(ids)
-            self.seeded = True
+            stale = [rec["id"] for rec, _ in pending if rec["phase"] == "watching"]
+            if self._save(dfd, {"seen": ids, "stale": stale, "tries": {}}):
+                self.known.update(ids)
+                self.stale_known.update(stale)
+                self.seeded = True
             return
         self.seeded = True
         seen, stale = state["seen"], state["stale"]
@@ -447,6 +524,7 @@ class Tracker:
             rid = rec["id"]
             if rid in seen:
                 self.known.add(rid)
+                self.held.pop(rid, None)
             elif rec["phase"] == "watching":
                 if rid not in stale:
                     stale.append(rid)
@@ -454,19 +532,15 @@ class Tracker:
                 self.stale_known.add(rid)
             elif rec["result"] == "cancelled":
                 self.known.add(rid)                     # silent; a closing notice is decided below
-            elif where == "last" and rid in stale:
-                seen.append(rid)                        # a stale watch's made-up ending stays silent
-                self._save(dfd, state)
-                self.known.add(rid)
-            elif self._send(rec, *notification_for(rec["kind"], rec["result"])):
-                seen.append(rid)                        # only after the send: a crash here can repeat it once
-                self.known.add(rid)
-                self._save(dfd, state)
+            elif (where == "last" and rid in stale) or rid in self.sent:
+                self._settled(dfd, state, rec, where)   # silent: a stale watch's made-up ending, or already sent
+            elif self._send(dfd, state, rec, *notification_for(rec["kind"], rec["result"])):
+                self._settled(dfd, state, rec, where)   # only after the send: a crash here can repeat it once
+            else:
+                self.held[rid] = (rec, where)           # retried on the next poll, whatever the file shows then
         if closing is not None:
-            if closing["id"] in seen or self._send(closing, CLOSING, BODY):
-                if closing["id"] not in seen:
-                    seen.append(closing["id"])
-                    self._save(dfd, state)
+            if closing["id"] in seen or closing["id"] in self.sent or self._send(dfd, state, closing, CLOSING, BODY):
+                self._settled(dfd, state, closing, "top")
                 self.closing = None
 
     def command(self, msg):
@@ -508,6 +582,9 @@ def run(env, out, fd=None, interval=1.0):
                 except ValueError:
                     pass
         if time.monotonic() >= due:
+            if not settings_gate(env):
+                emit(out, {"type": "off"})
+                return 0
             tracker.poll()
             due = time.monotonic() + interval
 

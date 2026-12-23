@@ -1496,10 +1496,15 @@ def wait_pid():
 
 first = start()
 fake = wait_pid()
+# Only the helper is killed, as a shell restart or crash would: its blocked notifier must not outlive it.
 first.kill()
 first.wait()
-os.kill(fake, signal.SIGKILL)
-os.waitpid(fake, 0)
+alive = True
+for _ in range(60):
+    if os.waitpid(fake, os.WNOHANG)[0] == fake:
+        alive = False
+        break
+    time.sleep(0.05)
 os.unlink(pidf)
 os.unlink(os.path.join(rig, "block"))
 second = start()
@@ -1508,6 +1513,11 @@ for _ in range(120):
         break
     time.sleep(0.05)
 time.sleep(2.5)
+if alive:
+    # The orphaned notifier survived: let it finish, as a slow notification daemon eventually would.
+    with open(os.path.join(rig, "fifo"), "w") as f:
+        f.write("go\n")
+    os.waitpid(fake, 0)
 second.stdin.close()
 second.wait(timeout=5)
 print(len(open(calls).read().splitlines()) if os.path.exists(calls) else 0)
@@ -1829,24 +1839,28 @@ def test_watch_attention_record():
             st = json.load(open(_watch_state_path(env)))
             assert st["seeded"] is True and _wid(3) in st["seen"], st
 
-        # The accepted duplicate window: the send succeeds, the state write fails, and a new helper repeats it once.
+        # A state write that fails once after a successful send is retried, not resent (r1 F5).
         fresh()
         _watch_put(env, _ended(4, "confirmed"))
-        real_save, all_sent = m.save_state, []
+        real_save, all_sent, failures = m.save_state, [], [1]
 
-        def broken(*a, **kw):
-            raise OSError("disk full")
-        m.save_state = broken
+        def flaky(dfd, state):
+            if failures and _wid(4) in state["seen"]:      # the write that records the send
+                failures.pop()
+                raise OSError("disk full")
+            return real_save(dfd, state)
+        m.save_state = flaky
         try:
             t, _, out = tracker(sent=all_sent)
             t.poll()
             t.poll()
         finally:
             m.save_state = real_save
+        assert _wid(4) in json.load(open(_watch_state_path(env)))["seen"], "the failed write was retried"
         t, _, out = tracker(sent=all_sent)
         t.poll()
         t.poll()
-        assert len(all_sent) == 2, "the documented O2 exception: exactly 2 sends, got %d" % len(all_sent)
+        assert len(all_sent) == 1, "a transient write failure must not repeat the notification: %d" % len(all_sent)
 
         # Stale: running turns false at expires_at; no call through +10; past +10 silent, also later in last.
         fresh()
@@ -1966,6 +1980,12 @@ def test_watch_attention_card():
     assert "restartWatch()" in _block(failed, 0), "a restart from onLoadFailed"
     assert "restartWatch()" in _block(settings, settings.index("onLoaded")), "a restart from onLoaded"
     assert "watchManager = root" in _block(ask, ask.index("function createConversation"))
+    # The Omarchy default agent is a gate input too (diff review r1 F3): its changes restart the helper.
+    assert "id: defaultAgentFile" in ask, "the Omarchy default agent is not watched"
+    agent_file = _block(ask, ask.index("id: defaultAgentFile") - 20)
+    assert "/.config/omarchy/defaults/agent" in agent_file and "watchChanges: true" in agent_file, agent_file
+    for handler in ("onLoaded", "onLoadFailed"):
+        assert "restartWatch()" in agent_file[agent_file.index(handler):].split("\n")[0], handler
     # The card: the manager hears about an agent exit even when the card is closed.
     agent = _block(card, card.index("id: agent") - 20)
     on_exit = _block(agent, agent.index("onExited"))
@@ -2015,6 +2035,137 @@ def test_watch_attention_docs():
     for part in ("30 minutes", "Cancel", "Guide"):
         assert part in para, "README's paragraph lacks %r" % part
     print("  ok  the briefs and README describe the watch, its limit and how to stop it")
+
+
+def test_watch_attention_review_r1():
+    """#266 diff review r1: each case fails on the helper as committed in 7293840."""
+    import io
+    env, saved, rig = _watch_rig()
+    procs = []
+    try:
+        m = load("nixi_watch_attention", "bin/nixi-watch-attention")
+        cfg = os.path.join(env["HOME"], ".config", "omarchy")
+        os.makedirs(os.path.join(cfg, "defaults"), exist_ok=True)
+        local, default = os.path.join(cfg, "nixi.json"), os.path.join(cfg, "defaults", "agent")
+
+        def settings(raw, agent=None):
+            with open(local, "wb") as f:
+                f.write(raw if isinstance(raw, bytes) else raw.encode())
+            if agent is None:
+                if os.path.exists(default):
+                    os.unlink(default)
+            else:
+                with open(default, "w") as f:
+                    f.write(agent + "\n")
+
+        # F1: the bridge's JSON.parse rejects a BOM and NaN, so its local settings are {} and trust is Guide.
+        settings(b'\xef\xbb\xbf{"trust": "mechanic"}', "claude")
+        assert m.gate(env) is False, "F1: a BOM-prefixed local file must not open the gate"
+        settings('{"trust": "mechanic", "agent": "claude", "pad": NaN}')
+        assert m.gate(env) is False, "F1: NaN is not JSON to the bridge"
+        # Ask.qml's QML text decoding may read past a BOM that Node rejects, and pick a local agent the bridge
+        # never saw: a BOM fails closed even where shared trust and the default would open the gate.
+        shared = os.path.join(cfg, "nixi-shared.json")
+        with open(shared, "w") as f:
+            f.write('{"trust": "mechanic"}')
+        settings(b'\xef\xbb\xbf{"agent": "codex"}', "claude")
+        try:
+            assert m.gate(env) is False, "F1: a BOM-prefixed local file fails closed"
+        finally:
+            os.unlink(shared)
+        # F2: Ask.qml turns agent true into "true", which resolveHarness rejects.
+        for value in ("true", "5", '{"a": 1}'):
+            settings('{"trust": "mechanic", "agent": %s}' % value, "claude")
+            assert m.gate(env) is False, "F2: agent %s must not fall back to the default" % value
+        for value in ("false", "0", '""', "null"):
+            settings('{"trust": "mechanic", "agent": %s}' % value, "claude")
+            assert m.gate(env) is True, "F2: a falsy agent %s still means the default" % value
+
+        # F9: a nesting error from the parser gives no record, no gate and a first run, never an exception.
+        real_loads = m.json.loads
+
+        def deep(*a, **kw):
+            raise RecursionError("maximum recursion depth exceeded")
+        _watch_put(env, _ended(1, "confirmed"))
+        settings('{"trust": "mechanic", "agent": "claude"}')
+        m.json.loads = deep
+        try:
+            got = []
+            for fn in (lambda: m.read_watch(env["XDG_RUNTIME_DIR"]), lambda: m.gate(env)):
+                try:
+                    got.append(fn())
+                except RecursionError:
+                    got.append("raised")
+        finally:
+            m.json.loads = real_loads
+        assert got == [None, False], "F9: %r" % got
+        # F10: an integer too large for a float is a bad time, not a crash.
+        try:
+            top, _ = m.parse_record(_ended(1, "confirmed", ended_at=10 ** 400))
+        except OverflowError:
+            top = "raised"
+        assert top is None, "F10: %r" % top
+
+        clock = [1000.0]
+
+        def tracker(results, sent):
+            def notify(argv):
+                sent.append(argv)
+                return results.pop(0) if results else True
+            return m.Tracker(env, io.StringIO(), now=lambda: clock[0], notify=notify)
+
+        def fresh():
+            _watch_put(env, None)
+            _watch_seed(env)
+
+        # F4: a result first seen in last whose send fails is retried after last moves on.
+        fresh()
+        _watch_put(env, _watching(9, last=_as_last(_ended(1, "confirmed"))))
+        sent = []
+        t = tracker([False], sent)
+        t.poll()
+        _watch_put(env, _watching(9, last=_as_last(_ended(2, "not_confirmed"))))
+        t.poll()
+        t.poll()
+        seen = json.load(open(_watch_state_path(env)))["seen"]
+        assert len(sent) == 3 and _wid(1) in seen and _wid(2) in seen, "F4: %d sends, seen %r" % (len(sent), seen)
+
+        # F7: three attempts in all, across helpers and restarts.
+        fresh()
+        _watch_put(env, _ended(3, "confirmed"))
+        sent = []
+        a, b = tracker([False] * 9, sent), tracker([False] * 9, sent)
+        for t in (a, b, a, b, a, tracker([False] * 9, sent)):
+            t.poll()
+        assert len(sent) == 3, "F7: %d attempts" % len(sent)
+        assert _wid(3) in json.load(open(_watch_state_path(env)))["seen"]
+
+        # F8: a watch already stale on the first run is recorded, so its made-up ending stays silent.
+        _watch_put(env, _watching(4, expires_at=1000.0))
+        os.unlink(_watch_state_path(env))
+        clock[0] = 1020.0
+        sent = []
+        t = tracker([], sent)
+        t.poll()
+        _watch_put(env, _watching(5, last=_as_last(_ended(4, "not_confirmed", ended_at=1000.0))))
+        tracker([], sent).poll()
+        assert sent == [], "F8: %r" % sent
+
+        # F3: the Omarchy default agent changes under a running helper: it turns off by itself.
+        _watch_put(env, None)
+        _watch_seed(env)
+        settings('{"trust": "mechanic"}', "claude")
+        procs.append(_watch_start(env, rig, "f3"))
+        out = os.path.join(rig, "out-f3")
+        assert _watch_wait(lambda: '"watch"' in open(out).read()), "F3: the helper did not start"
+        with open(default, "w") as f:
+            f.write("codex\n")
+        assert _watch_wait(lambda: procs[0].poll() is not None, 5.0), "F3: the helper kept running under codex"
+        assert {"type": "off"} in [json.loads(x) for x in open(out).read().splitlines()]
+    finally:
+        _watch_rig_done(env, saved, rig, procs)
+    print("  ok  diff review r1: bridge JSON and agent semantics, retained retries, a shared attempt budget, "
+          "first-run stale, parser errors, huge times, and a gate re-checked while running")
 
 
 if __name__ == "__main__":

@@ -118,6 +118,7 @@ function opencodeRules() {
       ...Object.fromEntries(opencodePathDenies(EXEC_WRITE_PATHS).map((p) => [p, "deny"])),
       "*nixi/always.json": "deny", "*nixi/always.json.*": "deny",  // remembered approvals (#114)
       "*nixi/watch-seen.json": "deny", "*nixi/watch-seen.json.*": "deny",  // the watch record (#266)
+      "*nixi/.watch-seen.json.*": "deny",                                   // and its temp file
     },
     grep: "ask",
     glob: "ask",
@@ -237,6 +238,9 @@ export const EXEC_WRITE_PATHS = [
   "//**/nixi/watch-seen.json",
   "~/.local/state/nixi/watch-seen.json.*",
   "//**/nixi/watch-seen.json.*",
+  // ...and nixi_safeio's temp file, .watch-seen.json.<hex>.tmp, which becomes the record on rename.
+  "~/.local/state/nixi/.watch-seen.json.*",
+  "//**/nixi/.watch-seen.json.*",
 ];
 
 export const OPENCODE_PERMISSIONS = opencodeRules();

@@ -14,6 +14,14 @@ import { resolveDesktopAgents, resolveTrust, trustPolicy } from "./trust-policy.
 const helper = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "nixi-watch-attention");
 const OVERSIZED = 70 * 1024;
 
+// What bridge.js and Ask.qml make of a raw settings file: JSON.parse, or {} when it throws.
+function parsed(raw) {
+  try {
+    const value = JSON.parse(raw);
+    return value && typeof value === "object" ? value : {};
+  } catch { return {}; }
+}
+
 function bridgeSays(home, local, shared, mirror, adapters) {
   // Ask.qml: the local key when present (String(x || "")), else the shared one; the bridge sees it as NIXI_AGENT.
   const selection = String(("agent" in local ? local.agent : shared.agent) || "");
@@ -39,11 +47,12 @@ function helperSays(home, mirror) {
   return r.stdout === "true\n";
 }
 
-function scene(root, n, { local, shared, defaultAgent, oversized }) {
+function scene(root, n, { local, localRaw, shared, defaultAgent, oversized }) {
   const home = join(root, `home-${n}`);
   const cfg = join(home, ".config", "omarchy");
   mkdirSync(join(cfg, "defaults"), { recursive: true });
-  if (local !== undefined) {
+  if (localRaw !== undefined) writeFileSync(join(cfg, "nixi.json"), localRaw);
+  else if (local !== undefined) {
     const text = JSON.stringify(oversized ? { ...local, pad: "x".repeat(OVERSIZED) } : local);
     writeFileSync(join(cfg, "nixi.json"), text);
   }
@@ -77,6 +86,20 @@ const fixtures = [
   ["oversized local guide over shared mechanic", { local: { trust: "guide", agent: "claude" },
     shared: { trust: "mechanic", agent: "claude" }, oversized: true }, "oversized"],
 ];
+// Raw files whose meaning depends on the parser (diff review r1 F1, F2). The objects above are all JSON.stringify'd.
+for (const [name, raw, allowed] of [
+  ["NaN in local", '{"trust": "mechanic", "agent": "claude", "pad": NaN}'],
+  ["Infinity in local", '{"trust": "mechanic", "agent": "claude", "pad": Infinity}'],
+  ["agent true", '{"trust": "mechanic", "agent": true}'],
+  ["agent 5", '{"trust": "mechanic", "agent": 5}'],
+  ["agent object", '{"trust": "mechanic", "agent": {"a": 1}}'],
+  ["agent false", '{"trust": "mechanic", "agent": false}'],
+  ["agent 0", '{"trust": "mechanic", "agent": 0}'],
+  ["trailing comma", '{"trust": "mechanic", "agent": "claude",}'],
+  // QML's text decoding and Node's may disagree on a BOM; the helper fails closed.
+  ["BOM before local mechanic", '\ufeff{"trust": "mechanic", "agent": "claude"}', "ambiguous BOM"],
+  ["BOM before local guide", '\ufeff{"trust": "guide", "agent": "claude"}', "ambiguous BOM"],
+]) fixtures.push([name, { localRaw: raw, shared: { trust: "guide" }, defaultAgent: "claude" }, allowed]);
 // Every agent, level and desktopAgents value never-laxer pins (testing/never-laxer-cases.js).
 for (const agent of ["claude", "codex", "opencode", "unknown-agent"])
   for (const trust of ["guide", "mechanic"])
@@ -96,7 +119,7 @@ test("the watch helper's gate is never wider than the bridge's own ai-mirror att
   let compared = 0;
   fixtures.forEach(([name, files, allowed, adapters = {}], n) => {
     const home = scene(root, n, files);
-    const local = files.local || {};
+    const local = files.localRaw !== undefined ? parsed(files.localRaw) : files.local || {};
     const shared = files.shared || {};
     const expected = bridgeSays(home, local, shared, mirror, adapters);
     const actual = helperSays(home, mirror);

@@ -202,6 +202,17 @@ Item {
     }
   }
 
+  // The helper also turns itself off when the default stops being Claude; this brings it back when it changes again.
+  FileView {
+    id: defaultAgentFile
+    path: Quickshell.env("HOME") + "/.config/omarchy/defaults/agent"
+    watchChanges: true
+    printErrors: false
+    onLoaded: root.restartWatch()
+    onLoadFailed: root.restartWatch()
+    onFileChanged: reload()
+  }
+
   Timer {
     id: watchRetry
     repeat: false
