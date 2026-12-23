@@ -41,8 +41,8 @@ The companion half, the wiring and the notification takeover, is nixoarchy-snowf
   (the time limit ai-mirror reports, at most 30 minutes), and how to stop it.
 - **O2.** For every ended watch record with a notifying result that Nixi first observes after it has started
   tracking, the owner gets one desktop notification (up to 3 send attempts, then a diagnostic). Never more than one is
-  sent per `id`, except when a helper is killed between a successful send and writing its record, which can repeat
-  that one notification. Records already ended when tracking starts are recorded silently. This holds whether the record is at the top level of `watch.json` or only in `last`, and
+  sent per `id`, except when a helper is killed, or its record cannot be written, between a successful send and writing its
+  record, which can repeat that one notification. Records already ended when tracking starts are recorded silently. This holds whether the record is at the top level of `watch.json` or only in `last`, and
   across a restart of the card or of whatever reads the file. Known limit: the file holds only the current record
   and one `last`, so a watch that starts and ends entirely between two reads can be missed.
 - **O3.** The notification shows only the watch's kind and result, mapped from ai-mirror's closed lists (for
@@ -122,4 +122,4 @@ The companion half, the wiring and the notification takeover, is nixoarchy-snowf
 
 **Decided** (2026-12-23, under the owner's pre-approval, which takes the recommendations): 1. the card reads `watch.json` and keeps the once-per-id record on disk; 2. notify for watches any agent starts; 3. every result notifies except `cancelled`; 4. when a conversation ends and the watch running at that moment ends `cancelled` within a few seconds, send one notice that its conversation closed. The notice comes just after the close, with no tracking of which conversation started the watch; 5. a cancel button in the card runs the pinned `ai-mirror watch cancel`, plus the kill switch.
 
-**Amended** 2026-12-23, after the spec review (Codex, findings F3 and F4): O2 now promises one notification for every ended record observed, and states the limit for watches that end between reads. Decided item 4 is now a notice sent just after the conversation closes. Amended again 2026-12-23, after the plan review (Codex, F2): O2 names the one crash window that can repeat a notification. Amended a third time, 2026-12-23, after plan review round 2 (Codex, R2-F6): O2 covers notifying results first observed after tracking starts, with up to 3 send attempts.
+**Amended** 2026-12-23, after the diff review (Codex r1 F5): O2's one exception also covers a record that cannot be written between a successful send and the write. Earlier **amended** 2026-12-23, after the spec review (Codex, findings F3 and F4): O2 now promises one notification for every ended record observed, and states the limit for watches that end between reads. Decided item 4 is now a notice sent just after the conversation closes. Amended again 2026-12-23, after the plan review (Codex, F2): O2 names the one crash window that can repeat a notification. Amended a third time, 2026-12-23, after plan review round 2 (Codex, R2-F6): O2 covers notifying results first observed after tracking starts, with up to 3 send attempts.
