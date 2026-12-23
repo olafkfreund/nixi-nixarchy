@@ -1,15 +1,23 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { setTimeout as wait } from "node:timers/promises";
 import { runBridge } from "./testing/run-bridge.js";
+import { makeFakeOmarchy } from "./testing/fake-omarchy.js";
 
 const pin = "/nix/store/test-249-private-command/bin/mirror";
 const env = { NIXI_AI_MIRROR_COMMAND: JSON.stringify([pin]) };
 const settings = { trust: "mechanic" };
 const mirror = ["ai-mirror"];
-const diagnostic = "Desktop agent changes apply to your next conversation.";
+const diagnostic = "Desktop agent changes apply to your next conversation; switching Omarchy off stops it at once.";
+// #249: a fake Omarchy tree; its path must never leave the bridge in an event.
+const omarchyTree = makeFakeOmarchy(mkdtempSync(join(tmpdir(), "nixi-249-private-tree-")));
+const both = { ...env, NIXI_OMARCHY_AGENT_PATH: omarchyTree };
+const OMARCHY_RULES = ["Bash(*omarchy agent*)", "Bash(*omarchy-agent-*)", "Bash(*omarchy_computer*)", "mcp__omarchy"];
+const permissions = run => run.agent.find(e => e.method === "newSession").meta.claudeCode.options.settings.permissions;
 const file = home => join(home, ".config/omarchy/nixi.json");
 const servers = run => run.agent.find(e => e.method === "newSession").mcpServers;
 const ready = run => run.events.find(e => e.type === "ready").desktopAgents;
@@ -59,7 +67,7 @@ test("following a malformed stored selection disables it for the next conversati
   }] });
 });
 
-test("selecting an uninstalled backend persists an empty list", async () => {
+test("selecting omarchy when it is not installed persists an empty list", async () => {
   const run = await runBridge({ env, settings, messages: [async ({ send, until }) => {
     send({ type: "desktopAgents", enabled: ["omarchy"] });
     assert.equal((await until(ack, "desktop ack")).ok, true);
@@ -101,3 +109,40 @@ test("a desktopAgents message while the session is starting is refused and chang
   assert.equal(run.settingsAfter.desktopAgents, undefined);
 });
 
+test("ready reports omarchy installed from a pinned tree, and never emits the tree's path (#249)", async () => {
+  const run = await runBridge({ env: both, settings });
+  assert.deepEqual(ready(run), { installed: ["ai-mirror", "omarchy"], enabled: mirror });
+  assert.ok(!JSON.stringify(run.events).includes(omarchyTree));
+  assert.ok(!JSON.stringify(run.events).includes("private-tree"));
+});
+
+test("selecting omarchy when it is installed keeps it (#249)", async () => {
+  const run = await runBridge({ env: both, settings, messages: [async ({ send, until }) => {
+    send({ type: "desktopAgents", enabled: ["omarchy"] });
+    assert.deepEqual((await until(ack, "desktop ack")).desktopAgents, { installed: ["ai-mirror", "omarchy"], enabled: ["omarchy"] });
+  }] });
+  assert.deepEqual(run.settingsAfter.desktopAgents, ["omarchy"]);
+});
+
+test("omarchy turned on attaches its server and asks for its rules from the next session (#249)", async () => {
+  const first = await runBridge({ env: both, settings, messages: [async ({ send, until }) => {
+    send({ type: "desktopAgents", enabled: ["omarchy"] });
+    assert.equal((await until(ack, "desktop ack")).ok, true);
+  }] });
+  // The running session keeps what it started with: the mirror, and the Omarchy rules denied.
+  assert.deepEqual(servers(first).map(s => s.name), ["ai-mirror"]);
+  for (const rule of OMARCHY_RULES) assert.ok(permissions(first).deny.includes(rule), `first denies ${rule}`);
+  assert.ok(!JSON.stringify(first.events).includes(omarchyTree));
+
+  const second = await runBridge({ env: both, settings: first.settingsAfter });
+  assert.deepEqual(servers(second), [{
+    name: "omarchy", command: process.execPath,
+    args: [join(dirname(fileURLToPath(import.meta.url)), "omarchy-mcp.js")],
+    env: [{ name: "NIXI_OMARCHY_AGENT_PATH", value: omarchyTree }],
+  }]);
+  for (const rule of OMARCHY_RULES) {
+    assert.ok(permissions(second).ask.includes(rule), `second asks ${rule}`);
+    assert.ok(!permissions(second).deny.includes(rule), `second does not deny ${rule}`);
+  }
+  assert.ok(!JSON.stringify(second.events).includes(omarchyTree));
+});

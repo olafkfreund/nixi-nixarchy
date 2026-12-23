@@ -1,5 +1,5 @@
 import { readFileSync, accessSync, statSync, constants } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 const AGENTS = ["claude", "codex", "opencode"];
 
@@ -146,6 +146,26 @@ export function resolveAiMirror(env = process.env) {
   return command;
 }
 
+// Omarchy's agent tools (#249): nix/package.nix pins the Omarchy tree with --set
+// (or --unset), never --set-default. Both launchers must be executable regular
+// files: a bad pin fails here, not when the adapter spawns it.
+export function resolveOmarchyAgent(env = process.env) {
+  const path = String(env.NIXI_OMARCHY_AGENT_PATH || "").trim();
+  if (!path) return null;
+  if (!isAbsolute(path)) throw new Error("NIXI_OMARCHY_AGENT_PATH must be an absolute path");
+  for (const name of ["omarchy-agent-computer", "omarchy-agent-browser"]) {
+    const file = join(path, "bin", name);
+    try {
+      if (!statSync(file).isFile()) throw new Error("not a regular file");
+      accessSync(file, constants.X_OK);
+    } catch {
+      throw new Error(`NIXI_OMARCHY_AGENT_PATH must name an Omarchy tree with an executable bin/${name}`);
+    }
+  }
+  return { path };
+}
+
 export function installedDesktopAgents(env = process.env) {
-  return resolveAiMirror(env) ? ["ai-mirror"] : [];
+  return [["ai-mirror", resolveAiMirror], ["omarchy", resolveOmarchyAgent]]
+    .filter(([, resolve]) => resolve(env)).map(([name]) => name);
 }
