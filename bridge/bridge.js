@@ -20,7 +20,8 @@ import { resolveDesktopAgents, resolveTrust, trustPolicy, claudePermissions, ope
 import { leanOptions } from "./lean.js";
 import { isClickOnly, isGogSend, isWhatsapp, herdrWriteDetail, gogSendDetail, isOmarchyAgent, omarchyScreenVerb, omarchyVerb } from "./send-policy.js";
 import { desktopAgentOf } from "./desktop-tool.js";
-import { admitDecision, createBroker, serveBroker } from "./grant-broker.js";
+import { admitDecision, createBroker, grantCard, serveBroker } from "./grant-broker.js";
+import { createRunner, launcherEnv } from "./omarchy-runner.js";
 import { createAlways, isChained, keyOf, rememberable, storePath } from "./always.js";
 import { permissionDetail } from "./permission-detail.js";
 import { createChanges } from "./changes.js";
@@ -255,6 +256,7 @@ async function followOnce() {
     if (nextTrust === "guide") {
       leavingMechanic++;                       // bites on receipt, as a switch from the card does (#106)
       cancelAllPendingPermissions();
+      revokeAll("Guide");
       try {
         if (connection && sessionId) await applyTrustMode("guide");
         trust = "guide";
@@ -526,11 +528,52 @@ let permissionSequence = 0;
 let sessionId = null;
 let connection = null;
 let turnRunning = false;
-// #251: the grant broker, its socket, and the turn counters its admission reads (step 4 moves them).
+// #251: the grant broker, its socket, the launcher runner, and the turn binding.
 let broker = null;
 let grantServer = null;
-let turn = 0;
-let stoppedThrough = 0;
+let runner = null;
+let turn = 0;                      // incremented at each prompt
+let stoppedThrough = 0;            // monotonic: every Stop raises it to the current turn
+let turnEnded = Promise.resolve(); // settles when the running prompt's finally has run
+const turnOf = new Map();          // Omarchy toolCallId -> the turn it was first reported in
+const stoppedIds = new Set();      // tombstones of pruned ids: never bound again
+const decisionOf = new Map();      // Omarchy toolCallId -> { state: pending|allowed|refused, tool }
+const bindWaiters = new Map();     // toolCallId -> wakers of bindTurn calls holding for its report
+const BIND_HOLD_MS = 1000;
+const OMARCHY_PREFIX = "mcp__omarchy__";
+const staleOmarchy = (toolCall, reqTurn) => isOmarchyCall(toolCall) && reqTurn <= stoppedThrough;
+
+// First sight only, never for a pruned id: a late report cannot re-enter an id under a later turn (r5 M-a).
+function noteOmarchyCall(id) {
+  if (typeof id !== "string" || !id || turnOf.has(id) || stoppedIds.has(id)) return;
+  turnOf.set(id, turn);
+  for (const wake of bindWaiters.get(id) ?? []) wake();
+  bindWaiters.delete(id);
+}
+
+// The turn a run belongs to, from its ACP report. Never the current turn by default: unknown is refused.
+async function bindTurn(toolUseId, tool) {
+  const refuse = why => ({ ok: false, why });
+  if (typeof toolUseId !== "string" || !toolUseId) return refuse("Nixi could not tie this call to a turn");
+  if (stoppedIds.has(toolUseId)) return refuse("this call belongs to a stopped turn");
+  if (!turnOf.has(toolUseId)) {
+    await new Promise(resolve => {
+      const timer = setTimeout(resolve, BIND_HOLD_MS);
+      const wakers = bindWaiters.get(toolUseId) ?? [];
+      wakers.push(() => { clearTimeout(timer); resolve(); });
+      bindWaiters.set(toolUseId, wakers);
+    });
+    if (stoppedIds.has(toolUseId)) return refuse("this call belongs to a stopped turn");
+    if (!turnOf.has(toolUseId)) return refuse("Nixi could not tie this call to a turn");
+  }
+  const decision = decisionOf.get(toolUseId);
+  if (decision) {
+    if (decision.tool !== tool) return refuse("this call was allowed for a different tool");
+    if (decision.state === "pending") return refuse("this call's permission is still waiting for an answer");
+    if (decision.state !== "allowed") return refuse("this call's permission was not given");
+  }
+  return { ok: true, turn: turnOf.get(toolUseId) };
+}
 // #102: opencode ends a turn on any refusal, leaving nothing on screen. Track
 // what Guide refused, to explain a turn that ends cancelled after it.
 let refusedThisTurn = "";
@@ -552,15 +595,16 @@ const changes = createChanges({
     execFile("hyprctl", args, { timeout: 5000 }, (error, stdout) => resolve({ ok: !error, stdout: String(stdout || "") }))),
 });
 
-async function guarded(toolCall, outcome, options) {
+async function guarded(toolCall, outcome, options, reqTurn) {
   // Only an allow* answer is a yes; a reject must not copy anything.
   const picked = options.find((o) => o.id === outcome.outcome.optionId);
   if (!String(picked?.kind || "").startsWith("allow")) return outcome;
-  // Every allow from every caller passes here: a switched-off Omarchy is refused at the last moment (#249).
-  if (omarchyBlocked(toolCall)) return choose(options, "reject_once");
+  // Every allow from every caller passes here: a switched-off Omarchy, or one from a stopped turn (#251), is
+  // refused at the last moment (#249).
+  if (omarchyBlocked(toolCall) || staleOmarchy(toolCall, reqTurn)) return choose(options, "reject_once");
   if (effectiveTrust() !== "mechanic" || !EDIT_KINDS.has(toolCall?.kind)) return outcome;
   for (const text of await changes.backup(toolCall)) emit({ type: "notice", text });
-  if (omarchyBlocked(toolCall)) return choose(options, "reject_once");
+  if (omarchyBlocked(toolCall) || staleOmarchy(toolCall, reqTurn)) return choose(options, "reject_once");
   return outcome;
 }
 let steeringSupported = false;
@@ -627,6 +671,7 @@ const client = {
           changes.completed(update.toolCallId).catch((error) =>
             emit({ type: "diagnostic", text: `Could not record the finished edit: ${error.message}` }));
         }
+        if (String(update._meta?.claudeCode?.toolName ?? "").startsWith(OMARCHY_PREFIX)) noteOmarchyCall(update.toolCallId);
         const desktopAgent = desktopAgentOf(update._meta?.claudeCode?.toolName, update.rawInput);
         if (desktopAgent) desktopCalls.set(update.toolCallId, desktopAgent);
         emit({
@@ -656,6 +701,15 @@ const client = {
 
   requestPermission(params) {
     armStall();
+    // #251: the request's own turn, before any await; every Omarchy fence compares it with stoppedThrough.
+    const reqTurn = turn;
+    const callId = params.toolCall?.toolCallId;
+    const omarchyTool = isOmarchyCall(params.toolCall) && typeof callId === "string" && callId;
+    if (omarchyTool) {
+      noteOmarchyCall(callId);
+      const name = String(params.toolCall?._meta?.claudeCode?.toolName ?? "");
+      decisionOf.set(callId, { state: "pending", tool: name.startsWith(OMARCHY_PREFIX) ? name.slice(OMARCHY_PREFIX.length) : name });
+    }
     const requestId = `permission-${++permissionSequence}`;
     const title = params.toolCall?.title || params.toolCall?.name || "Use a tool";
     const options = (params.options || []).map((option) => ({
@@ -668,7 +722,7 @@ const client = {
       if (await isWhatsappRead(params.toolCall, cwd)) {
         toolsInProgress.delete(params.toolCall?.toolCallId);
         emit({ type: "status", text: "Read refused: WhatsApp data" });
-        return guarded(params.toolCall, choose(options, "reject_once"), options);
+        return guarded(params.toolCall, choose(options, "reject_once"), options, reqTurn);
       }
       if (agentName === "opencode" && params.toolCall?.kind === "read") {
         try {
@@ -676,17 +730,17 @@ const client = {
           if (isSecretPath(await realpath(path))) {
             toolsInProgress.delete(params.toolCall.toolCallId);
             emit({ type: "status", text: "Read refused: secret path" });
-            return guarded(params.toolCall, choose(options, "reject_once"), options);
+            return guarded(params.toolCall, choose(options, "reject_once"), options, reqTurn);
           }
         } catch (error) {
           if (error.code !== "ENOENT") {
             toolsInProgress.delete(params.toolCall.toolCallId);
             emit({ type: "status", text: "Read refused: path could not be resolved" });
-            return guarded(params.toolCall, choose(options, "reject_once"), options);
+            return guarded(params.toolCall, choose(options, "reject_once"), options, reqTurn);
           }
           // A missing file holds no secret; it is an ordinary read below (OpenCode reports it).
         }
-        if (!askBeforeReading) return guarded(params.toolCall, choose(options, "allow_once"), options);
+        if (!askBeforeReading) return guarded(params.toolCall, choose(options, "allow_once"), options, reqTurn);
       }
       // #249: the person's own screen waits for A4's grant; a switched-off Omarchy is refused. No card either way.
       for (const [refuse, text] of [[omarchyScreenVerb, "Omarchy on your screen waits for A4's grant"], [omarchyBlocked, "Omarchy is switched off"]]) {
@@ -721,7 +775,7 @@ const client = {
       if (policy.permission === "yolo" && currentPolicy().permission === "yolo" && !clickOnly && !secret) {
         const outcome = choose(options, "allow_once");
         if (outcome.outcome.outcome === "selected") emit({ type: "status", text: `YOLO · ${title}` });
-        return guarded(params.toolCall, outcome, options);
+        return guarded(params.toolCall, outcome, options, reqTurn);
       }
       // #114: after Guide and YOLO, never before. rememberable() rechecks secrets and chaining
       // at match time, and the adapter only ever hears allow_once.
@@ -740,11 +794,11 @@ const client = {
         if (hit) {
           always.touch(agentName, cwd, command).catch(() => {});
           emit({ type: "status", text: `Remembered · ${title}` });
-          return guarded(params.toolCall, choose(options, "allow_once"), options);
+          return guarded(params.toolCall, choose(options, "allow_once"), options, reqTurn);
         }
       }
-      // An await above may have ended after a switch-off's sweep: no card for it (#249).
-      if (omarchyBlocked(params.toolCall)) {
+      // An await above may have ended after a switch-off's sweep, or a Stop: no card for it (#249, #251).
+      if (omarchyBlocked(params.toolCall) || staleOmarchy(params.toolCall, reqTurn)) {
         toolsInProgress.delete(params.toolCall?.toolCallId);
         if (clickOnly) auditSend(params.toolCall, options.find((o) => o.kind === "reject_once") ?? null);
         emit({ type: "status", text: "Omarchy is switched off" });
@@ -759,10 +813,18 @@ const client = {
         ...(typeof params.toolCall?.rawInput?.command === "string" ? { command: params.toolCall.rawInput.command } : {}),
         ...(typeof params.toolCall?.toolCallId === "string" && params.toolCall.toolCallId ? { toolCallId: params.toolCall.toolCallId } : {}) });
       return new Promise((resolve) => {
-        pendingPermissions.set(requestId, { resolve, options, toolCall: params.toolCall });
+        pendingPermissions.set(requestId, { resolve, options, toolCall: params.toolCall, reqTurn });
         armStall();
       });
-    })();
+    })().then((outcome) => {
+      // #251: the final decision is written before the agent hears it, for the card, YOLO and remembered allows alike.
+      if (omarchyTool) {
+        const picked = options.find((o) => o.id === outcome?.outcome?.optionId);
+        const allowed = outcome?.outcome?.outcome === "selected" && String(picked?.kind || "").startsWith("allow");
+        decisionOf.set(callId, { state: allowed ? "allowed" : "refused", tool: decisionOf.get(callId)?.tool ?? "" });
+      }
+      return outcome;
+    });
   },
 };
 
@@ -773,19 +835,75 @@ const CODEX_GUIDE_REFUSAL = "Guide can't keep secrets from Codex — use Claude 
 let codexRefused = false;
 
 // #251: the broker. Admission reads live state on every call; nothing here caches it. Its events go to the companion.
+// A test may only shorten the broker's waits (30 s request, 10 min idle), never lengthen them, as NIXI_TURN_STALL_MS.
+const grantOverride = Number(process.env.NIXI_GRANT_REQUEST_MS);
+const grantScale = grantOverride > 0 && grantOverride < 30000 ? grantOverride / 30000 : 1;
+const admit = (scope, callTurn) => admitDecision({
+  card: grantCard(process.env), session: sessionId !== null, trust: effectiveTrust(),
+  omarchyOn: desktopAgents.includes("omarchy"), omarchyOnDisk: omarchyOnDisk(),
+  turnRunning, turn, stoppedThrough,
+}, scope, callTurn);
 function startBroker() {
   broker = createBroker({
     now: () => Date.now(),
-    setTimer: (fn, ms) => setTimeout(fn, ms),
+    setTimer: (fn, ms) => setTimeout(fn, ms * grantScale),
     clearTimer: timer => clearTimeout(timer),
-    emit,
-    admit: (scope, callTurn) => admitDecision({
-      card: process.env.NIXI_GRANT_CARD === "1", session: sessionId !== null, trust: effectiveTrust(),
-      omarchyOn: desktopAgents.includes("omarchy"), omarchyOnDisk: omarchyOnDisk(),
-      turnRunning, turn, stoppedThrough,
-    }, scope, callTurn),
-    onRevoke: () => {},   // step 3 wires runner.stopScopes here
+    // grant_request carries the agent's name for the card (spec §1), capped plain text.
+    emit: event => emit(event.type === "grant_request" ? { ...event, agent: String(agentName).slice(0, 40) } : event),
+    admit,
+    // Every end of a grant stops its children (spec §3).
+    onRevoke: (scopes, all) => { runner?.stopScopes(scopes, all); },
   });
+  runner = createRunner({ broker, admit, bindTurn, env: launcherEnv(process.env, omarchyAgent?.path ?? ""),
+    pause: name => (pausePoints.size ? pauseAt(name) : undefined) });
+}
+
+const revokeAll = reason => broker?.revoke("all", reason);
+
+// The bare exits stop the launchers first, capped at 1 s; process.on("exit") is the last resort for any other path.
+function exitAfterStop(code) {
+  Promise.race([runner ? runner.stop() : null, delay(1000)]).finally(() => process.exit(code));
+}
+process.on("exit", () => runner?.killAllSync());
+
+const stopId = id => (typeof id === "string" ? id.slice(0, 200) : Number.isFinite(id) ? id : null);
+// The Stop button (#251). Never gated by trust, session or Codex. Answers within a 2 s budget.
+async function stopEverything(message) {
+  const late = Symbol("late");
+  const budget = delay(2000, late, { ref: false });
+  revokeAll("stop");
+  stoppedThrough = Math.max(stoppedThrough, turn);
+  for (const [id, callTurn] of turnOf) if (callTurn <= stoppedThrough) { turnOf.delete(id); decisionOf.delete(id); stoppedIds.add(id); }
+  for (const [id, pending] of [...pendingPermissions.entries()]) {
+    if (!isOmarchyCall(pending.toolCall)) continue;
+    pendingPermissions.delete(id);
+    toolsInProgress.delete(pending.toolCall?.toolCallId);
+    if (isClickOnly(pending.toolCall)) auditSend(pending.toolCall, pending.options.find((o) => o.kind === "reject_once") ?? null);
+    pending.resolve(choose(pending.options, "reject_once"));
+  }
+  const attached = attachedMcpServers.includes("omarchy");
+  const unbound = attached && !grantServer;   // the adapter then runs children the bridge cannot see
+  const work = (async () => {
+    const result = runner ? await runner.stop() : { calls: true, forced: 0 };
+    const browser = attached ? await runner.quit() : true;
+    return { ...result, browser };
+  })();
+  let turnPart = Promise.resolve(true);
+  if (turnRunning && connection && sessionId) {
+    userStopped = true;
+    connection.cancel({ sessionId }).catch(() => {});
+    turnPart = turnEnded.then(() => true);
+  }
+  const [done, turnOver] = await Promise.all([Promise.race([work, budget]), Promise.race([turnPart, budget])]);
+  const finished = done !== late;
+  const parts = {
+    grants: true,
+    calls: finished && done.calls && !unbound,
+    browser: finished && done.browser && !unbound,
+    turn: turnOver === true,
+  };
+  const forced = finished ? done.forced : 0;
+  ack("stop", Object.values(parts).every(Boolean), { id: stopId(message.id), parts, forced });
 }
 
 // #251: the socket, before newSession, so the omarchy server's env can name it. No XDG_RUNTIME_DIR, no socket.
@@ -795,10 +913,9 @@ async function startGrantSocket() {
   try {
     grantServer = await serveBroker(process.env.XDG_RUNTIME_DIR, {
       token,
-      // Until the runner (step 3), every run is refused: nothing is spawned through the socket yet.
-      onRun: async () => ({ content: [{ type: "text", text: "Refused: Nixi cannot run Omarchy's tools through the grant socket yet" }], isError: true }),
-      onCancel: () => {},
-      onClose: conn => broker.withdrawAll(conn.connId),
+      onRun: (conn, message) => runner.run(conn, message),
+      onCancel: (conn, call) => runner.cancel(conn, call),
+      onClose: conn => runner.closeConn(conn),
     });
   } catch {
     // Never the path: only a fixed text crosses.
@@ -819,7 +936,7 @@ async function start() {
     codexRefused = true;
     await killChild(); // the module-load spawn is kept; its exit is expected, not a fatal
     emit({ type: "notice", text: CODEX_GUIDE_REFUSAL });
-    emit({ type: "ready", steeringSupported: false, steeringIdleSafe: false, images: false, permissionMode, trust, desktopAgents: desktopAgentSettings() });
+    emit({ type: "ready", steeringSupported: false, steeringIdleSafe: false, images: false, permissionMode, trust, desktopAgents: desktopAgentSettings(), grants: true });
     return;
   }
   const stream = ndJsonStream(
@@ -886,6 +1003,7 @@ async function start() {
     images: imagesSupported,
     permissionMode,
     trust,
+    grants: true,
   });
 }
 
@@ -926,6 +1044,9 @@ async function prompt(text, images = []) {
   if (!connection || !sessionId) throw new Error("ACP session is not ready");
   if (turnRunning) throw new Error("The agent is already handling a prompt");
   turnRunning = true;
+  turn += 1;
+  let settleTurn;
+  turnEnded = new Promise(resolve => { settleTurn = resolve; });
   refusedThisTurn = "";
   userStopped = false;
   stalled = false;
@@ -953,6 +1074,8 @@ async function prompt(text, images = []) {
     emit({ type: "done", stopReason: response.stopReason || "end_turn" });
   } finally {
     turnRunning = false;
+    broker?.endTurn();   // foreground lasts the turn it was given in
+    settleTurn();
     sentImages.clear();
     armStall(); // clears the timer
     // A failed or cancelled turn skips the endTurn above; without this its change
@@ -1019,7 +1142,8 @@ function answerPermission(message) {
   pendingPermissions.delete(message.id);
   let picked = pending.options.find((item) => item.id === String(message.optionId || ""));
   // #249: switched off since the card was shown (a hand edit counts before the follow publishes it).
-  if (omarchyBlocked(pending.toolCall)) {
+  // #251: or its turn was stopped.
+  if (omarchyBlocked(pending.toolCall) || staleOmarchy(pending.toolCall, pending.reqTurn)) {
     toolsInProgress.delete(pending.toolCall?.toolCallId);
     if (isClickOnly(pending.toolCall)) auditSend(pending.toolCall, pending.options.find((o) => o.kind === "reject_once") ?? null);
     pending.resolve(choose(pending.options, "reject_once"));
@@ -1030,7 +1154,7 @@ function answerPermission(message) {
   // cancelled and reported like any refusal (diff review F3, r2).
   if (picked?.kind === "allow_always" && isOmarchyCall(pending.toolCall)) {
     picked = pending.options.find((o) => o.kind === "allow_once");
-    pending.resolve(picked ? guarded(pending.toolCall, choose(pending.options, "allow_once"), pending.options)
+    pending.resolve(picked ? guarded(pending.toolCall, choose(pending.options, "allow_once"), pending.options, pending.reqTurn)
       : { outcome: { outcome: "cancelled" } });
   } else
   // #114: "always" for a plain command is kept by the bridge; the adapter gets allow_once, so no
@@ -1041,9 +1165,9 @@ function answerPermission(message) {
     always.record(agentName, cwd, command)
       .then(() => emit({ type: "notice", text: `Remembered: ${command} — /always to review` }))
       .catch((error) => emit({ type: "diagnostic", text: `Remembered approvals: ${error.message}` }));
-    pending.resolve(guarded(pending.toolCall, choose(pending.options, "allow_once"), pending.options));
+    pending.resolve(guarded(pending.toolCall, choose(pending.options, "allow_once"), pending.options, pending.reqTurn));
   } else {
-    pending.resolve(guarded(pending.toolCall, select(pending.options, String(message.optionId || "")), pending.options));
+    pending.resolve(guarded(pending.toolCall, select(pending.options, String(message.optionId || "")), pending.options, pending.reqTurn));
   }
   if (!String(picked?.kind || "").startsWith("allow")) toolsInProgress.delete(pending.toolCall?.toolCallId);
   if (isClickOnly(pending.toolCall)) auditSend(pending.toolCall, picked ?? null);
@@ -1110,6 +1234,7 @@ function cancelAllPendingPermissions() {
 
 // A switch-off resolves every pending card it now blocks (#249).
 function rejectBlockedPermissions({ unreadable = false } = {}) {
+  if (unreadable || !desktopAgents.includes("omarchy")) revokeAll("Omarchy switched off");
   for (const [id, pending] of [...pendingPermissions.entries()]) {
     if (!(unreadable ? isOmarchyCall(pending.toolCall) : omarchyBlocked(pending.toolCall))) continue;
     pendingPermissions.delete(id);
@@ -1172,7 +1297,7 @@ async function allowAllPendingPermissions() {
     if (!pendingPermissions.has(id) || effectiveTrust() !== "mechanic" || permissionMode !== "yolo") continue;
     if (omarchyBlocked(pending.toolCall)) continue;   // the switch-off sweep owns it (#249)
     pendingPermissions.delete(id);
-    pending.resolve(guarded(pending.toolCall, choose(pending.options, "allow_once"), pending.options));
+    pending.resolve(guarded(pending.toolCall, choose(pending.options, "allow_once"), pending.options, pending.reqTurn));
   }
 }
 
@@ -1182,6 +1307,7 @@ async function shutdown() {
   clearTimeout(stallTimer);
   clearTimeout(followTimer);
   cancelAllPendingPermissions();
+  revokeAll("shutdown");
   grantServer?.close();
   // Bound graceful ACP close before signalling the child. Remain alive long
   // enough to reap it; a detached kill timer cannot help after bridge exit.
@@ -1211,6 +1337,14 @@ input.on("line", (line) => {
     emit({ type: "error", message: "Invalid UI command" });
     return;
   }
+  // #251: Stop is never gated by trust, session or Codex. A grant answer is the companion's click; malformed is ignored.
+  if (message.type === "stop") return void stopEverything(message);
+  if (message.type === "grant") {
+    if (typeof message.id !== "string" || !["allow", "deny"].includes(message.answer)) return;
+    if (!broker?.answer(message.id, message.answer === "allow"))
+      emit({ type: "diagnostic", text: "A grant answer named no open request; nothing was granted." });
+    return;
+  }
   // /always only reads or narrows, so it works at any trust level and with no session (#114).
   if (message.type === "always") return alwaysCommand(message);
   if (message.type === "remember") {
@@ -1229,9 +1363,9 @@ input.on("line", (line) => {
       mergeSettings({ trust: "mechanic" }).then(() => {
         ack("trust", true, { trust: "mechanic" });
         emit({ type: "fatal", message: "Trust set to Mechanic — start a new conversation to use Codex" });
-        process.exit(0);
+        exitAfterStop(0);
       }).catch((error) => { switchSettled(); ack("trust", false, { trust: "guide", message: `Could not change trust level: ${error.message}` }); });
-    } else if (message.type === "close") process.exit(0);
+    } else if (message.type === "close") exitAfterStop(0);
     else if (message.type === "steer") steerFailure(steerId, CODEX_GUIDE_REFUSAL);
     else if (message.type === "desktopAgents") ack("desktopAgents", false, { message: CODEX_GUIDE_REFUSAL });
     else if (message.type === "permission_mode")
@@ -1298,6 +1432,7 @@ input.on("line", (line) => {
     if (leaving) {
       leavingMechanic++;
       cancelAllPendingPermissions();
+      revokeAll("Guide");
     }
     (async () => {
       if (agentName === "codex" && next === "guide") throw new Error(CODEX_GUIDE_REFUSAL);
@@ -1343,7 +1478,7 @@ child.on("exit", (code, signal) => {
     Promise.race([once(child.stderr, "end"), delay(500)]).catch(() => {}).finally(() => {
       flushStderr();
       emit({ type: "fatal", message: `ACP agent exited (${signal || code})` });
-      process.exit(code || 0);
+      exitAfterStop(code || 0);
     });
   }
 });
@@ -1358,5 +1493,5 @@ process.on("SIGINT", () => shutdown().finally(() => process.exit(0)));
 start().catch((error) => {
   emit({ type: "fatal", message: explainHarnessError(error, agentName) });
   child.kill("SIGTERM");
-  process.exit(1);
+  exitAfterStop(1);
 });

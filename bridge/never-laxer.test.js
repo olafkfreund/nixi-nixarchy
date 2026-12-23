@@ -264,7 +264,8 @@ for (const xdgSet of [true, false]) test(`real policy meets every inventoried fl
 
   // Claude's runtime-folder denies are fixed at module load.
   const policy = await import(`./trust-policy.js?xdgSet=${xdgSet}`);
-  const { isClickOnly } = await import("./send-policy.js");
+  const { isClickOnly, omarchyScreenVerb } = await import("./send-policy.js");
+  const { admitDecision, grantCard } = await import("./grant-broker.js");
   checkInventory(expandedInventory(policy), CASES);
   const absolute = sample => sample.startsWith("~/") ? join(home, sample.slice(2)) : sample;
   const openCode = [false, true].map(askFirst => {
@@ -318,6 +319,14 @@ for (const xdgSet of [true, false]) test(`real policy meets every inventoried fl
           break;
         }
         case "click only": now = isClickOnly({ rawInput: { command: first } }); break;
+        // #251: admitted is the laxer value, so it ranks after refused.
+        case "admitDecision": {
+          const state = { card: grantCard(first), session: true, trust: "mechanic", omarchyOn: true, omarchyOnDisk: true,
+            turnRunning: true, turn: 1, stoppedThrough: 0, ...second };
+          check(id, [false, true], decision, admitDecision(state, inputs[2], inputs[3]) === true);
+          continue;
+        }
+        case "omarchyScreenVerb": now = omarchyScreenVerb({ rawInput: { command: first } }); break;
         default: assert.fail("unhandled case " + id);
       }
       check(id, [true, false], decision, now);

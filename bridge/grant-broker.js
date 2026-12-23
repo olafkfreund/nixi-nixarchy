@@ -12,6 +12,9 @@ const IDLE_MS = 10 * 60_000;
 
 // The admission rule, pinned row by row in never-laxer. True, or the reason for refusing.
 // A null scope (ask, the browser) needs no card; every other check applies to it.
+// The companion says it can show a grant card: NIXI_GRANT_CARD exactly "1", nothing looser.
+export const grantCard = env => env?.NIXI_GRANT_CARD === "1";
+
 export function admitDecision(state, scope, callTurn) {
   if (scope && !state.card) return "This Nixi companion cannot show a grant yet";
   if (!state.session) return "There is no session";

@@ -2,7 +2,7 @@
 // agent received. Shared by the bridge's behavioural tests.
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -68,6 +68,8 @@ exit 0
     throw new Error("runBridge: an XDG_RUNTIME_DIR outside tmpdir() is never allowed; use the run's own runtime");
   const runtime = join(home, "run");
   mkdirSync(runtime, { mode: 0o700 });
+  // options.grantDirUnsafe (#251): a group-readable nixi-grants folder, so the bridge refuses to make a socket.
+  if (options.grantDirUnsafe) { mkdirSync(join(runtime, "nixi-grants")); chmodSync(join(runtime, "nixi-grants"), 0o755); }
   const env = {
     HOME: home,
     PATH: `${bin}:${process.env.PATH}`,
@@ -144,7 +146,7 @@ exit 0
       ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
       : [];
     if (permissionFailure) throw permissionFailure;
-    checkGrantEnv(agent, runtime);
+    checkGrantEnv(agent, runtime, options.grantDirUnsafe === true);
     const contextArgsPath = join(home, "context-args");
     const settingsPath = join(home, ".config", "omarchy", "nixi.json");
     const learnedPath = join(home, ".local", "share", "nixi", "LEARNED.md");
@@ -166,11 +168,11 @@ exit 0
 
 // #251: an attached omarchy server's grant socket must be under this run's private runtime dir; with no omarchy
 // server, no server env may carry a grant variable. Never looks at other runs' directories.
-function checkGrantEnv(agent, runtime) {
+function checkGrantEnv(agent, runtime, socketOff = false) {
   for (const session of agent.filter(e => e.method === "newSession")) {
     for (const server of session.mcpServers || []) {
       const vars = Object.fromEntries((server.env || []).map(e => [e.name, e.value]));
-      if (server.name === "omarchy") {
+      if (server.name === "omarchy" && !socketOff) {
         if (typeof vars.NIXI_GRANT_SOCKET !== "string" || !vars.NIXI_GRANT_SOCKET.startsWith(join(runtime, "nixi-grants") + "/"))
           throw new Error("runBridge: the grant socket is not under the run's private runtime dir");
       } else if ("NIXI_GRANT_SOCKET" in vars || "NIXI_GRANT_TOKEN" in vars) {

@@ -3,7 +3,10 @@
 // files and bridge events); a barrier that does not arrive within 5 s fails the test.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { connect } from "node:net";
+import { createInterface } from "node:readline";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -488,4 +491,495 @@ test("the unreadable-file sweep rejects on the failed read, even if the file is 
     noPauseTimeouts(ctx.events);
   }] });
   await b.run;
+});
+
+// ---- #251: the grant channel through the real bridge. This file plays the adapter: it reads NIXI_GRANT_SOCKET and
+// NIXI_GRANT_TOKEN from the fake agent's logged newSession, connects, says hello, then sends run with a toolUseId
+// the fake agent reported. Fake launchers only, under the run's temp HOME and private runtime dir.
+const lines = path => existsSync(path) ? readFileSync(path, "utf8").trim().split("\n").filter(Boolean).map(l => JSON.parse(l)) : [];
+const resultText = r => (r.content || []).filter(c => c.type === "text").map(c => c.text).join("\n");
+// ctx.until rechecks only on bridge events; files written by others need polling.
+async function poll(predicate, label, ms = 10000) {
+  for (const deadline = Date.now() + ms; Date.now() < deadline; await sleep(20)) if (predicate()) return;
+  throw new Error(`timed out waiting for ${label}`);
+}
+
+function openAdapter(path, token) {
+  const socket = connect(path);
+  const pending = new Map();
+  const seen = [];
+  let closed = false;
+  socket.on("error", () => {});
+  socket.on("close", () => {
+    closed = true;
+    for (const resolve of pending.values()) resolve({ closed: true, content: [] });
+    pending.clear();
+  });
+  let welcomed;
+  const welcome = new Promise(resolve => { welcomed = resolve; });
+  const reader = createInterface({ input: socket });
+  reader.on("error", () => {});
+  reader.on("line", line => {
+    const message = JSON.parse(line);
+    seen.push(message);
+    if (message.op === "welcome") welcomed();
+    if (message.op === "result") { pending.get(message.call)?.(message); pending.delete(message.call); }
+  });
+  socket.on("connect", () => socket.write(JSON.stringify({ op: "hello", token }) + "\n"));
+  let calls = 0;
+  return {
+    socket, seen, welcome, closed: () => closed,
+    run(toolUseId, tool, args = {}, call = ++calls) {
+      return new Promise(resolve => {
+        pending.set(call, resolve);
+        socket.write(JSON.stringify({ op: "run", call, toolUseId, tool, args }) + "\n");
+      });
+    },
+    cancel: call => socket.write(JSON.stringify({ op: "cancel", call }) + "\n"),
+    close: () => socket.destroy(),
+  };
+}
+
+// Runs body(ctx, g) inside one bridge with Omarchy on, Mechanic, NIXI_GRANT_CARD=1 unless card is false.
+async function withGrants({ mode = "yolo", env = {}, settings = {}, card = true, run = {} } = {}, body) {
+  const dir = mkdtempSync(join(tmpdir(), "nixi-251-launcher-"));
+  const log = join(dir, "launcher.log");
+  const adapters = [];
+  try {
+    return await runBridge({
+      env: { NIXI_OMARCHY_AGENT_PATH: tree, NIXI_FAKE_OMARCHY_LOG: log, ...(card ? { NIXI_GRANT_CARD: "1" } : {}), ...env },
+      settings: { trust: "mechanic", permissionMode: mode, desktopAgents: ["omarchy"], rev: "A", ...settings },
+      ...run,
+      messages: [async ctx => {
+        const turns = () => ctx.events.filter(isEnd).length;
+        const g = {
+          log,
+          // Launcher runs, without the agent browser's quit that every Stop sends.
+          runs: () => lines(log).filter(l => !l.event && l.argv[0] !== "quit"),
+          marks: (event, pid) => lines(log).filter(l => l.event === event && (pid === undefined || l.pid === pid)),
+          async adapter() {
+            const session = lines(join(ctx.home, "agent.log")).find(e => e.method === "newSession");
+            const server = session.mcpServers.find(m => m.name === "omarchy");
+            const vars = Object.fromEntries(server.env.map(e => [e.name, e.value]));
+            const a = openAdapter(vars.NIXI_GRANT_SOCKET, vars.NIXI_GRANT_TOKEN);
+            adapters.push(a);
+            await a.welcome;
+            return a;
+          },
+          // One whole turn that reports the calls through permission requests; a card, if any, is allowed.
+          async report(calls, text = "PLEASE_TOOL ") {
+            const target = turns() + 1;
+            const ids = new Set([].concat(calls).map(c => c.toolCallId));
+            ctx.send({ type: "prompt", text: text + JSON.stringify(calls) });
+            const answered = new Set();
+            while (turns() < target) {
+              for (const card of ctx.events.filter(e => e.type === "permission" && ids.has(e.toolCallId) && !answered.has(e.id))) {
+                answered.add(card.id);
+                ctx.send({ type: "permission", id: card.id, optionId: "allow" });
+              }
+              await sleep(10);
+            }
+          },
+          // A turn that stays open: its calls are reported and allowed, and it ends only on cancel or stop.
+          async hold(calls) {
+            const ids = [].concat(calls).map(c => c.toolCallId);
+            ctx.send({ type: "prompt", text: "PLEASE_TOOL_THEN_HOLD " + JSON.stringify(calls) });
+            const answered = new Set();
+            await poll(() => {
+              for (const card of ctx.events.filter(e => e.type === "permission" && ids.includes(e.toolCallId) && !answered.has(e.id))) {
+                answered.add(card.id);
+                ctx.send({ type: "permission", id: card.id, optionId: "allow" });
+              }
+              return ids.every(id => outcomes(ctx.home).some(e => e.toolCallId === id));
+            }, "held turn's calls answered");
+          },
+          answered: new Set(),
+          async grant(scope, answer = "allow") {
+            const request = await ctx.until(e => e.type === "grant_request" && e.scope === scope && !g.answered.has(e.id), `grant_request ${scope}`);
+            g.answered.add(request.id);
+            ctx.send({ type: "grant", id: request.id, answer });
+            return request;
+          },
+          async stop(id) {
+            const started = Date.now();
+            ctx.send({ type: "stop", id });
+            const ack = await ctx.until(e => e.type === "ack" && e.of === "stop" && e.id === id, `stop ack ${id}`);
+            return { ...ack, ms: Date.now() - started };
+          },
+          async started(promise, count) {
+            await poll(() => g.runs().length >= count && g.marks("ready", g.runs()[count - 1].pid).length > 0, `launcher ${count} ready`);
+            return g.runs()[count - 1].pid;
+          },
+        };
+        await body(ctx, g);
+      }],
+    });
+  } finally {
+    for (const a of adapters) a.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("grant: grant_request names the agent, the grant is sent, then the launcher runs", async () => {
+  await withGrants({}, async (ctx, g) => {
+    const call = mcp("agent_desktop_windows");
+    await g.report(call);
+    const a = await g.adapter();
+    const result = a.run(call.toolCallId, "agent_desktop_windows");
+    const request = await g.grant("agent-desktop");
+    assert.equal(request.agent, "claude");
+    const done = await result;
+    assert.ok(!done.isError, resultText(done));
+    assert.deepEqual(g.runs().map(r => r.argv), [["windows", "--own", "--json"]]);
+    assert.ok(ctx.events.some(e => e.type === "grants" && e.agentDesktop === true));
+    assert.equal(ctx.events.find(e => e.type === "ready").grants, true);
+  });
+});
+
+test("grant: a request nobody answers expires and the launcher never runs", async () => {
+  await withGrants({ env: { NIXI_GRANT_REQUEST_MS: "300" } }, async (ctx, g) => {
+    const call = mcp("agent_desktop_windows");
+    await g.report(call);
+    const a = await g.adapter();
+    const result = await a.run(call.toolCallId, "agent_desktop_windows");
+    assert.equal(result.isError, true);
+    assert.ok(ctx.events.some(e => e.type === "grant_request_end"));
+    assert.deepEqual(g.runs(), []);
+  });
+});
+
+test("grant: no grant without NIXI_GRANT_CARD=1, and no request is shown", async () => {
+  await withGrants({ card: false }, async (ctx, g) => {
+    const call = mcp("agent_desktop_windows");
+    await g.report(call);
+    const a = await g.adapter();
+    const result = await a.run(call.toolCallId, "agent_desktop_windows");
+    assert.equal(result.isError, true);
+    assert.match(resultText(result), /cannot show a grant/);
+    assert.equal(ctx.events.some(e => e.type === "grant_request"), false);
+    assert.deepEqual(g.runs(), []);
+  });
+});
+
+test("grant: a grant message with an unknown id grants nothing", async () => {
+  await withGrants({}, async (ctx, g) => {
+    ctx.send({ type: "grant", id: "no-such-request", answer: "allow" });
+    ctx.send({ type: "grant", id: 7 });
+    const ack = await g.stop("after-grant");
+    assert.equal(ack.ok, true);
+    assert.equal(ctx.events.some(e => e.type === "grants" && (e.agentDesktop || e.foreground)), false);
+  });
+});
+
+test("grant: switching to YOLO does not answer a pending grant request", async () => {
+  await withGrants({ mode: "permission" }, async (ctx, g) => {
+    const call = mcp("agent_desktop_windows");
+    await g.report(call);
+    const a = await g.adapter();
+    const result = a.run(call.toolCallId, "agent_desktop_windows");
+    await ctx.until(e => e.type === "grant_request", "grant_request");
+    ctx.send({ type: "permission_mode", mode: "yolo" });
+    await nextAck(ctx, 1, "permission_mode");
+    await sleep(200);
+    assert.deepEqual(g.runs(), []);
+    await g.grant("agent-desktop", "deny");
+    assert.equal((await result).isError, true);
+    assert.deepEqual(g.runs(), []);
+  });
+});
+
+for (const how of ["switch-off", "trust message to Guide", "file follow to Guide"]) {
+  test(`grant: a live grant is revoked by the ${how}, and a fresh run is refused`, async () => {
+    await withGrants({}, async (ctx, g) => {
+      const first = mcp("agent_desktop_windows");
+      await g.report(first);
+      const a = await g.adapter();
+      const granted = a.run(first.toolCallId, "agent_desktop_windows");
+      await g.grant("agent-desktop");
+      assert.ok(!(await granted).isError);
+      const second = mcp("agent_desktop_read");
+      await g.report(second);
+      if (how === "switch-off") ctx.send({ type: "desktopAgents", enabled: [] });
+      else if (how === "trust message to Guide") ctx.send({ type: "trust", trust: "guide" });
+      else writeFileSync(settingsFile(ctx.home), JSON.stringify({ trust: "guide", permissionMode: "yolo", desktopAgents: ["omarchy"], rev: "B" }));
+      await ctx.until(() => ctx.events.filter(e => e.type === "grants").at(-1)?.agentDesktop === false, "grant revoked");
+      const refused = await a.run(second.toolCallId, "agent_desktop_read", { window: "w" });
+      assert.equal(refused.isError, true, resultText(refused));
+      assert.equal(g.runs().length, 1);
+      if (how === "trust message to Guide") {
+        // Admission again after a return to Mechanic.
+        ctx.send({ type: "trust", trust: "mechanic" });
+        await ctx.until(() => acks(ctx, "trust").length >= 2, "trust ack 2");
+        const third = mcp("agent_desktop_read");
+        await g.report(third);
+        const again = a.run(third.toolCallId, "agent_desktop_read", { window: "w" });
+        await g.grant("agent-desktop");
+        assert.ok(!(await again).isError);
+        assert.equal(g.runs().length, 2);
+      }
+    });
+  });
+}
+
+test("bind: a stopped turn's id is refused, also after a late report; one reported in the next turn runs", async () => {
+  await withGrants({}, async (ctx, g) => {
+    const old = mcp("agent_browser_back");
+    await g.report(old);
+    const a = await g.adapter();
+    assert.equal((await g.stop("s1")).ok, true);
+    const replay = await a.run(old.toolCallId, "agent_browser_back");
+    assert.equal(replay.isError, true);
+    assert.match(resultText(replay), /stopped/);
+    // A late tool_call update, and a late permission request, for the pruned id in turn N+1 do not revive it.
+    await g.report(old, "PLEASE_REPORT ");
+    await g.report(old);
+    assert.equal((await a.run(old.toolCallId, "agent_browser_back")).isError, true);
+    const fresh = mcp("agent_browser_back");
+    await g.report(fresh);
+    const ran = await a.run(fresh.toolCallId, "agent_browser_back");
+    assert.ok(!ran.isError, resultText(ran));
+    assert.equal(g.runs().length, 1);
+  });
+});
+
+test("bind: an unreported id is refused after about 1 s; one whose report arrives within the hold runs", async () => {
+  await withGrants({}, async (ctx, g) => {
+    const a = await g.adapter();
+    const started = Date.now();
+    const refused = await a.run("toolu_never_reported", "agent_browser_back");
+    const waited = Date.now() - started;
+    assert.equal(refused.isError, true);
+    assert.match(resultText(refused), /tie this call to a turn/);
+    assert.ok(waited >= 900 && waited < 3000, `waited ${waited} ms`);
+    const late = mcp("agent_browser_back");
+    const pending = a.run(late.toolCallId, "agent_browser_back");
+    await g.report(late, "PLEASE_REPORT ");
+    const ran = await pending;
+    assert.ok(!ran.isError, resultText(ran));
+    assert.equal(g.runs().length, 1);
+  });
+});
+
+test("bind: a foreground run from turn N is refused during turn N+1 after a normal turn end", async () => {
+  await withGrants({}, async (ctx, g) => {
+    const old = mcp("agent_desktop_move");
+    await g.report(old);
+    const a = await g.adapter();
+    await g.hold(mcp("agent_browser_back"));
+    const refused = await a.run(old.toolCallId, "agent_desktop_move", { x: 1, y: 1 });
+    assert.equal(refused.isError, true);
+    assert.equal(ctx.events.some(e => e.type === "grant_request"), false);
+    assert.deepEqual(g.runs(), []);
+    ctx.send({ type: "cancel" });
+    await ctx.until(() => ctx.events.filter(isEnd).length >= 2, "held turn end");
+  });
+});
+
+test("bind: a run whose card is pending or denied is refused, and the launcher never runs", async () => {
+  await withGrants({ mode: "permission" }, async (ctx, g) => {
+    const call = mcp("agent_browser_back");
+    ctx.send(prompt(call));
+    const card = await ctx.until(e => e.type === "permission" && e.toolCallId === call.toolCallId, "card");
+    const a = await g.adapter();
+    const pending = await a.run(call.toolCallId, "agent_browser_back");
+    assert.equal(pending.isError, true);
+    ctx.send({ type: "permission", id: card.id, optionId: "reject" });
+    await ctx.until(isEnd, "turn end");
+    const denied = await a.run(call.toolCallId, "agent_browser_back");
+    assert.equal(denied.isError, true);
+    assert.deepEqual(g.runs(), []);
+  });
+});
+
+test("bind: an id allowed for agent_browser_open cannot run agent_desktop_press", async () => {
+  await withGrants({}, async (ctx, g) => {
+    const call = mcp("agent_browser_open");
+    await g.report(call);
+    const a = await g.adapter();
+    const refused = await a.run(call.toolCallId, "agent_desktop_press", { control: "OK", window: "w" });
+    assert.equal(refused.isError, true);
+    assert.equal(ctx.events.some(e => e.type === "grant_request"), false);
+    assert.deepEqual(g.runs(), []);
+  });
+});
+
+test("turn end: the plain cancel stops the foreground child and leaves the browser child to land", async () => {
+  await withGrants({ env: { NIXI_FAKE_OMARCHY_SLEEP_MS: "2500" } }, async (ctx, g) => {
+    const fg = mcp("agent_desktop_move"), browser = mcp("agent_browser_read");
+    await g.hold([fg, browser]);
+    const a = await g.adapter();
+    const moving = a.run(fg.toolCallId, "agent_desktop_move", { x: 1, y: 1 });
+    await g.grant("foreground");
+    const fgPid = await g.started(moving, 1);
+    const reading = a.run(browser.toolCallId, "agent_browser_read");
+    const browserPid = await g.started(reading, 2);
+    ctx.send({ type: "cancel" });
+    await ctx.until(isEnd, "turn end");
+    assert.equal((await moving).isError, true);
+    assert.equal(g.marks("released", fgPid).length, 1);
+    const read = await reading;
+    assert.ok(!read.isError, resultText(read));
+    assert.equal(g.marks("sigint", browserPid).length, 0);
+    assert.equal(g.marks("landed", browserPid).length, 1);
+  });
+});
+
+for (const sequence of ["switch-off then stop", "adapter close then stop", "stop then turn end"]) {
+  test(`one SIGINT through the bridge: ${sequence}`, async () => {
+    await withGrants({ env: { NIXI_FAKE_OMARCHY_SLEEP_MS: "5000", NIXI_FAKE_OMARCHY_SLOW_INT_MS: "200" } }, async (ctx, g) => {
+      let pid;
+      if (sequence === "stop then turn end") {
+        const fg = mcp("agent_desktop_move");
+        await g.hold(fg);
+        const a = await g.adapter();
+        const moving = a.run(fg.toolCallId, "agent_desktop_move", { x: 1, y: 1 });
+        await g.grant("foreground");
+        pid = await g.started(moving, 1);
+        await g.stop("s");
+        await ctx.until(isEnd, "turn end");
+      } else {
+        const call = mcp("agent_browser_read");
+        await g.report(call);
+        const a = await g.adapter();
+        const reading = a.run(call.toolCallId, "agent_browser_read");
+        pid = await g.started(reading, 1);
+        if (sequence === "switch-off then stop") ctx.send({ type: "desktopAgents", enabled: [] });
+        else a.close();
+        await g.stop("s");
+      }
+      await poll(() => g.marks("released", pid).length > 0, "released");
+      await sleep(300);
+      assert.equal(g.marks("sigint", pid).length, 1);
+      assert.equal(g.marks("released", pid).length, 1);
+    });
+  });
+}
+
+test("fake-agent exit: the bridge exits and its launcher is released once, never landing", async () => {
+  await withGrants({ env: { NIXI_FAKE_OMARCHY_SLEEP_MS: "5000" } }, async (ctx, g) => {
+    const call = mcp("agent_desktop_windows");
+    await g.report(call);
+    const a = await g.adapter();
+    const running = a.run(call.toolCallId, "agent_desktop_windows");
+    await g.grant("agent-desktop");
+    const pid = await g.started(running, 1);
+    ctx.send({ type: "prompt", text: "PLEASE_EXIT" });
+    for (let i = 0; i < 300 && !ctx.exited(); i++) await sleep(10);
+    assert.ok(ctx.exited(), "the bridge exited");
+    await sleep(200);
+    assert.equal(g.marks("sigint", pid).length, 1);
+    assert.equal(g.marks("released", pid).length, 1);
+    assert.equal(g.marks("landed", pid).length, 0);
+  });
+});
+
+test("screenshot: an agent_browser_screenshot through the bridge returns an image and removes its file", async () => {
+  await withGrants({}, async (ctx, g) => {
+    const call = mcp("agent_browser_screenshot");
+    await g.report(call);
+    const a = await g.adapter();
+    const shot = await a.run(call.toolCallId, "agent_browser_screenshot");
+    assert.ok(!shot.isError, resultText(shot));
+    assert.equal(shot.content.find(c => c.type === "image")?.mimeType, "image/png");
+    const out = g.runs()[0].argv.find(x => x.startsWith("--out=")).slice(6);
+    assert.ok(out.startsWith(join(ctx.runtime, "nixi-omarchy") + "/"), out);
+    assert.equal(existsSync(out), false);
+  });
+});
+
+test("stop: the ack is matched by id, with all four parts true inside 2 s", async () => {
+  await withGrants({ env: { NIXI_FAKE_OMARCHY_SLEEP_MS: "5000" } }, async (ctx, g) => {
+    const call = mcp("agent_browser_read");
+    await g.report(call);
+    const a = await g.adapter();
+    const reading = a.run(call.toolCallId, "agent_browser_read");
+    const pid = await g.started(reading, 1);
+    ctx.send({ type: "stop", id: "other" });
+    const ack = await g.stop("mine");
+    assert.equal(ack.id, "mine");
+    assert.deepEqual({ ok: ack.ok, parts: ack.parts, forced: ack.forced }, { ok: true, parts: { grants: true, calls: true, browser: true, turn: true }, forced: 0 });
+    assert.ok(ack.ms < 2000, `${ack.ms} ms`);
+    assert.equal(g.marks("released", pid).length, 1);
+    assert.equal(g.marks("quit").length >= 1, true);
+    assert.equal((await reading).isError, true);
+  });
+});
+
+test("stop: browser is false when quit fails", async () => {
+  await withGrants({ env: { NIXI_FAKE_OMARCHY_QUIT: "fail" } }, async (ctx, g) => {
+    const ack = await g.stop("q");
+    assert.equal(ack.ok, false);
+    assert.equal(ack.parts.browser, false);
+    assert.equal(ack.parts.calls, true);
+  });
+});
+
+test("stop: calls is false with forced 1 for a launcher that ignores SIGINT", async () => {
+  await withGrants({ env: { NIXI_FAKE_OMARCHY_SLEEP_MS: "5000", NIXI_FAKE_OMARCHY_IGNORE_INT: "1" } }, async (ctx, g) => {
+    const call = mcp("agent_browser_read");
+    await g.report(call);
+    const a = await g.adapter();
+    const reading = a.run(call.toolCallId, "agent_browser_read");
+    await g.started(reading, 1);
+    const ack = await g.stop("f");
+    assert.equal(ack.parts.calls, false);
+    assert.equal(ack.forced, 1);
+    assert.equal(ack.ok, false);
+  });
+});
+
+test("stop: calls and browser are false with Omarchy attached and no socket", async () => {
+  await withGrants({ run: { grantDirUnsafe: true } }, async (ctx, g) => {
+    const ack = await g.stop("n");
+    assert.equal(ack.parts.calls, false);
+    assert.equal(ack.parts.browser, false);
+    assert.equal(ack.parts.grants, true);
+  });
+});
+
+test("stop: an unknown message type is ignored, and stop still answers", async () => {
+  await withGrants({}, async (ctx, g) => {
+    ctx.send({ type: "no-such-type", id: "x" });
+    const ack = await g.stop("u");
+    assert.equal(ack.ok, true);
+    assert.equal(ctx.events.some(e => e.type === "error"), false);
+  });
+});
+
+test("stop: at Guide and with no session (Codex at Guide), stop runs and acks", async () => {
+  await withGrants({ settings: { trust: "guide" } }, async (ctx, g) => {
+    const ack = await g.stop("guide");
+    assert.deepEqual(ack.parts, { grants: true, calls: true, browser: true, turn: true });
+  });
+  await withGrants({ env: { NIXI_AGENT: "codex" }, settings: { trust: "guide" } }, async (ctx, g) => {
+    const ack = await g.stop("codex");
+    assert.equal(ack.parts.turn, true);
+    assert.equal(ack.parts.grants, true);
+  });
+});
+
+test("socket: an adapter connection reset mid-line leaves the bridge up", async () => {
+  await withGrants({}, async (ctx, g) => {
+    const session = lines(join(ctx.home, "agent.log")).find(e => e.method === "newSession");
+    const vars = Object.fromEntries(session.mcpServers.find(m => m.name === "omarchy").env.map(e => [e.name, e.value]));
+    // A unix stream socket closed with unread data in it resets its peer. Node always drains what arrives, so a
+    // raw Python socket plays the adapter: it never reads the welcome, then closes in the middle of a line.
+    const reset = spawnSync("python3", ["-I", "-c", [
+      "import socket, sys, time",
+      "s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)",
+      "s.connect(sys.argv[1])",
+      "s.sendall(('{\"op\":\"hello\",\"token\":\"' + sys.argv[2] + '\"}\\n').encode())",
+      "time.sleep(0.3)",
+      "s.sendall(b'{\"op\":\"run\",\"call\":1,\"tool')",
+      "s.close()",
+    ].join("\n"), vars.NIXI_GRANT_SOCKET, vars.NIXI_GRANT_TOKEN], { encoding: "utf8", timeout: 5000 });
+    assert.equal(reset.status, 0, reset.stderr);
+    await sleep(300);
+    assert.equal(ctx.exited(), false);
+    const b = await g.adapter();
+    const call = mcp("agent_browser_back");
+    await g.report(call);
+    assert.ok(!(await b.run(call.toolCallId, "agent_browser_back")).isError);
+    assert.equal((await g.stop("alive")).ok, true);
+  });
 });
