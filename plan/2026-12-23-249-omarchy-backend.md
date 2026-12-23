@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 249
 spec: spec/2026-12-23-249-omarchy-backend.md
 coders:
