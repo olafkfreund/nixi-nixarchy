@@ -558,6 +558,10 @@ def test_prefers_nixarchy_plugins():
     for q in ("Run a container", "Software that only ships for Ubuntu or Arch",
               "Try something in a throwaway VM"):
         assert q in faq, f"FAQ has no entry {q!r}"
+    vm = faq["Try something in a throwaway VM"]
+    for fact in ("--share", ":rw", "four", "readOnly = false", "~/.ssh", "~/.gnupg",
+                 "~/.config/op", "~/.password-store", "/run/agenix", "/etc/ssh", "/root"):
+        assert fact in vm, f"the VM answer does not mention {fact!r} (sharing a folder, #238)"
     # A static answer cannot check the machine, so each one that sends people
     # to a panel must also say what to do when that panel is off.
     for q, a in faq.items():
