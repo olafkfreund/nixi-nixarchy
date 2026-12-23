@@ -1,8 +1,8 @@
 // #249: the Omarchy MCP adapter, driven over stdio against fake launchers only.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, symlinkSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -13,7 +13,7 @@ import { childTimeoutMs } from "./omarchy-mcp.js";
 const adapter = join(dirname(fileURLToPath(import.meta.url)), "omarchy-mcp.js");
 
 // One adapter per test, under a temp HOME and XDG_RUNTIME_DIR.
-function start({ desktopAgents = ["omarchy"], absentKey = false, settings = true, refuse = false, env = {} } = {}) {
+function start({ desktopAgents = ["omarchy"], absentKey = false, settings = true, refuse = false, env = {}, nodeArgs = [], script } = {}) {
   const home = mkdtempSync(join(tmpdir(), "nixi-omarchy-mcp-"));
   const runtime = join(home, "run");
   mkdirSync(runtime, { mode: 0o700 });
@@ -24,7 +24,8 @@ function start({ desktopAgents = ["omarchy"], absentKey = false, settings = true
     mkdirSync(dirname(settingsFile), { recursive: true });
     writeFileSync(settingsFile, JSON.stringify(absentKey ? {} : { desktopAgents }));
   }
-  const child = spawn(process.execPath, [adapter], {
+  if (typeof script === "function") script = script(home);
+  const child = spawn(process.execPath, [...nodeArgs, script ?? adapter], {
     env: { PATH: process.env.PATH, HOME: home, XDG_RUNTIME_DIR: runtime, NIXI_OMARCHY_AGENT_PATH: path,
       NIXI_FAKE_OMARCHY_LOG: log, ...env },
     stdio: ["pipe", "pipe", "pipe"],
@@ -311,4 +312,26 @@ test("a client that disconnects mid-screenshot still gets the image deleted (F6)
     await exited;
     assert.deepEqual(readdirSync(dir), [], "the screenshot was removed before the adapter exited");
   } finally { a.stop(); }
+});
+
+// ---- Diff review r2.
+test("started through a symlink with --preserve-symlinks-main, the adapter still serves (r2 F4)", async () => {
+  const a = start({ nodeArgs: ["--preserve-symlinks-main"], script: home => {
+    const link = join(home, "bridge-link");   // a symlinked directory, as with /proc/self/cwd
+    symlinkSync(dirname(adapter), link);
+    return join(link, "omarchy-mcp.js");
+  } });
+  try {
+    const listed = await a.request("tools/list", {});
+    assert.ok(listed.result.tools.some(t => t.name === "agent_desktop_ask"));
+  } finally { a.stop(); }
+});
+
+test("imported from a stdin module, the adapter neither serves nor throws (r2 F4)", () => {
+  const run = spawnSync(process.execPath, ["--input-type=module", "-"], {
+    input: `import { childTimeoutMs } from ${JSON.stringify(adapter)}; console.log(childTimeoutMs("agent_browser_read", {}));`,
+    encoding: "utf8", timeout: 20000, env: { PATH: process.env.PATH, HOME: tmpdir() } });
+  assert.equal(run.stderr, "");
+  assert.equal(run.stdout.trim(), "60000");
+  assert.equal(run.status, 0);
 });

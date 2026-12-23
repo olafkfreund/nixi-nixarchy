@@ -775,6 +775,11 @@ None yet.
   - Step 3: the fake launcher's sleep runs after it writes a screenshot.
   - Step 1: a nixarchy package, or `omarchyAgent.package`, without `src` counts as not shipping the agent tools instead of failing evaluation. `hm-omarchy-agent` covers both.
   - Step 7: the docs no longer overstate. A failed switch-off holds in the bridge that sent it, while the server and other conversations still read the file (spec S6, route 2). The settings-file fence covers Claude and OpenCode, not Codex (#97). The no-GPU placement is expected and awaits the post-merge desk check.
+- Diff review r2 fixes:
+  - Step 5: the `--foreground` prefix check splits words at whitespace, shell punctuation and quotes as well as spaces.
+  - Step 5: the unreadable-file sweep rejects every waiting Omarchy card on the failed read itself (`rejectBlockedPermissions({ unreadable: true })`), not on a reread. A sixth test-only pause point, `follow-unreadable`, sits just before that sweep, so the race can be tested with a barrier.
+  - Step 5: an Omarchy `allow_always` with no `allow_once` is cancelled through the common tail: removed from `toolsInProgress`, audited if click-only, and reported as "Tool denied" instead of "Working…".
+  - Step 3: the adapter serves when `import.meta.main` is true (Node 24, as packaged), replacing the argv[1] realpath comparison.
 
 ## Evidence
 - 1: `nix build path:$PWD#checks.x86_64-linux.hm-omarchy-agent` and `...wrapper-pins` on p620 → both exit 0

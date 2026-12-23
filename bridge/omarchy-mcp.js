@@ -3,10 +3,9 @@
 // offers agent_desktop_ask and the agent_browser_* tools and nothing else: no
 // other desktop verb, no foreground, no borrow, no --out from the caller.
 import { execFile } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 import { resolveOmarchyAgent } from "./harness-policy.js";
@@ -306,5 +305,5 @@ function serve() {
   });
 }
 
-// Run as the server; imported (tests), only the exports.
-if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) serve();
+// Run as the server; imported (tests), only the exports. import.meta.main holds for a symlinked entry too (r2).
+if (import.meta.main) serve();

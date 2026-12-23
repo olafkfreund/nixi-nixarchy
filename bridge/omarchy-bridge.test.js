@@ -451,6 +451,9 @@ test("allow_always with no allow_once on an Omarchy card is never forwarded as a
     await ctx.until(isEnd, "turn end");
     assert.notEqual(outcomeOf(ctx.home, call.toolCallId), "allow-all");
     assert.equal(outcomeOf(ctx.home, call.toolCallId), "cancelled");
+    // Reported as not run, like the other refusals (r2 F3).
+    const status = ctx.events.slice(ctx.events.indexOf(card)).find(e => e.type === "status");
+    assert.equal(status?.text, "Tool denied");
   }] }).run;
 });
 
@@ -466,4 +469,23 @@ test("an unreadable nixi.json rejects a pending Omarchy card; repairing the file
     await ctx.until(isEnd, "turn end");
     assert.equal(outcomeOf(ctx.home, call.toolCallId), "reject");
   }] }).run;
+});
+
+// ---- Diff review r2.
+test("the unreadable-file sweep rejects on the failed read, even if the file is repaired before the sweep (r2 F2)", async () => {
+  const b = bridge({ points: ["follow-unreadable"], messages: [async ctx => {
+    const call = mcp();
+    ctx.send(prompt(call));
+    const card = await ctx.until(e => e.type === "permission" && e.toolCallId === call.toolCallId, "card");
+    writeFileSync(settingsFile(ctx.home), "{broken");
+    await barrier(b.pauseDir, "follow-unreadable.1");
+    writeFileSync(settingsFile(ctx.home), JSON.stringify({ trust: "mechanic", desktopAgents: ["omarchy"], rev: "B" }));
+    release(b.pauseDir, "follow-unreadable.1");
+    await ctx.until(e => e.type === "diagnostic" && /is unreadable/.test(e.text), "unreadable diagnostic");
+    ctx.send({ type: "permission", id: card.id, optionId: "allow" });
+    await ctx.until(isEnd, "turn end");
+    assert.equal(outcomeOf(ctx.home, call.toolCallId), "reject");
+    noPauseTimeouts(ctx.events);
+  }] });
+  await b.run;
 });

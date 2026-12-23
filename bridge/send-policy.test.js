@@ -200,3 +200,13 @@ test("abbreviations of --foreground count, as the launcher's argparse accepts th
     "omarchy agent computer windows --own", "omarchy agent computer windows --forex"])
     assert.ok(!omarchyScreenVerb(call(command)), command);
 });
+
+test("--foreground and its abbreviations count next to shell separators and quotes (r2 F1)", () => {
+  for (const command of ["omarchy agent computer windows --foreground;echo", "omarchy agent computer windows --fore&&true",
+    "omarchy agent computer windows --fo|cat", "(omarchy agent computer windows --foreground)", "omarchy agent computer windows --f>out",
+    'omarchy agent computer windows "--foreground"', "omarchy agent computer windows '--fore'", "x=$(omarchy agent computer windows --foreground)",
+    "omarchy agent computer windows\t--foreground", "omarchy agent computer windows --foreground=1;"])
+    assert.ok(omarchyScreenVerb(call(command)), command);
+  for (const command of ["omarchy agent computer windows --own;echo", "omarchy agent computer controls --find x|cat"])
+    assert.ok(!omarchyScreenVerb(call(command)), command);
+});

@@ -104,8 +104,9 @@ export function omarchyVerb(toolCall) {
 const SCREEN_VERBS = new Set(["borrow", "show", "hide"]);
 const OMARCHY_VERBS_ALL = new RegExp(OMARCHY_VERB.source, "gi");
 const foregroundFlag = (word) => /^--[a-z]/i.test(word) && "foreground".startsWith(word.slice(2).split("=")[0].toLowerCase());
+// Words split at whitespace, shell punctuation and quotes, so `--fore;` and `"--fore"` count too (r2).
 export const omarchyScreenVerb = (toolCall) => isOmarchyAgent(toolCall) && readings(toolCall).some((text) =>
-  text.split(" ").some(foregroundFlag) || [...text.matchAll(OMARCHY_VERBS_ALL)].some((m) => SCREEN_VERBS.has(m[1].toLowerCase())));
+  text.split(/[\s;&|()<>`'"$]+/).some(foregroundFlag) || [...text.matchAll(OMARCHY_VERBS_ALL)].some((m) => SCREEN_VERBS.has(m[1].toLowerCase())));
 
 export const isNixiSettings = (toolCall) => readings(toolCall).some((text) => NIXI_SETTINGS.test(text));
 

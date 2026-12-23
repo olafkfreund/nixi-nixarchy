@@ -229,8 +229,10 @@ async function followOnce() {
   } catch (error) {
     if (error.code === "ENOENT") settings = {};      // gone: the strictest level, as at a fresh start
     else {
-      // Unreadable counts as off for Omarchy: resolve its waiting cards (diff review F4). Trust is left as it is.
-      rejectBlockedPermissions();
+      if (pausePoints.size) await pauseAt("follow-unreadable");
+      // Unreadable counts as off for Omarchy: resolve its waiting cards on this failed read, not a reread
+      // (diff review F4, r2). Trust is left as it is.
+      rejectBlockedPermissions({ unreadable: true });
       if (!followBroken) emit({ type: "diagnostic", text: `${settingsPath} is unreadable; trust left as it is` });
       followBroken = true;
       return;
@@ -970,7 +972,7 @@ function answerPermission(message) {
   const pending = pendingPermissions.get(message.id);
   if (!pending) return;
   pendingPermissions.delete(message.id);
-  const picked = pending.options.find((item) => item.id === String(message.optionId || ""));
+  let picked = pending.options.find((item) => item.id === String(message.optionId || ""));
   // #249: switched off since the card was shown (a hand edit counts before the follow publishes it).
   if (omarchyBlocked(pending.toolCall)) {
     toolsInProgress.delete(pending.toolCall?.toolCallId);
@@ -979,13 +981,13 @@ function answerPermission(message) {
     emit({ type: "status", text: "Omarchy is switched off" });
     return;
   }
-  // No standing yes for Omarchy's MCP tools: "always" reaches the agent as once.
-  // With no allow_once to send, choose() cancels: never forward the standing yes (diff review F3).
+  // No standing yes for Omarchy's MCP tools: "always" reaches the agent as once. With no allow_once, the call is
+  // cancelled and reported like any refusal (diff review F3, r2).
   if (picked?.kind === "allow_always" && isOmarchyCall(pending.toolCall)) {
-    pending.resolve(guarded(pending.toolCall, choose(pending.options, "allow_once"), pending.options));
-    emit({ type: "status", text: "Working…" });
-    return;
-  }
+    picked = pending.options.find((o) => o.kind === "allow_once");
+    pending.resolve(picked ? guarded(pending.toolCall, choose(pending.options, "allow_once"), pending.options)
+      : { outcome: { outcome: "cancelled" } });
+  } else
   // #114: "always" for a plain command is kept by the bridge; the adapter gets allow_once, so no
   // adapter-side rule (Claude's own can be wildcards) ever widens it. Anything else is forwarded as picked.
   if (picked?.kind === "allow_always" && rememberable(pending.toolCall, cwd)
@@ -999,7 +1001,7 @@ function answerPermission(message) {
     pending.resolve(guarded(pending.toolCall, select(pending.options, String(message.optionId || "")), pending.options));
   }
   if (!String(picked?.kind || "").startsWith("allow")) toolsInProgress.delete(pending.toolCall?.toolCallId);
-  if (isClickOnly(pending.toolCall)) auditSend(pending.toolCall, picked);
+  if (isClickOnly(pending.toolCall)) auditSend(pending.toolCall, picked ?? null);
   emit({ type: "status", text: String(picked?.kind || "").startsWith("allow") ? "Working…" : "Tool denied" });
 }
 
@@ -1062,9 +1064,9 @@ function cancelAllPendingPermissions() {
 }
 
 // A switch-off resolves every pending card it now blocks (#249).
-function rejectBlockedPermissions() {
+function rejectBlockedPermissions({ unreadable = false } = {}) {
   for (const [id, pending] of [...pendingPermissions.entries()]) {
-    if (!omarchyBlocked(pending.toolCall)) continue;
+    if (!(unreadable ? isOmarchyCall(pending.toolCall) : omarchyBlocked(pending.toolCall))) continue;
     pendingPermissions.delete(id);
     toolsInProgress.delete(pending.toolCall?.toolCallId);
     if (isClickOnly(pending.toolCall)) auditSend(pending.toolCall, pending.options.find((o) => o.kind === "reject_once") ?? null);
