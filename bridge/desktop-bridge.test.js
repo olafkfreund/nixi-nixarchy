@@ -50,6 +50,21 @@ test("a refused call does not mark a later call that reuses its id (#259)", asyn
   assert.deepEqual(flags(second, "d1"), ["absent", "absent"]);
 });
 
+test("Mechanic: a watch start reaches the card, waits for the answer, and is not a desktop action (#266)", async () => {
+  const seen = [];
+  const { agent, events } = await runBridge({
+    settings: { trust: "mechanic" },
+    messages: [prompt("WATCH")],
+    onPermission: (event) => { seen.push(event); return { type: "permission", id: event.id, optionId: "reject" }; },
+  });
+  assert.equal(seen.length, 1, "exactly one permission card");
+  assert.equal(tools(events, "d9")[0]?.status, "pending", "the watch call was seen");
+  // The outcome is the card's answer, so the request waited for it: nothing allowed it on its own.
+  const outcome = agent.find((e) => e.method === "permissionOutcome").outcome;
+  assert.deepEqual([outcome.outcome, outcome.optionId], ["selected", "reject"]);
+  assert.ok(!events.some((e) => "desktop" in e), "a watch only observes: no desktop mark");
+});
+
 test("the agent is never told about the flag (#259)", async () => {
   const { agent } = await runBridge({ messages: [prompt(), prompt("ASK")] });
   const log = JSON.stringify(agent).replaceAll("PLEASE_DESKTOP", "");

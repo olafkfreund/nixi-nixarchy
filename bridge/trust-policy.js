@@ -117,6 +117,7 @@ function opencodeRules() {
       "*": "ask",
       ...Object.fromEntries(opencodePathDenies(EXEC_WRITE_PATHS).map((p) => [p, "deny"])),
       "*nixi/always.json": "deny", "*nixi/always.json.*": "deny",  // remembered approvals (#114)
+      "*nixi/watch-seen.json": "deny", "*nixi/watch-seen.json.*": "deny",  // the watch record (#266)
     },
     grep: "ask",
     glob: "ask",
@@ -230,6 +231,12 @@ export const EXEC_WRITE_PATHS = [
   // ...and its lock and temp files: a planted lock would stall every remembered request.
   "~/.local/state/nixi/always.json.*",
   "//**/nixi/always.json.*",
+  // The watch helper's once-per-id record (#266), and its lock and temp files: a planted id silences the owner's
+  // next notification, a planted lock stalls the helper.
+  "~/.local/state/nixi/watch-seen.json",
+  "//**/nixi/watch-seen.json",
+  "~/.local/state/nixi/watch-seen.json.*",
+  "//**/nixi/watch-seen.json.*",
 ];
 
 export const OPENCODE_PERMISSIONS = opencodeRules();
