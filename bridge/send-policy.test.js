@@ -87,6 +87,42 @@ test("Flux commands need a click", () => {
   assert.ok(!isClickOnly(call("fluxcd get all")));
 });
 
+for (const phone of ["omarchy phone", "omarchy-phone"]) {
+  test(`${phone} actions and ambiguous commands need a click`, () => {
+    for (const tail of [
+      "press Send", "type hello", "tap 1 2", "swipe 1 2 3 4", "key enter", "open tel:1",
+      "open https://x", "unknown", "$V", "status; rm x", "status\n", "read > out", "apps | head",
+      "controls --find n*", "open \`name\`", "open {x,y}", "open x?", "open [x]", "read < x",
+      "status && true", "key", "scroll across", "screenshot --scale many", "status --device",
+    ]) {
+      const command = `${phone} ${tail}`;
+      for (const value of [command, command.split(" ")]) assert.ok(isClickOnly(call(value)), command);
+    }
+  });
+
+  test(`${phone} plain read-only forms retain their normal policy`, () => {
+    for (const tail of [
+      "status", "apps", "apps --find maps", "controls", "controls --find next", "controls --role button",
+      "controls --boxes", "controls --find next --boxes --role button", "read", "screenshot",
+      "screenshot --scale 2", "screenshot --jpeg", "screenshot --jpeg --scale 2",
+      "key back", "key home", "key recents", "scroll up", "scroll down", "scroll left",
+      "scroll right contacts", "open Maps", "open 'Google Maps'",
+      "--device 127.0.0.1:5555 controls --json --boxes --no-changes",
+    ]) {
+      const command = `${phone} ${tail}`;
+      for (const value of [command, command.split(" ")]) assert.ok(!isClickOnly(call(value)), command);
+    }
+    assert.ok(!isClickOnly(call(`/opt/bin/${phone} status`)));
+  });
+}
+
+test("adb, wrapped phone actions and shell spellings need a click", () => {
+  for (const command of ["adb shell input tap 1 1", "/opt/bin/adb devices", ["adb", "version"],
+    "/bin/omarchy phone tap 1 2", "env /bin/omarchy-phone press ok", 'om""archy phone tap',
+    "om${X}archy-phone press", "om${X:-archy} phone type hi"])
+    assert.ok(isClickOnly(call(command)), JSON.stringify(command));
+});
+
 test("WhatsApp mentions need a click across shell spellings", () => {
   for (const command of ["whatsapp status", "cat messages.db", 'env WHATSAPP_HOME=/x true',
     'wha""tsapp status', "wha${X}tsapp status", "wha${X:-ts}app status", "cat runtime.json", "ls nixi-w*", "cat ~/.local/state/nixi/x", "cat $XDG_RUNTIME_DIR/*",
@@ -219,4 +255,25 @@ test("--foreground and its abbreviations count next to shell separators and quot
     assert.ok(omarchyScreenVerb(call(command)), command);   // #251: computer verbs count on their own
   for (const command of ["omarchy agent browser read;echo", "omarchy agent browser open x|cat"])
     assert.ok(!omarchyScreenVerb(call(command)), command);
+});
+
+test("an omarchy-phone-<verb> command called directly follows the same phone rule", () => {
+  for (const command of ["omarchy-phone-press Send", "omarchy-phone-type hello", "/x/bin/omarchy-phone-tap 1 2",
+    "omarchy-phone-open tel:1", "omarchy-phone-key enter", "omarchy-phone-swipe 1 2 3 4"])
+    assert.ok(isClickOnly(call(command)), command);
+  for (const command of ["omarchy-phone-status", "omarchy-phone-read", "omarchy-phone-key back", "omarchy-phone-open Maps",
+    "omarchy-phone-scroll down"])
+    assert.ok(!isClickOnly(call(command)), command);
+});
+
+test("an expansion or interpreter that builds the phone command fails closed; flags never pass as names", () => {
+  for (const command of ["omarchy $(echo phone) press Send", "omarchy `echo phone` press Send", "p=phone; omarchy $p press Send",
+    "omarchy ph*ne press Send", "omarchy ph?ne press Send",
+    "python3 -c \"import subprocess; subprocess.run(['omarchy','phone','press','Send'])\"",
+    "python3 -c \"import subprocess; subprocess.run(['omarchy', 'phone', 'tap', '1', '2'])\"",
+    "omarchy phone open -x", "omarchy phone open --text", "omarchy phone scroll down --text",
+    "omarchy phone --device -x status", "omarchy phone open '-x'"])
+    assert.ok(isClickOnly(call(command)), command);
+  for (const command of ["omarchy theme set nord", "omarchy-theme-set nord", "ls ~/phone-backups", "omarchy phone open Maps", "omarchy phone scroll down list"])
+    assert.ok(!isClickOnly(call(command)), command);
 });

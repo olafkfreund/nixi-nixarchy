@@ -24,3 +24,10 @@ Then tell the user what is watched, the timeout in effect, and how to stop it:
 the card's Cancel, or the kill switch. If it answers `busy`, say a watch is
 already running; never retry, chain watches or loop `wait`. Nixi sends the
 notification when it ends; closing the conversation ends the watch.
+
+Pointing: when the user asks where something is on the desktop and `mcp__ai-mirror__point` is available, call it
+instead of taking control. It draws a ring and an `Agent:` label around one control for a few seconds, sends no
+input and needs no control grant. If the tool is not available, describe where it is from the local manual and
+KNOWLEDGE.md, without asking for more access. `found: false` means the control is absent or withheld: say so, and
+never ask for control just to find it. If no marker appears, describe where it is in words. Only if
+`ai-mirror doctor` reports `"point": "unsupported"`, suggest `omarchy-restart-shell`; never run it yourself.

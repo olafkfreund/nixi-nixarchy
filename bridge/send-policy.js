@@ -46,14 +46,50 @@ export function isGogSend(toolCall) {
     GOG.test(words) && (API.test(words) || /[$`{}*?[]/.test(command) || SEND.test(words.replace(DRAFT_ONLY, ""))));
 }
 
+function commandReadings(command) {
+  const clean = command.replace(/\\\n/g, "").replace(/\$\{[^}]*\}/g, "").replace(/['"\\$]/g, "");
+  const defaults = command.replace(/\$\{[^}:]*:?[-=+?]([^}]*)\}/g, "$1").replace(/['"\\]/g, "");
+  return [command, clean, defaults];
+}
+
 function isFlux(toolCall) {
   let command = toolCall?.rawInput?.command;
   if (Array.isArray(command)) command = command.join(" ");
   if (typeof command !== "string") return false;
-  const clean = command.replace(/\\\n/g, "").replace(/\$\{[^}]*\}/g, "").replace(/['"\\$]/g, "");
-  const defaults = command.replace(/\$\{[^}:]*:?[-=+?]([^}]*)\}/g, "$1").replace(/['"\\]/g, "");
   const expands = /[$`\{\}*?[]/.test(command);   // (markers checked on the raw command: cleaning erases them)
-  return [command, clean, defaults].some((text) => FLUX.test(text) || (/\bflux(?:-cli|d)?\b/i.test(text) && expands));
+  return commandReadings(command).some((text) => FLUX.test(text) || (/\bflux(?:-cli|d)?\b/i.test(text) && expands));
+}
+
+// Twin of app/server.py _is_phone_act in nixoarchy-snowflake.
+const PHONE = /\bomarchy(?:\s+|-)phone\b|\badb\b/;
+const PHONE_READ = /^(?:status|read|apps(?: --find [\w.][\w.-]*)?|controls(?: --(?:find|role) [\w.][\w.-]*| --boxes)*|screenshot(?: --scale \d+| --jpeg)*|key (?:back|home|recents)|scroll (?:up|down|left|right)(?: [\w.][\w.-]*)?)$/;
+// A bare `omarchy` beside the word "phone" or any shell expansion may still build a phone command ("omarchy $(echo phone) press",
+// an interpreter's ['omarchy','phone',...] list): fail closed. A name split across strings is not caught; a deny-list can't be complete.
+const PHONE_OMARCHY = /(?<![\w.])omarchy(?![\w.])/;
+const PHONE_EXPAND = /[$`{}*?\[\\]/;
+
+export function isPhoneAct(toolCall) {
+  let command = toolCall?.rawInput?.command;
+  if (Array.isArray(command)) command = command.join(" ");
+  if (typeof command !== "string") return false;
+  if (!commandReadings(command).some((text) => PHONE.test(text)) && !(PHONE_OMARCHY.test(command) && (/\bphone\b/.test(command) || PHONE_EXPAND.test(command)))) return false;
+  if (/[$`{}*?\[;|&<>\r\n]/.test(command)) return true;
+  const match = /^[ \t]*(?:[\w./+-]*\/)?(?:omarchy[ \t]+phone[ \t]+|omarchy-phone[ \t]+|omarchy-phone-(?=[a-z]))(.+?)[ \t]*$/.exec(command);   // upstream ships one omarchy-phone-<verb> per verb
+  if (!match) return true;
+  const args = match[1].match(/(?:'[^']*'|"[^"]*"|[^ \t'"]+)+|['"]/g) ?? [];
+  const words = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--json" || arg === "--no-changes") continue;
+    if (arg === "--device") {
+      if (!args[i + 1] || !/^[\w.:][\w.:-]*$/.test(args[++i])) return true;
+      continue;
+    }
+    words.push(arg);
+  }
+  if (words[0] === "open" && words.length === 2)
+    return !/^(?:(?!-)[^:\s'"\\()#!~]+|'(?!-)[^':]+'|"(?!-)[^":\\]+")$/u.test(words[1]);
+  return !PHONE_READ.test(words.join(" "));
 }
 
 // Twin of app/server.py _WA_RE in nixoarchy-snowflake.
@@ -113,7 +149,7 @@ export const omarchyScreenVerb = (toolCall) => isOmarchyAgent(toolCall) && readi
 export const isNixiSettings = (toolCall) => readings(toolCall).some((text) => NIXI_SETTINGS.test(text));
 
 export const isClickOnly = (toolCall) => isHerdrWrite(toolCall) || isGogSend(toolCall) || isFlux(toolCall) || isWhatsapp(toolCall)
-  || isOmarchyAgent(toolCall) || isNixiSettings(toolCall);
+  || isOmarchyAgent(toolCall) || isNixiSettings(toolCall) || isPhoneAct(toolCall);
 
 const GOG_COMMANDS = [
   "chat messages create", "chat messages post", "chat messages send", "gmail drafts post",

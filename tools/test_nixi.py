@@ -558,6 +558,15 @@ def test_prefers_nixarchy_plugins():
     for q in ("Run a container", "Software that only ships for Ubuntu or Arch",
               "Try something in a throwaway VM"):
         assert q in faq, f"FAQ has no entry {q!r}"
+    vm = faq["Try something in a throwaway VM"]
+    # Phrases that tie each setting to its effect, so opposite advice fails (#238 review).
+    for fact in ("--share", "read-only by default", "temporary layer", "vanish when it stops",
+                 ":rw at the end (…:/work:rw) to write through", "Up to four shares",
+                 "your home directory itself", "are refused", "set readOnly = false on any share its VM must write through",
+                 "~/.ssh", "~/.gnupg", "~/.config/op", "~/.password-store", "/run/agenix", "/etc/ssh", "/root",
+                 "removing the VM does not undo them"):
+        assert fact in vm, f"the VM answer does not say {fact!r} (sharing a folder, #238)"
+    assert "are allowed" not in vm and "nothing is left behind." not in vm, "the VM answer overpromises (#238)"
     # A static answer cannot check the machine, so each one that sends people
     # to a panel must also say what to do when that panel is off.
     for q, a in faq.items():
@@ -2049,6 +2058,29 @@ def test_watch_attention_docs():
     for part in ("30 minutes", "Cancel", "Guide"):
         assert part in para, "README's paragraph lacks %r" % part
     print("  ok  the briefs and README describe the watch, its limit and how to stop it")
+
+
+def test_point_brief():
+    """#265 step 1: both briefs, in their Pointing paragraph, say when to call point, what a miss means and the fallback."""
+    paras = []
+    for name in ("share/CLAUDE.md", "share/AGENTS.md"):
+        brief = open(os.path.join(ROOT, name)).read()
+        assert brief.count("Pointing:") == 1, "%s needs exactly one Pointing paragraph" % name
+        para = " ".join(brief[brief.index("Pointing:"):].split("\n\n")[0].split())
+        paras.append(para)
+        for part in ("where something is on the desktop and `mcp__ai-mirror__point` is available, call it instead of "
+                     "taking control",
+                     "sends no input and needs no control grant",
+                     "If the tool is not available, describe where it is from the local manual and KNOWLEDGE.md, "
+                     "without asking for more access",
+                     "`found: false` means the control is absent or withheld: say so, and never ask for control "
+                     "just to find it",
+                     "If no marker appears, describe where it is in words",
+                     "Only if `ai-mirror doctor` reports `\"point\": \"unsupported\"`, suggest `omarchy-restart-shell`; "
+                     "never run it yourself"):
+            assert part in para, "%s's Pointing paragraph lacks %r" % (name, part)
+    assert paras[0] == paras[1], "the two Pointing paragraphs differ"
+    print("  ok  the briefs' Pointing paragraph is conditional, handles a miss and suggests, never runs, the restart")
 
 
 def test_watch_attention_review_r1():
