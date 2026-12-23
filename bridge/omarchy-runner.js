@@ -44,6 +44,7 @@ export function createRunner({ broker, admit, bindTurn, env, pause = async () =>
     try {
       const bound = await bindTurn(toolUseId, tool);
       if (!bound?.ok) return refused(bound?.why || "Nixi could not tie this call to a turn");
+      if (!waiting.has(key)) return refused("the call was cancelled"); // withdrawn during the bind hold: no card
       let seen = null;
       if (scope) {
         const lease = await broker.request(scope, bound.turn, conn.connId, call);

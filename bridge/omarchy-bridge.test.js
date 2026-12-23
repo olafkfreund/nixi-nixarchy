@@ -1183,3 +1183,36 @@ test("race: Stop against the backend switch: the ack arrives in 2 s with calls t
   });
 });
 
+
+// Review F3: one allowed toolUseId runs once; a second run of it, with any arguments, is refused.
+test("review F3: a toolUseId that already ran is refused the second time", async () => {
+  await withGrants({}, async (ctx, g) => {
+    const adapter = spawnAdapter(ctx);
+    try {
+      await g.report(named("R1", "agent_browser_open"));
+      const first = await adapter.call("agent_browser_open", { url: "example.com" }, "R1");
+      assert.ok(!first.isError, resultText(first));
+      const again = await adapter.call("agent_browser_open", { url: "example.org" }, "R1");
+      assert.equal(again.isError, true, resultText(again));
+      assert.match(resultText(again), /already ran/);
+      assert.equal(opens(g).length, 1);
+    } finally { adapter.stop(); }
+  });
+});
+
+// Review F5: a bind hold that timed out leaves no waker, and a card Stop refused leaves no decision behind.
+test("review F5: Stop leaves no bind waker and no decision for a refused card", async () => {
+  await withGrants({ mode: "permission", points: ["stop-acked"] }, async (ctx, g) => {
+    const adapter = spawnAdapter(ctx);
+    try {
+      const ghost = await adapter.call("agent_browser_back", {}, "T_ghost");
+      assert.equal(ghost.isError, true);
+      const call = named("C1", "agent_browser_open");
+      ctx.send({ type: "prompt", text: "PLEASE_TOOL_CANCELLABLE " + JSON.stringify(call) });
+      await ctx.until(e => e.type === "permission" && e.toolCallId === "C1", "card");
+      await g.stop("F5");
+      const left = JSON.parse(readFileSync(join(g.pauseDir, "stop-acked.1.entered"), "utf8"));
+      assert.deepEqual(left, { bindWaiters: 0, decisions: 0, turns: 0 });
+    } finally { adapter.stop(); }
+  });
+});

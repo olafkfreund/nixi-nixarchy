@@ -47,6 +47,11 @@ if (path.basename(exe) === "omarchy-agent-browser" && argv[0] === "quit") {
   if (mode === "fail") { process.stderr.write("quit failed"); process.exit(1); }
   if (mode === "hang") setInterval(() => {}, 1 << 30);
   else finish();
+} else if (process.env.NIXI_FAKE_OMARCHY_SPEW_BYTES) {
+  // Review F4: more output than the runner keeps, then a long wait, so the overflow stop shows.
+  note("start");
+  process.stdout.write("x".repeat(Number(process.env.NIXI_FAKE_OMARCHY_SPEW_BYTES)));
+  setInterval(() => {}, 1 << 30);
 } else if (process.env.NIXI_FAKE_OMARCHY_SLEEP_MS) {
   // A slow call: an interruptible sleep, so the SIGINT handler can run.
   note("start");

@@ -17,6 +17,7 @@ const MAX_STRING = 4096;
 const MAX_STDIN = 64 * 1024;
 const MAX_STDERR = 8 * 1024;
 const MAX_IMAGE = 8 * 1024 * 1024;
+const MAX_OUTPUT = 16 * 1024 * 1024;
 
 const INSTRUCTIONS = [
   "These tools are the agent's own browser, out of the person's sight, plus agent_desktop_ask to reach the person.",
@@ -346,13 +347,27 @@ export function startChild(prepared, env, onExit = () => {}) {
   const entry = { stopping: null, forced: false, exited: false };
   let finished;
   entry.done = new Promise(resolve => { finished = resolve; });
+  // The output cap is ours, not execFile's: its overflow kill is a SIGTERM; this one stops the one way (review F4).
+  let size = 0, overflow = false;
   const child = execFile(prepared.exe, prepared.argv, {
-    env: { ...env, OMARCHY_PATH: prepared.pin }, maxBuffer: 16 * 1024 * 1024, encoding: "utf8",
+    env: { ...env, OMARCHY_PATH: prepared.pin }, maxBuffer: Infinity, encoding: "utf8",
   }, (error, stdout, stderr) => {
     clearTimeout(timeout);
     onExit();
-    finished({ error, stdout, stderr });
+    finished(overflow ? { error: Object.assign(new Error("output over 16 MiB"), { killed: true }), stdout: "", stderr: "" }
+      : { error, stdout, stderr });
   });
+  const count = chunk => {
+    size += Buffer.byteLength(chunk);
+    if (size <= MAX_OUTPUT || overflow) return;
+    overflow = true;
+    // Stop collecting: a flowing stream with no data listener drains and discards, so memory stays at the cap.
+    child.stdout.removeAllListeners("data");
+    child.stderr.removeAllListeners("data");
+    entry.stop();
+  };
+  child.stdout.on("data", count);
+  child.stderr.on("data", count);
   child.on("exit", () => { entry.exited = true; });
   entry.child = child;
   entry.stop = () => {

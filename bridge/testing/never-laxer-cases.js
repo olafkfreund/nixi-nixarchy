@@ -373,6 +373,12 @@ function pinnedCases() {
   for (const [name, command] of [["windows --own", "omarchy agent computer windows --own"], ["press", 'omarchy agent computer press "OK"'],
     ["launch", "omarchy agent computer launch --app-id=x.desktop firefox"], ["borrow", 'omarchy agent computer borrow "x"']])
     add("omarchyScreenVerb", name, true, command);
+  // Review F2: launcher spellings the verb parse cannot read fail closed.
+  for (const [name, command] of [["variable launcher", "x=computer; omarchy agent $x windows --foreground"],
+    ["line continuation", "omarchy agent computer\\\nwindows"], ["glob", "omarchy agent c* windows"],
+    ["hyphen glob", "omarchy-agent-c* windows"], ["single-char glob", "omarchy agent comp?ter windows"],
+    ["brace list", "omarchy agent {computer,} windows"]])
+    add("omarchyScreenVerb", name, true, command);
   return rows;
 }
 
@@ -566,7 +572,8 @@ export const INVENTORY = [
   // #251
   ...["card absent", "card 0", "card space 1", "card true", "Guide", "Omarchy off in memory", "Omarchy off on disk",
     "no session", "stale turn", "foreground from an ended turn"].map(name => `admitDecision / ${name}`),
-  ...["windows --own", "press", "launch", "borrow"].map(name => `omarchyScreenVerb / ${name}`),
+  ...["windows --own", "press", "launch", "borrow", "variable launcher", "line continuation", "glob", "hyphen glob",
+    "single-char glob", "brace list"].map(name => `omarchyScreenVerb / ${name}`),
   "OpenCode sample / external_directory",
   "OpenCode sample / read",
   "OpenCode sample / edit",

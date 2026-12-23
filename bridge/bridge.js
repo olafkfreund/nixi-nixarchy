@@ -539,6 +539,7 @@ const turnOf = new Map();          // Omarchy toolCallId -> the turn it was firs
 const stoppedIds = new Set();      // tombstones of pruned ids: never bound again
 const decisionOf = new Map();      // Omarchy toolCallId -> { state: pending|allowed|refused, tool }
 const bindWaiters = new Map();     // toolCallId -> wakers of bindTurn calls holding for its report
+const ranIds = new Set();          // ids that already started a run: one run per tool use (review F3)
 const BIND_HOLD_MS = 1000;
 const OMARCHY_PREFIX = "mcp__omarchy__";
 const staleOmarchy = (toolCall, reqTurn) => isOmarchyCall(toolCall) && reqTurn <= stoppedThrough;
@@ -558,9 +559,15 @@ async function bindTurn(toolUseId, tool) {
   if (stoppedIds.has(toolUseId)) return refuse("this call belongs to a stopped turn");
   if (!turnOf.has(toolUseId)) {
     await new Promise(resolve => {
-      const timer = setTimeout(resolve, BIND_HOLD_MS);
       const wakers = bindWaiters.get(toolUseId) ?? [];
-      wakers.push(() => { clearTimeout(timer); resolve(); });
+      const wake = () => { clearTimeout(timer); resolve(); };
+      // Timed out: take this waker back, so an id never reported leaves nothing behind (review F5).
+      const timer = setTimeout(() => {
+        wakers.splice(wakers.indexOf(wake), 1);
+        if (!wakers.length && bindWaiters.get(toolUseId) === wakers) bindWaiters.delete(toolUseId);
+        resolve();
+      }, BIND_HOLD_MS);
+      wakers.push(wake);
       bindWaiters.set(toolUseId, wakers);
     });
     if (stoppedIds.has(toolUseId)) return refuse("this call belongs to a stopped turn");
@@ -572,6 +579,8 @@ async function bindTurn(toolUseId, tool) {
     if (decision.state === "pending") return refuse("this call's permission is still waiting for an answer");
     if (decision.state !== "allowed") return refuse("this call's permission was not given");
   }
+  if (ranIds.has(toolUseId)) return refuse("this call already ran");
+  ranIds.add(toolUseId);
   return { ok: true, turn: turnOf.get(toolUseId) };
 }
 // #102: opencode ends a turn on any refusal, leaving nothing on screen. Track
@@ -822,7 +831,9 @@ const client = {
       if (omarchyTool) {
         const picked = options.find((o) => o.id === outcome?.outcome?.optionId);
         const allowed = outcome?.outcome?.outcome === "selected" && String(picked?.kind || "").startsWith("allow");
-        decisionOf.set(callId, { state: allowed ? "allowed" : "refused", tool: decisionOf.get(callId)?.tool ?? "" });
+        // A request Stop pruned stays pruned: no decision re-enters for a tombstoned id (review F5).
+        if (stoppedIds.has(callId)) decisionOf.delete(callId);
+        else decisionOf.set(callId, { state: allowed ? "allowed" : "refused", tool: decisionOf.get(callId)?.tool ?? "" });
       }
       return outcome;
     });
@@ -874,7 +885,7 @@ async function stopEverything(message) {
   const budget = delay(2000, late, { ref: false });
   revokeAll("stop");
   stoppedThrough = Math.max(stoppedThrough, turn);
-  for (const [id, callTurn] of turnOf) if (callTurn <= stoppedThrough) { turnOf.delete(id); decisionOf.delete(id); stoppedIds.add(id); }
+  for (const [id, callTurn] of turnOf) if (callTurn <= stoppedThrough) { turnOf.delete(id); decisionOf.delete(id); ranIds.delete(id); stoppedIds.add(id); }
   for (const [id, pending] of [...pendingPermissions.entries()]) {
     if (!isOmarchyCall(pending.toolCall)) continue;
     pendingPermissions.delete(id);
@@ -904,6 +915,8 @@ async function stopEverything(message) {
     turn: turnOver === true,
   };
   const forced = finished ? done.forced : 0;
+  // Test-only, non-blocking: what Stop left behind (review F5).
+  pauseRecord("stop-acked", JSON.stringify({ bindWaiters: bindWaiters.size, decisions: decisionOf.size, turns: turnOf.size }));
   ack("stop", Object.values(parts).every(Boolean), { id: stopId(message.id), parts, forced });
 }
 

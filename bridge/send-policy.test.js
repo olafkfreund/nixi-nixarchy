@@ -277,3 +277,16 @@ test("an expansion or interpreter that builds the phone command fails closed; fl
   for (const command of ["omarchy theme set nord", "omarchy-theme-set nord", "ls ~/phone-backups", "omarchy phone open Maps", "omarchy phone scroll down list"])
     assert.ok(!isClickOnly(call(command)), command);
 });
+
+// Review F2: a launcher name the parse cannot read as a browser call or `ask` fails closed: refused, no card.
+const F2_SLIPS = ["x=computer; omarchy agent $x windows --foreground", "omarchy agent computer\\\nwindows",
+  "omarchy agent c* windows", "omarchy-agent-c* windows", "omarchy agent comp?ter windows", "omarchy agent {computer,} windows",
+  "omarchy $(echo agent) computer windows", "omarchy agent browser open x; omarchy agent c* windows"];
+test("review F2: an Omarchy launcher the parse cannot read is refused, not carded", () => {
+  for (const command of F2_SLIPS) assert.ok(omarchyScreenVerb(call(command)), JSON.stringify(command));
+  for (const command of ["omarchy agent browser open https://example.com", "omarchy-agent-browser screenshot",
+    "python -m omarchy_computer.browser read", "omarchy agent computer ask x", "omarchy agent computer --json ask x",
+    'omarchy agent browser open "$URL"', "omarchy theme set \"$t\"", "echo omarchy agent-free"])
+    assert.ok(!omarchyScreenVerb(call(command)), command);
+});
+

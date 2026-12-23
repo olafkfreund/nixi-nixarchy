@@ -522,3 +522,33 @@ test("race: a missing guard mark throws", async t => {
   await assert.rejects(runnerWithout(t, "// guard:nonexistent"), /expected exactly one/);
 });
 
+
+// Review F1: a call withdrawn during the 1 s bind hold must not reach the broker, or a card opens for a dead call.
+for (const how of ["cancel", "closeConn"]) {
+  test(`review F1: ${how} during the bind hold opens no grant card and starts nothing`, async t => {
+    const s = setup(t);
+    let bound;
+    s.state.bind = () => new Promise(resolve => { bound = resolve; });
+    const c = conn();
+    const result = s.runner.run(c, msg(1, "agent_desktop_windows"));
+    await waitFor(() => bound, "the bind hold");
+    how === "cancel" ? s.runner.cancel(c, 1) : s.runner.closeConn(c);
+    bound({ ok: true, turn: 1 });
+    assert.equal(isError(await result), true);
+    assert.equal(s.events.filter(e => e.type === "grant_request").length, 0);
+    assert.equal(s.broker.state().pending, null);
+    assert.deepEqual(s.runs(), []);
+  });
+}
+
+// Review F4: output over the cap stops the child the one way, SIGINT then SIGKILL after the grace, never SIGTERM.
+test("review F4: an output overflow stops the child with one SIGINT", async t => {
+  const s = setup(t, { extra: { NIXI_FAKE_OMARCHY_SPEW_BYTES: String(17 * 1024 * 1024), NIXI_FAKE_OMARCHY_IGNORE_INT: "1" } });
+  const started = Date.now();
+  const result = await s.runner.run(conn(), msg(1, "agent_browser_open", { url: "example.com" }));
+  assert.equal(isError(result), true, textOf(result));
+  assert.ok(Date.now() - started < 3000, `${Date.now() - started} ms`);
+  const pid = s.marks("start")[0]?.pid;
+  assert.ok(pid, "the child started");
+  assert.equal(s.marks("sigint", pid).length, 1);
+});
