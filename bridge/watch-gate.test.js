@@ -99,7 +99,17 @@ for (const [name, raw, allowed] of [
   // QML's text decoding and Node's may disagree on a BOM; the helper fails closed.
   ["BOM before local mechanic", '\ufeff{"trust": "mechanic", "agent": "claude"}', "ambiguous BOM"],
   ["BOM before local guide", '\ufeff{"trust": "guide", "agent": "claude"}', "ambiguous BOM"],
+  // String(array) joins its elements (diff review r2 F7).
+  ["agent [\"claude\"]", '{"trust": "mechanic", "agent": ["claude"]}'],
+  ["agent [[\"claude\"]]", '{"trust": "mechanic", "agent": [["claude"]]}'],
+  ["agent []", '{"trust": "mechanic", "agent": []}'],
+  ["agent [null]", '{"trust": "mechanic", "agent": [null]}'],
+  ["agent [\"codex\"]", '{"trust": "mechanic", "agent": ["codex"]}'],
+  ["agent [\"claude\", \"x\"]", '{"trust": "mechanic", "agent": ["claude", "x"]}'],
 ]) fixtures.push([name, { localRaw: raw, shared: { trust: "guide" }, defaultAgent: "claude" }, allowed]);
+// A valid integer past Python's default digit limit must not discard a restrictive local file (r2 F2).
+fixtures.push(["huge integer in local guide over shared mechanic", { localRaw: '{"trust": "guide", "agent": "claude", "pad": '
+  + "9".repeat(5000) + "}", shared: { trust: "mechanic", agent: "claude" }, defaultAgent: "claude" }]);
 // Every agent, level and desktopAgents value never-laxer pins (testing/never-laxer-cases.js).
 for (const agent of ["claude", "codex", "opencode", "unknown-agent"])
   for (const trust of ["guide", "mechanic"])

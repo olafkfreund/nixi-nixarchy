@@ -2168,6 +2168,149 @@ def test_watch_attention_review_r1():
           "first-run stale, parser errors, huge times, and a gate re-checked while running")
 
 
+def test_watch_attention_review_r2():
+    """#266 diff review r2: each case fails on the helper as it stood after the r1 fixes."""
+    import io
+    env, saved, rig = _watch_rig()
+    try:
+        m = load("nixi_watch_attention", "bin/nixi-watch-attention")
+        cfg = os.path.join(env["HOME"], ".config", "omarchy")
+        os.makedirs(os.path.join(cfg, "defaults"), exist_ok=True)
+        local, shared = os.path.join(cfg, "nixi.json"), os.path.join(cfg, "nixi-shared.json")
+
+        def settings(raw, agent="claude", shared_raw=None):
+            with open(local, "w") as f:
+                f.write(raw)
+            with open(os.path.join(cfg, "defaults", "agent"), "w") as f:
+                f.write(agent + "\n")
+            if shared_raw is None:
+                if os.path.exists(shared):
+                    os.unlink(shared)
+            else:
+                with open(shared, "w") as f:
+                    f.write(shared_raw)
+
+        # F2: a valid huge integer keeps the local file, and its Guide, as Node keeps it.
+        settings('{"trust": "guide", "pad": %s}' % ("9" * 5000), shared_raw='{"trust": "mechanic", "agent": "claude"}')
+        assert m.settings_gate(env) is False, "F2: a huge integer dropped the local trust: guide"
+        # F7: Ask.qml's String(array) joins the elements.
+        for value, default, want in (('["claude"]', "codex", True), ('[["claude"]]', "codex", True),
+                                     ("[]", "claude", True), ("[null]", "claude", True),
+                                     ('["codex"]', "claude", False), ('["claude", "x"]', "claude", False)):
+            settings('{"trust": "mechanic", "agent": %s}' % value, default)
+            assert m.settings_gate(env) is want, "F7: agent %s with default %s" % (value, default)
+        settings('{"trust": "mechanic", "agent": "claude"}')
+
+        # F8: a refused prctl stops the notifier before exec.
+        real_libc, parent = m._LIBC, os.getpid()
+        m._LIBC = type("Denied", (), {"prctl": staticmethod(lambda *a: -1)})()
+        try:
+            child = os.fork()
+            if child == 0:
+                try:
+                    m._die_with(parent)()
+                    os._exit(0)
+                except BaseException:
+                    os._exit(2)
+            code = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+        finally:
+            m._LIBC = real_libc
+        assert code == 1, "F8: the notifier went on after prctl failed (exit %d)" % code
+
+        # F1: a command that arrives after the gate closed, before the next tick, is not acted on.
+        settings('{"trust": "mechanic"}', "codex")
+        r, w = os.pipe()
+        os.write(w, b'{"type": "cancel"}\n{"type": "exited"}\n')
+        os.close(w)
+        out = io.StringIO()
+        try:
+            m.run(env, out, fd=r, interval=3600)
+        finally:
+            os.close(r)
+        lines = [json.loads(x) for x in out.getvalue().splitlines()]
+        assert not os.path.exists(os.path.join(rig, "cancel")) and {"type": "off"} in lines, "F1: %r" % lines
+        settings('{"trust": "mechanic", "agent": "claude"}')
+
+        clock = [1000.0]
+
+        def tracker(results, sent):
+            def notify(argv):
+                sent.append(argv)
+                return results.pop(0) if results else True
+            out = io.StringIO()
+            return m.Tracker(env, out, now=lambda: clock[0], notify=notify), out
+
+        def fresh():
+            _watch_put(env, None)
+            _watch_seed(env)
+
+        real_save = m.save_state
+
+        # F3: no attempt without a recorded reservation: a failing record write never becomes unlimited sends.
+        fresh()
+        _watch_put(env, _ended(1, "confirmed"))
+        sent = []
+        m.save_state = lambda dfd, state: (_ for _ in ()).throw(OSError("read-only"))
+        try:
+            t, _ = tracker([False] * 9, sent)
+            for _ in range(5):
+                t.poll()
+        finally:
+            m.save_state = real_save
+        assert sent == [], "F3: %d attempts with no reservation on record" % len(sent)
+
+        # F4: a budget used up by a helper that died before settling is honoured by its replacement.
+        fresh()
+        with open(_watch_state_path(env), "w") as f:
+            json.dump({"seeded": True, "seen": [], "stale": [], "tries": {_wid(2): 3}}, f)
+        _watch_put(env, _ended(2, "confirmed"))
+        sent = []
+        t, out = tracker([], sent)
+        t.poll()
+        assert sent == [] and _wid(2) in json.load(open(_watch_state_path(env)))["seen"], "F4: %r" % sent
+        assert "could not be sent" in out.getvalue()
+
+        # F5: a replacement helper cannot rebuild a half-tried result the file no longer shows: it says so once
+        # and settles it, so a failed send is never silently dropped. One still in the file is retried.
+        fresh()
+        with open(_watch_state_path(env), "w") as f:
+            json.dump({"seeded": True, "seen": [], "stale": [], "tries": {_wid(5): 1, _wid(6): 1}}, f)
+        _watch_put(env, _ended(6, "confirmed"))
+        sent = []
+        t, out = tracker([], sent)
+        t.poll()
+        st = json.load(open(_watch_state_path(env)))
+        assert out.getvalue().count("could not be sent") == 1, "F5: %r" % out.getvalue()
+        assert len(sent) == 1 and _wid(5) in st["seen"] and _wid(6) in st["seen"] and st["tries"] == {}, \
+            "F5: %d sends, state %r" % (len(sent), st)
+
+        # F6: the closing notice's record write is retried like any other.
+        fresh()
+        _watch_put(env, _watching(3))
+        sent, failures = [], [1]
+
+        def flaky(dfd, state):
+            if failures and _wid(3) in state["seen"]:
+                failures.pop()
+                raise OSError("disk full")
+            return real_save(dfd, state)
+        t, _ = tracker([], sent)
+        t.poll()
+        _watch_put(env, _ended(3, "cancelled", ended_at=clock[0]))
+        m.save_state = flaky
+        try:
+            t.command({"type": "exited"})
+            t.poll()
+        finally:
+            m.save_state = real_save
+        seen = json.load(open(_watch_state_path(env)))["seen"]
+        assert len(sent) == 1 and _wid(3) in seen, "F6: %d sends, seen %r" % (len(sent), seen)
+    finally:
+        _watch_rig_done(env, saved, rig, [])
+    print("  ok  diff review r2: commands behind the gate, huge integers, array agents, prctl refused, "
+          "no send without a reservation, a used-up budget, and the closing notice's record write")
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

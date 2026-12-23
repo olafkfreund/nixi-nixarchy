@@ -508,6 +508,14 @@ Each heavy step starts by writing its tests. Its red command is that test run **
   - Step 2's disk-full test now covers a transient write failure, and expects 1 send, not 2.
   - `trust-policy.js` also denies `~/.local/state/nixi/.watch-seen.json.*` and `//**/nixi/.watch-seen.json.*`, plus the OpenCode key `*nixi/.watch-seen.json.*`. These cover nixi_safeio's temp name, `.watch-seen.json.<hex>.tmp`, and only add denies.
   - Residual, not covered by O2's wording: if the record write keeps failing until the helper restarts, the replacement repeats that one notification (see the r1 F5 triage).
+- Codex diff review r2 fixes (steps 1-4 code):
+  - The helper re-checks the settings gate before it acts on a command from stdin, not only before a poll.
+  - Settings numbers parse as doubles, as in JavaScript, so an integer past Python's digit limit no longer drops the file.
+  - The agent selection is turned into JavaScript's `String(...)` text (`_js_text`): `["claude"]` is `claude`, and `[]` or `[null]` is empty, which means the default.
+  - An attempt is made only after its count is written to the record. When that write fails, the record stays held and nothing is sent. A count already at 3 gives up with the diagnostic and does not send.
+  - A sent id whose record write failed is retried even when it is already known, which covers the closing notice's cancelled record.
+  - A refused `prctl` stops the notifier before exec.
+  - A result whose send failed is retried only by the helper that saw it. If that helper restarts before the retry and the file has moved on, the replacement cannot rebuild the notification. On its first poll it emits "a watch notification could not be sent" for each such `tries` id (neither seen nor in the file) and records it as seen, so a failed send is never silently dropped (r2 F5).
 
 ## Evidence
 - 1: `python3 -B tools/test_nixi.py` → all checks passed (the watch helper's gate and reading case ok)

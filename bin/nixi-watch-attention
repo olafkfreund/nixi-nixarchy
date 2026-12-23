@@ -114,8 +114,9 @@ def _no_constant(name):
 
 
 def _bridge_json(data):
-    """JSON as readFile(..., "utf8") + JSON.parse read it: bad UTF-8 becomes U+FFFD, NaN and Infinity are errors."""
-    return json.loads(data.decode("utf-8", "replace"), parse_constant=_no_constant)
+    """JSON as readFile(..., "utf8") + JSON.parse read it: bad UTF-8 becomes U+FFFD, NaN and Infinity are errors,
+    and every number is a double, so no integer is too long (Python's digit limit would drop the whole file)."""
+    return json.loads(data.decode("utf-8", "replace"), parse_constant=_no_constant, parse_int=float)
 
 
 def _read_text(path):
@@ -185,6 +186,21 @@ def gate(env):
     return command is not None and _has_watch(command, env)
 
 
+def _js_text(value, nested=False):
+    """JavaScript's String(value) for parsed JSON, as far as a harness name can depend on it."""
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return "" if nested else "null"           # [null] joins to ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, list):
+        return ",".join(_js_text(v, True) for v in value)
+    if isinstance(value, dict):
+        return "[object Object]"
+    return repr(value)                            # a number: never a harness name
+
+
 def settings_gate(env):
     """The settings half of gate(): cheap enough to re-check on every poll, which catches a change no Nixi
     settings event announces (the Omarchy default agent)."""
@@ -200,14 +216,11 @@ def settings_gate(env):
         if trust != "mechanic":                     # resolveTrust: anything else is Guide
             return False
         # Ask.qml tests the local key's presence and passes String(x || ""): a falsy value means "no choice",
-        # any other non-string becomes text such as "true" that resolveHarness rejects -- so off, never the default.
+        # anything else becomes its JavaScript text, so true is "true" (rejected) and ["claude"] is "claude".
         agent = local["agent"] if "agent" in local else shared.get("agent")
         if agent is None or agent is False or agent == "" or (type(agent) in (int, float) and agent == 0):
             agent = ""
-        elif isinstance(agent, str):
-            agent = agent.strip()
-        else:
-            return False
+        agent = _js_text(agent).strip()
         if not agent:
             agent = _read_text(os.path.join(cfg, "defaults", "agent"))
     except Unsafe:
@@ -375,8 +388,8 @@ PR_SET_PDEATHSIG = 1
 def _die_with(parent):
     """A notifier must not outlive its helper: a replacement helper would send the same id again (#266 r1 F6)."""
     def preexec():
-        _LIBC.prctl(PR_SET_PDEATHSIG, 9, 0, 0, 0)    # SIGKILL when the helper dies
-        if os.getppid() != parent:                   # it already died before prctl took effect
+        # SIGKILL when the helper dies; a refused prctl, or a helper already gone, means no notifier at all.
+        if _LIBC.prctl(PR_SET_PDEATHSIG, 9, 0, 0, 0) != 0 or os.getppid() != parent:
             os._exit(1)
     return preexec
 
@@ -442,7 +455,9 @@ class Tracker:
             or (rec["phase"] == "watching" and now > rec["expires_at"] + STALE_AFTER
                 and rec["id"] not in self.stale_known))]
         ids = {rec["id"] for rec, _ in current}
-        pending = [held for rid, held in self.held.items() if rid not in ids and rid not in self.known] + current
+        # A sent id whose write failed stays held even when known: a closing notice's cancellation is known early.
+        pending = [held for rid, held in self.held.items()
+                   if rid not in ids and (rid not in self.known or rid in self.sent)] + current
         closing = self._closing_record(top, last, now)
         if self.seeded and not pending and closing is None:
             return
@@ -495,9 +510,13 @@ class Tracker:
         """One attempt, counted in the record before it is made, so the budget holds across helpers and
         restarts. True once the id is done: sent, or given up after ATTEMPTS."""
         rid = rec["id"]
-        n = state["tries"].get(rid, 0) + 1
-        state["tries"][rid] = n
-        self._save(dfd, state)
+        n = state["tries"].get(rid, 0)
+        if n >= ATTEMPTS:                        # used up by a helper that died before settling it
+            self._diagnose("a watch notification could not be sent")
+            return True
+        n = state["tries"][rid] = n + 1
+        if not self._save(dfd, state):           # no attempt that is not on record: it stays held instead
+            return False
         if self.notify(notify_argv(self.notify_cmd, summary, body)):
             self.sent.add(rid)
             return True
@@ -518,8 +537,18 @@ class Tracker:
                 self.stale_known.update(stale)
                 self.seeded = True
             return
-        self.seeded = True
         seen, stale = state["seen"], state["stale"]
+        if not self.seeded:
+            # A replacement cannot rebuild a half-tried result the file no longer shows: say so, and settle it.
+            here = {rec["id"] for rec in (top, last) if rec}
+            lost = [rid for rid in state["tries"] if rid not in seen and rid not in here]
+            if lost:
+                self._diagnose("a watch notification could not be sent")
+                for rid in lost:
+                    seen.append(rid)
+                    state["tries"].pop(rid)
+                self._save(dfd, state)
+        self.seeded = True
         for rec, where in pending:
             rid = rec["id"]
             if rid in seen:
@@ -530,10 +559,12 @@ class Tracker:
                     stale.append(rid)
                     self._save(dfd, state)
                 self.stale_known.add(rid)
+            elif rid in self.sent:
+                self._settled(dfd, state, rec, where)   # already sent: only its write is still owed
             elif rec["result"] == "cancelled":
                 self.known.add(rid)                     # silent; a closing notice is decided below
-            elif (where == "last" and rid in stale) or rid in self.sent:
-                self._settled(dfd, state, rec, where)   # silent: a stale watch's made-up ending, or already sent
+            elif where == "last" and rid in stale:
+                self._settled(dfd, state, rec, where)   # silent: a stale watch's made-up ending
             elif self._send(dfd, state, rec, *notification_for(rec["kind"], rec["result"])):
                 self._settled(dfd, state, rec, where)   # only after the send: a crash here can repeat it once
             else:
@@ -576,6 +607,9 @@ def run(env, out, fd=None, interval=1.0):
             *lines, buf = (buf + data).split(b"\n")
             if len(buf) > 4096:
                 buf = b""
+            if lines and not settings_gate(env):    # a command acts on the file or the mirror: gate it too
+                emit(out, {"type": "off"})
+                return 0
             for line in lines:
                 try:
                     tracker.command(json.loads(line))
