@@ -17,7 +17,10 @@ let stdin = "";
 try { stdin = fs.readFileSync(0, "utf8"); } catch {}
 if (process.env.NIXI_FAKE_OMARCHY_LOG)
   fs.appendFileSync(process.env.NIXI_FAKE_OMARCHY_LOG,
-    JSON.stringify({ exe, argv, stdin, OMARCHY_PATH: process.env.OMARCHY_PATH ?? null }) + "\\n");
+    JSON.stringify({ exe, argv, stdin, OMARCHY_PATH: process.env.OMARCHY_PATH ?? null, pid: process.pid }) + "\\n");
+// A slow call, for cancellation tests.
+if (process.env.NIXI_FAKE_OMARCHY_SLEEP_MS)
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.NIXI_FAKE_OMARCHY_SLEEP_MS));
 if (${JSON.stringify(refuse)}) {
   process.stderr.write(${JSON.stringify(STDERR_SENTINEL)} + " " + "x".repeat(20 * 1024));
   process.exit(1);
