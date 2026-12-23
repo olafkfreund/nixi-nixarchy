@@ -13,23 +13,45 @@ const fs = require("node:fs");
 const path = require("node:path");
 const exe = process.argv[1];
 const argv = process.argv.slice(2);
+const LOG = process.env.NIXI_FAKE_OMARCHY_LOG;
+// Event lines carry "event"; run lines do not.
+const note = event => { if (LOG) fs.appendFileSync(LOG, JSON.stringify({ event, pid: process.pid, verb: argv[0] ?? null }) + "\\n"); };
 let stdin = "";
 try { stdin = fs.readFileSync(0, "utf8"); } catch {}
-if (process.env.NIXI_FAKE_OMARCHY_LOG)
-  fs.appendFileSync(process.env.NIXI_FAKE_OMARCHY_LOG,
-    JSON.stringify({ exe, argv, stdin, OMARCHY_PATH: process.env.OMARCHY_PATH ?? null, pid: process.pid }) + "\\n");
+if (LOG)
+  fs.appendFileSync(LOG, JSON.stringify({ exe, argv, stdin, OMARCHY_PATH: process.env.OMARCHY_PATH ?? null, pid: process.pid,
+    WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY ?? null, HYPRLAND_INSTANCE_SIGNATURE: process.env.HYPRLAND_INSTANCE_SIGNATURE ?? null,
+    envNames: Object.keys(process.env).sort() }) + "\\n");
 if (${JSON.stringify(refuse)}) {
   process.stderr.write(${JSON.stringify(STDERR_SENTINEL)} + " " + "x".repeat(20 * 1024));
   process.exit(1);
 }
-if (path.basename(exe) === "omarchy-agent-browser" && argv[0] === "screenshot") {
-  const out = argv.find((a) => a.startsWith("--out="));
-  if (out) fs.writeFileSync(out.slice("--out=".length), Buffer.from(${JSON.stringify(TINY_PNG)}, "base64"));
-}
-// A slow call, for cancellation tests (after any screenshot is written).
-if (process.env.NIXI_FAKE_OMARCHY_SLEEP_MS)
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.NIXI_FAKE_OMARCHY_SLEEP_MS));
-process.stdout.write(JSON.stringify({ ok: true, verb: argv[0] ?? null }) + "\\n");
+// #251: SIGINT is the release signal. Every SIGINT logs "sigint"; the first logs "released" and exits 130, after
+// NIXI_FAKE_OMARCHY_SLOW_INT_MS when set, so a second SIGINT in that window shows. IGNORE_INT=1 ignores it.
+let released = false;
+const slow = Number(process.env.NIXI_FAKE_OMARCHY_SLOW_INT_MS || 0);
+process.on("SIGINT", () => {
+  note("sigint");
+  if (process.env.NIXI_FAKE_OMARCHY_IGNORE_INT === "1" || released) return;
+  released = true;
+  note("released");
+  if (slow) setTimeout(() => process.exit(130), slow); else process.exit(130);
+});
+note("ready");
+const out = argv.find((a) => a.startsWith("--out="));
+if (out) fs.writeFileSync(out.slice("--out=".length), Buffer.from(${JSON.stringify(TINY_PNG)}, "base64"));
+const finish = () => { process.stdout.write(JSON.stringify({ ok: true, verb: argv[0] ?? null }) + "\\n"); };
+if (path.basename(exe) === "omarchy-agent-browser" && argv[0] === "quit") {
+  note("quit");
+  const mode = process.env.NIXI_FAKE_OMARCHY_QUIT;
+  if (mode === "fail") { process.stderr.write("quit failed"); process.exit(1); }
+  if (mode === "hang") setInterval(() => {}, 1 << 30);
+  else finish();
+} else if (process.env.NIXI_FAKE_OMARCHY_SLEEP_MS) {
+  // A slow call: an interruptible sleep, so the SIGINT handler can run.
+  note("start");
+  setTimeout(() => { note("landed"); finish(); }, Number(process.env.NIXI_FAKE_OMARCHY_SLEEP_MS));
+} else finish();
 `;
 
 // Writes <dir>/share/omarchy/bin/omarchy-agent-{computer,browser} and returns

@@ -1,0 +1,122 @@
+// #251: the bridge runs Omarchy's launchers itself (spec §7). The adapter only forwards run and cancel over the
+// grant socket. The bridge holds each child as a ChildProcess, so a signal never reaches a reused pid, and its
+// exit proves the child ended. A dead or replaced adapter cannot leave a launcher outside Stop.
+import { finishCall, prepareCall, scopeOf, startChild } from "./omarchy-mcp.js";
+import { resolveOmarchyAgent } from "./harness-policy.js";
+
+// The launcher env is an allowlist from the bridge's env: display, session, locale and path. Never the whole env,
+// which holds the companion's, keys included.
+export const LAUNCHER_ENV_NAMES = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TZ",
+  "XDG_RUNTIME_DIR", "XDG_SESSION_TYPE", "XDG_SESSION_ID", "XDG_CURRENT_DESKTOP", "XDG_DATA_DIRS", "XDG_CONFIG_DIRS",
+  "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "WAYLAND_DISPLAY", "DISPLAY",
+  "HYPRLAND_INSTANCE_SIGNATURE", "DBUS_SESSION_BUS_ADDRESS"];
+
+export function launcherEnv(source, pin) {
+  const env = {};
+  for (const [name, value] of Object.entries(source)) {
+    if (value === undefined) continue;
+    // NIXI_FAKE_OMARCHY_* is the test launcher's route; the real launchers ignore it.
+    if (LAUNCHER_ENV_NAMES.includes(name) || name.startsWith("LC_") || name.startsWith("NIXI_FAKE_OMARCHY_")) env[name] = value;
+  }
+  env.NIXI_OMARCHY_AGENT_PATH = pin;
+  env.OMARCHY_PATH = pin;
+  return env;
+}
+
+const refused = text => ({ content: [{ type: "text", text: `Refused: ${text}` }], isError: true });
+const QUIT_STOP_MS = 500; // quit is stopped at 500 ms and killed by 1 s: its cap
+
+export function createRunner({ broker, admit, bindTurn, env, pause = async () => {}, timeoutOf }) {
+  const waiting = new Map(); // key -> { conn, call }
+  const running = new Map(); // key -> { entry, scope, conn }
+  // Keyed by the connection and the call: a replacement adapter reuses JSON-RPC ids (r5 H3).
+  const keyOf = (conn, call) => `${conn.connId}\0${typeof call}:${call}`;
+
+  async function run(conn, { call, toolUseId, tool, args }) {
+    const prepared = prepareCall(tool, args ?? {}, env);
+    if (prepared.refused) return prepared.refused;
+    if (timeoutOf) prepared.timeoutMs = Math.min(prepared.timeoutMs, timeoutOf(tool, args));
+    const scope = scopeOf(tool, args);
+    const key = keyOf(conn, call);
+    if (waiting.has(key) || running.has(key)) return refused("this call is already running");
+    waiting.set(key, { conn, call });
+    let entry;
+    try {
+      const bound = await bindTurn(toolUseId, tool);
+      if (!bound?.ok) return refused(bound?.why || "Nixi could not tie this call to a turn");
+      let seen = null;
+      if (scope) {
+        const lease = await broker.request(scope, bound.turn, conn.connId, call);
+        if (!lease.ok) return refused(lease.why);
+        seen = lease.epoch;
+      }
+      await pause("granted");
+      // One synchronous section, no await: recheck everything, then spawn and register.
+      if (!waiting.has(key)) return refused("the call was cancelled");
+      if (scope && broker.epochOf(scope) !== seen) return refused("the grant ended before the call could start"); // guard:epoch
+      const admitted = admit(scope, bound.turn);
+      if (admitted !== true) return refused(admitted);
+      entry = startChild(prepared, env, () => running.delete(key));
+      running.set(key, { entry, scope, conn }); // guard:register
+      waiting.delete(key);
+      if (scope) broker.used(scope);
+    } finally {
+      if (!entry) waiting.delete(key);
+    }
+    await pause("child-spawned");
+    const outcome = await entry.done;
+    if (scope) broker.used(scope);
+    return finishCall(prepared, outcome);
+  }
+
+  function cancel(conn, call) {
+    const key = keyOf(conn, call);
+    if (waiting.delete(key)) broker.withdraw(conn.connId, call);
+    running.get(key)?.entry.stop();
+  }
+
+  function closeConn(conn) {
+    for (const [key, item] of waiting) if (item.conn.connId === conn.connId) waiting.delete(key);
+    broker.withdrawAll(conn.connId);
+    for (const item of running.values()) if (item.conn.connId === conn.connId) item.entry.stop();
+  }
+
+  // Stops the children in those scopes, or every child with all. Resolves with each child's forced flag.
+  function stopScopes(scopes, all) {
+    const targets = [...running.values()].filter(item => all || (item.scope && scopes.includes(item.scope)));
+    return Promise.all(targets.map(item => item.entry.stop()));
+  }
+
+  // forced counts only the children this stop waited on that ended by SIGKILL, whoever sent it.
+  async function stop() {
+    const forced = (await stopScopes([], true)).filter(Boolean).length;
+    return { calls: forced === 0, forced };
+  }
+
+  // Closes the agent browser. Runs whatever the switch says, with the launcher env, capped at 1 s.
+  async function quit() {
+    let pin;
+    try { pin = resolveOmarchyAgent(env); } catch { return false; }
+    if (!pin) return false;
+    const entry = startChild({ exe: `${pin.path}/bin/omarchy-agent-browser`, argv: ["quit", "--json"], stdin: "",
+      pin: pin.path, timeoutMs: QUIT_STOP_MS }, env);
+    const { error } = await entry.done;
+    return !error;
+  }
+
+  // From process.on("exit"): the event loop never runs again. SIGINT each held child not already stopping, wait
+  // the grace, then SIGKILL every held child. An unreaped child's pid cannot be reused, so this is safe.
+  function killAllSync() {
+    const held = [...running.values()];
+    if (!held.length) return;
+    for (const { entry } of held) {
+      if (entry.stopping || entry.exited) continue;
+      entry.stopping = entry.done.then(() => entry.forced);
+      try { entry.child.kill("SIGINT"); } catch {}
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+    for (const { entry } of held) { try { entry.child.kill("SIGKILL"); } catch {} }
+  }
+
+  return { run, cancel, closeConn, stopScopes, stop, quit, killAllSync };
+}

@@ -183,7 +183,8 @@ export async function serveBroker(runtimeDir, { token, onRun, onCancel, onClose 
     socket.on("error", () => {});
     socket.on("close", finish);
     const write = message => { if (!socket.destroyed) socket.write(JSON.stringify(message) + "\n"); };
-    createInterface({ input: socket }).on("line", line => {
+    // readline re-emits socket errors (ECONNRESET when an adapter dies); unhandled, it would crash the bridge.
+    createInterface({ input: socket }).on("error", () => {}).on("line", line => {
       let message;
       try { message = JSON.parse(line); } catch { return drop(); }
       if (!message || typeof message !== "object" || Array.isArray(message)) return drop();
