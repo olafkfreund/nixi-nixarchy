@@ -576,3 +576,12 @@ Each heavy step starts by writing its tests. Its red command is that test run **
 - codex-diff r1 F9 deep JSON raises RecursionError on older Pythons => fixed (9cb26c2)
 - codex-diff r1 F10 a huge integer time raises OverflowError => fixed (9cb26c2)
 - codex-diff r1 F11 the hidden temp file of the record is not denied => fixed (9cb26c2)
+- codex-diff r2: 8 findings
+- codex-diff r2 F1 cancel reaches the mirror before the gate is rechecked => fixed (55abf96)
+- codex-diff r2 F2 [blocker] a huge integer drops the local file and widens the gate => fixed (55abf96)
+- codex-diff r2 F3 failed sends repeat when the attempt count cannot be written => fixed (55abf96)
+- codex-diff r2 F4 a stored count of 3 sends a fourth time => fixed (55abf96)
+- codex-diff r2 F5 a half-tried result is lost when the helper restarts before its retry => fixed (55abf96)
+- codex-diff r2 F6 the closing notice never retries a failed record write => fixed (55abf96)
+- codex-diff r2 F7 list-valued agents are rejected though Ask.qml reads them => fixed (55abf96)
+- codex-diff r2 F8 a failed PR_SET_PDEATHSIG is ignored => fixed (55abf96)
