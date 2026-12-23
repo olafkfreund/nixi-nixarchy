@@ -18,7 +18,7 @@ async function waitFor(predicate, label, ms = 5000) {
   throw new Error(`timed out waiting for ${label}`);
 }
 
-function setup(t, { extra = {}, timeoutOf } = {}) {
+function setup(t, { extra = {}, timeoutOf, create = createRunner } = {}) {
   const home = mkdtempSync(join(tmpdir(), "nixi-runner-"));
   t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const runtime = join(home, "run");
@@ -36,7 +36,7 @@ function setup(t, { extra = {}, timeoutOf } = {}) {
   const broker = createBroker({ now: Date.now, setTimer: (f, ms) => setTimeout(f, ms).unref(), clearTimer: clearTimeout,
     emit: e => events.push(e), admit, onRevoke: () => {} });
   const hooks = {};
-  const runner = createRunner({ broker, admit, env, timeoutOf,
+  const runner = create({ broker, admit, env, timeoutOf,
     bindTurn: async (id, tool) => (state.bind ? state.bind(id, tool) : { ok: true, turn: state.turn }),
     pause: async point => { if (hooks[point]) await hooks[point](); } });
   t.after(() => runner.killAllSync());
@@ -405,3 +405,120 @@ test("killAllSync: an exiting process leaves its launcher released, kills an ign
   s.runner.killAllSync();
   assert.ok(Date.now() - started < 100);
 });
+
+// ---- #251 step 7: race tests (O6). A barrier holds a call at a pause point; the stimulus lands there; then the
+// barrier is released. The pause points sit outside the runner's synchronous section.
+
+// A copy of omarchy-runner.js in a temp dir with the line carrying `mark` deleted. A missing mark throws.
+async function runnerWithout(t, mark) {
+  const source = readFileSync(join(here, "omarchy-runner.js"), "utf8");
+  const lines = source.split("\n");
+  const kept = lines.filter(line => !line.includes(mark));
+  if (kept.length !== lines.length - 1) throw new Error(`expected exactly one ${mark} line, found ${lines.length - kept.length}`);
+  const dir = mkdtempSync(join(tmpdir(), "nixi-runner-guard-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const copy = kept.join("\n")
+    .replace('"./omarchy-mcp.js"', JSON.stringify(pathToFileURL(join(here, "omarchy-mcp.js")).href))
+    .replace('"./harness-policy.js"', JSON.stringify(pathToFileURL(join(here, "harness-policy.js")).href));
+  if (copy.includes('from "./')) throw new Error("the guard-disabled copy still has a relative import");
+  const file = join(dir, "omarchy-runner-without-guard.mjs");
+  writeFileSync(file, copy);
+  return (await import(pathToFileURL(file).href)).createRunner;
+}
+
+// Holds the next pass through `point` until released.
+function hold(s, point) {
+  let reached, release;
+  const at = new Promise(r => { reached = r; });
+  const gate = new Promise(r => { release = r; });
+  s.hooks[point] = async () => { delete s.hooks[point]; reached(); await gate; };
+  return { at, release };
+}
+
+const SLOW = { NIXI_FAKE_OMARCHY_SLEEP_MS: "2000" };
+
+// Epoch barrier: an agent-desktop call held at `granted`, then a non-Stop revoke (idle), then release.
+// Returns whether the held call's launcher started, and whether a call granted after the revoke ran.
+async function epochBarrier(t, create) {
+  const s = setup(t, { extra: SLOW, create });
+  const barrier = hold(s, "granted");
+  const held = s.runner.run(conn(), msg("h", "agent_desktop_windows"));
+  await s.answer("agent-desktop");
+  await barrier.at;
+  s.broker.revoke(["agent-desktop"], "idle");
+  barrier.release();
+  const heldResult = await held;
+  const startedHeld = s.marks("start").length > 0;
+  const later = s.runner.run(conn(), msg("l", "agent_desktop_windows"));
+  await s.answer("agent-desktop");
+  await waitFor(() => s.marks("start").length > (startedHeld ? 1 : 0), "the later call started");
+  await s.runner.stop();
+  await later;
+  return { startedHeld, heldResult };
+}
+
+// Register barrier: a call held at `child-spawned`, stop(), then release. Returns whether the child landed.
+async function registerBarrier(t, create) {
+  const s = setup(t, { extra: SLOW, create });
+  const barrier = hold(s, "child-spawned");
+  const call = s.runner.run(conn(), msg("r", "agent_browser_read"));
+  await barrier.at;
+  await waitFor(() => s.marks("ready").length > 0, "ready");
+  const stopped = await s.runner.stop();
+  barrier.release();
+  await call;
+  const pid = s.runs()[0].pid;
+  await waitFor(() => gone(pid), "child gone", 4000);
+  return { landed: s.marks("landed", pid).length > 0, released: s.marks("released", pid).length > 0, stopped };
+}
+
+test("race: Stop during a foreground drag releases it, and it never lands", async t => {
+  const s = setup(t, { extra: SLOW });
+  await grantBoth(s);
+  const { promise, pid } = await slow(s, conn(), "d", "agent_desktop_drag", { x1: 1, y1: 2, x2: 3, y2: 4 });
+  await s.runner.stop();
+  assert.equal(s.marks("released", pid).length, 1);
+  assert.ok((await promise).isError);
+  assert.equal(s.marks("landed", pid).length, 0);
+});
+
+test("race: Stop while a scoped call waits for a grant refuses it, and a later allow starts nothing", async t => {
+  const s = setup(t, { extra: SLOW });
+  const waiting = s.runner.run(conn(), msg("w", "agent_desktop_windows"));
+  await waitFor(() => s.events.some(e => e.type === "grant_request"), "grant_request");
+  const request = s.events.find(e => e.type === "grant_request");
+  s.broker.revoke("all", "stop");
+  await s.runner.stop();
+  assert.ok((await waiting).isError);
+  assert.equal(s.broker.answer(request.id, true), false);
+  await sleep(100);
+  assert.deepEqual(s.runs(), []);
+  assert.equal(s.broker.state().agentDesktop, false);
+});
+
+test("race: epoch barrier: a call granted before a non-Stop revoke never starts; one granted after runs", async t => {
+  const intact = await epochBarrier(t, createRunner);
+  assert.equal(intact.startedHeld, false, "the held call started");
+  assert.ok(intact.heldResult.isError);
+});
+
+test("race: epoch barrier, safety red: with guard:epoch deleted, the same stimulus starts the held call", async t => {
+  const disabled = await epochBarrier(t, await runnerWithout(t, "// guard:epoch"));
+  assert.equal(disabled.startedHeld, true, "the guard-disabled runner should have started the held call");
+});
+
+test("race: register barrier: stop() at child-spawned reaches the child, and it never lands", async t => {
+  const intact = await registerBarrier(t, createRunner);
+  assert.equal(intact.landed, false);
+  assert.equal(intact.released, true);
+});
+
+test("race: register barrier, safety red: with guard:register deleted, stop() misses the child and it lands", async t => {
+  const disabled = await registerBarrier(t, await runnerWithout(t, "// guard:register"));
+  assert.equal(disabled.landed, true, "the guard-disabled runner's child should have landed");
+});
+
+test("race: a missing guard mark throws", async t => {
+  await assert.rejects(runnerWithout(t, "// guard:nonexistent"), /expected exactly one/);
+});
+
