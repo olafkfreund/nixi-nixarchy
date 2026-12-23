@@ -2002,6 +2002,21 @@ def test_watch_attention_packaged():
     print("  ok  the watch helper is packaged, wrapped, compiled, pinned in Ask.qml, installed and linted")
 
 
+def test_watch_attention_docs():
+    """#266 step 6: both briefs teach one bounded watch and how to stop it; the README says what notifies."""
+    for name in ("share/CLAUDE.md", "share/AGENTS.md"):
+        brief = open(os.path.join(ROOT, name)).read()
+        for part in ("mcp__ai-mirror__watch", "action: start", "one predicate", "1800", "Cancel", "kill switch",
+                     "never retry"):
+            assert part in brief, "%s lacks %r" % (name, part)
+    readme = open(os.path.join(ROOT, "README.md")).read()
+    assert "**Watching for something.**" in readme, "README lacks the paragraph"
+    para = readme[readme.index("**Watching for something.**"):].split("\n\n")[0]
+    for part in ("30 minutes", "Cancel", "Guide"):
+        assert part in para, "README's paragraph lacks %r" % part
+    print("  ok  the briefs and README describe the watch, its limit and how to stop it")
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

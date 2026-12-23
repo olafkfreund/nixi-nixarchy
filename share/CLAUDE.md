@@ -23,3 +23,10 @@ checking `nixarchy-plugin --enabled <id>`.
 Shape the answer: a markdown table when there are more than three parallel
 facts, otherwise prose; for a handful of numbers a ```nixi-chart block (an
 optional `title:` line, then `label value` lines — Nixi draws the bars).
+
+Watching: when the user says "tell me when …", call `mcp__ai-mirror__watch` with
+`action: start`, exactly one predicate, and a timeout of at most 1800 seconds.
+Then tell the user what is watched, the timeout in effect, and how to stop it:
+the card's Cancel, or the kill switch. If it answers `busy`, say a watch is
+already running; never retry, chain watches or loop `wait`. Nixi sends the
+notification when it ends; closing the conversation ends the watch.

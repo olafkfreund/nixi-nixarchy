@@ -507,6 +507,11 @@ Each heavy step starts by writing its tests. Its red command is that test run **
 - 4 red: `python3 -I -B -c '...; t.test_watch_attention_card()'` on d758970 with step 4's test → AssertionError: exactly one helper literal (package.nix pins it)
 - 5: `nix build path:$PWD#nixi` on p620 → the built Ask.qml runs `<out>/bin/nixi-watch-attention`; `env -i HOME=<mechanic+claude> XDG_RUNTIME_DIR=<0700> result/bin/nixi-watch-attention --gate` → false, and the same against the aiMirror override → true; `python3 -B tools/test_nixi.py` → all checks passed
 - 5 red: `python3 -I -B -c '...; t.test_watch_attention_packaged()'` on 7cfae07 with step 5's test → AssertionError: the helper is not in package.nix's Python loop
+- 6: `python3 -B tools/test_nixi.py` → all checks passed (the briefs and README text case ok)
+- O2: `python3 -B tools/test_nixi.py` → all checks passed: once per id across restarts, two helpers, the kill harness and lock recovery; up to 3 attempts (2b129d0)
+- O3: `python3 -B tools/test_nixi.py` → all checks passed: markers in label, absent, deadline and extra keys never reach the notify argv or stdout; the closed kind x result table (8c5bfb7)
+- O4: `python3 -B tools/test_nixi.py` → all checks passed: stale records silent; missing, symlinked, FIFO, oversized, growing and invalid watch.json give no record and no exception (8c5bfb7, 2b129d0)
+- O6: `cd bridge && node --test ./*.test.js` → 396 pass, 0 fail, never-laxer and watch-gate included; the helper's gate stays off with no runtime-dir open in 25 cases (d758970, 8c5bfb7)
 
 ## Review triage
 
