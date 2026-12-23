@@ -117,6 +117,8 @@ function opencodeRules() {
       "*": "ask",
       ...Object.fromEntries(opencodePathDenies(EXEC_WRITE_PATHS).map((p) => [p, "deny"])),
       "*nixi/always.json": "deny", "*nixi/always.json.*": "deny",  // remembered approvals (#114)
+      "*nixi/watch-seen.json": "deny", "*nixi/watch-seen.json.*": "deny",  // the watch record (#266)
+      "*nixi/.watch-seen.json.*": "deny",                                   // and its temp file
     },
     grep: "ask",
     glob: "ask",
@@ -230,6 +232,15 @@ export const EXEC_WRITE_PATHS = [
   // ...and its lock and temp files: a planted lock would stall every remembered request.
   "~/.local/state/nixi/always.json.*",
   "//**/nixi/always.json.*",
+  // The watch helper's once-per-id record (#266), and its lock and temp files: a planted id silences the owner's
+  // next notification, a planted lock stalls the helper.
+  "~/.local/state/nixi/watch-seen.json",
+  "//**/nixi/watch-seen.json",
+  "~/.local/state/nixi/watch-seen.json.*",
+  "//**/nixi/watch-seen.json.*",
+  // ...and nixi_safeio's temp file, .watch-seen.json.<hex>.tmp, which becomes the record on rename.
+  "~/.local/state/nixi/.watch-seen.json.*",
+  "//**/nixi/.watch-seen.json.*",
   // The desktop-agent switch's file is the owner's (#249). This also closes a gap older than #249: an
   // agent could write its own trust and permissionMode here, or in nixi-shared.json, which the bridge
   // reads for those two keys when the local ones are absent.

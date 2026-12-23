@@ -780,6 +780,7 @@ None yet.
   - Step 5: the unreadable-file sweep rejects every waiting Omarchy card on the failed read itself (`rejectBlockedPermissions({ unreadable: true })`), not on a reread. A sixth test-only pause point, `follow-unreadable`, sits just before that sweep, so the race can be tested with a barrier.
   - Step 5: an Omarchy `allow_always` with no `allow_once` is cancelled through the common tail: removed from `toolsInProgress`, audited if click-only, and reported as "Tool denied" instead of "Working…".
   - Step 3: the adapter serves when `import.meta.main` is true (Node 24, as packaged), replacing the argv[1] realpath comparison.
+- Merge of master (#266, #267) (manager): the settings-file denies sit after #266's watch-record denies in EXEC_WRITE_PATHS and writePaths, because the never-laxer cases take the last three write paths and pin the OpenCode rule order; mirrorFlag sets or unsets NIXI_AI_MIRROR_COMMAND for the bridge and the watch helper alike; `watch` joins the read-only ai-mirror tools in desktop-tool.test.js.
 
 ## Evidence
 - 1: `nix build path:$PWD#checks.x86_64-linux.hm-omarchy-agent` and `...wrapper-pins` on p620 → both exit 0

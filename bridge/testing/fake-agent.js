@@ -209,6 +209,9 @@ new AgentSideConnection((conn) => ({
         OMARCHY: { toolCallId: "d9", title: "Open a page", ...meta("mcp__omarchy__agent_browser_open"), rawInput: { url: "example.com" } },
         OMARCHYREAD: { toolCallId: "d10", title: "List tabs", ...meta("mcp__omarchy__agent_browser_tabs"), rawInput: {} },
         ASK: { toolCallId: "d1", title: "Type text", kind: "other", ...meta("mcp__ai-mirror__input"), rawInput: {} },
+        // #266: a watch only observes, but it still asks like any MCP call.
+        WATCH: { toolCallId: "d9", title: "Watch", kind: "other", ...meta("mcp__ai-mirror__watch"),
+          rawInput: { action: "start", window_title: "x" } },
         // The same id as ASK, on purpose: a refused call must not mark a later one.
         REUSE: { toolCallId: "d1", title: "uname", ...meta("Bash"), rawInput: { command: "uname" } },
       };
@@ -217,10 +220,10 @@ new AgentSideConnection((conn) => ({
       if (kind === "CLIPWRITE")
         await send({ sessionUpdate: "tool_call_update", toolCallId: "d5", title: "Write clipboard",
           ...meta("mcp__ai-mirror__clipboard"), rawInput: { action: "write", text: "x" } });
-      if (kind === "ASK") {
+      if (kind === "ASK" || kind === "WATCH") {
         const { outcome } = await conn.requestPermission({ sessionId: params.sessionId, toolCall, options: permissionOptions() });
         log({ method: "permissionOutcome", outcome });
-        if (outcome.outcome === "selected" && outcome.optionId.startsWith("allow")) await done("d1");
+        if (outcome.outcome === "selected" && outcome.optionId.startsWith("allow")) await done(toolCall.toolCallId);
       } else {
         await done(toolCall.toolCallId);
       }
