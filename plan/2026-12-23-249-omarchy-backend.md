@@ -768,6 +768,13 @@ None yet.
   - A refused click-only Omarchy shell command (screen verb, switched off, blocked at card time, blocked in an answer or by the sweep) is audited with the reject option.
   - Test-side barriers poll the pause-point files every 10 ms and fail after 5 s. A helper releases every occurrence of the points the test does not hold.
 - Step 5 (manager): the Omarchy refusals on arrival run before the Guide branch, as the plan places them, so at Guide such a request is refused with an Omarchy status instead of "Guide · not run". Both refuse; accepted.
+- Diff review r1 fixes (beyond the steps as written):
+  - Step 5: `omarchyScreenVerb` checks every Omarchy invocation in a command, and any abbreviation of `--foreground` (the launcher's argparse allows abbreviations). `omarchyVerb` keeps the first verb, for the audit only.
+  - Step 5: an Omarchy card's `allow_always` is never forwarded, even with no `allow_once` to send instead; `choose()` then cancels. An unreadable `nixi.json` rejects waiting Omarchy cards; trust is still left as it is.
+  - Step 3: a waiting `ask` with no timeout gets the launcher's default of 600 s plus 10 s (`childTimeoutMs`, exported for the test). On disconnect the adapter kills its launchers, lets their calls finish (a screenshot is deleted) and sends no replies. It serves only when run as the main module, so a test can import it.
+  - Step 3: the fake launcher's sleep runs after it writes a screenshot.
+  - Step 1: a nixarchy package, or `omarchyAgent.package`, without `src` counts as not shipping the agent tools instead of failing evaluation. `hm-omarchy-agent` covers both.
+  - Step 7: the docs no longer overstate. A failed switch-off holds in the bridge that sent it, while the server and other conversations still read the file (spec S6, route 2). The settings-file fence covers Claude and OpenCode, not Codex (#97). The no-GPU placement is expected and awaits the post-merge desk check.
 
 ## Evidence
 - 1: `nix build path:$PWD#checks.x86_64-linux.hm-omarchy-agent` and `...wrapper-pins` on p620 → both exit 0

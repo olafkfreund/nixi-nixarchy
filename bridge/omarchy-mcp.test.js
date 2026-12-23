@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { makeFakeOmarchy, STDERR_SENTINEL } from "./testing/fake-omarchy.js";
+import { childTimeoutMs } from "./omarchy-mcp.js";
 
 const adapter = join(dirname(fileURLToPath(import.meta.url)), "omarchy-mcp.js");
 
@@ -285,5 +286,29 @@ test("upstream refusals pass through as isError with stderr cut to 8 KiB", async
       assert.ok(Buffer.byteLength(body) <= 8 * 1024 + 200, `${name}: ${Buffer.byteLength(body)} bytes`);
     }
     assert.equal(a.runs().length, 2);
+  } finally { a.stop(); }
+});
+
+// ---- Diff review r1.
+test("a waiting ask without a timeout gets the launcher's 600 s default plus 10 s (F5)", () => {
+  assert.equal(childTimeoutMs("agent_desktop_ask", { message: "x", wait: true }), 610000);
+  assert.equal(childTimeoutMs("agent_desktop_ask", { message: "x", wait: true, timeout: 120 }), 130000);
+  assert.equal(childTimeoutMs("agent_desktop_ask", { message: "x", timeout: 600 }), 610000);
+  assert.equal(childTimeoutMs("agent_browser_read", {}), 60000);
+});
+
+test("a client that disconnects mid-screenshot still gets the image deleted (F6)", async () => {
+  const a = start({ env: { NIXI_FAKE_OMARCHY_SLEEP_MS: "30000" } });
+  try {
+    a.call("agent_browser_screenshot", {}).catch(() => {});
+    const dir = join(a.runtime, "nixi-omarchy");
+    let shot;
+    for (const deadline = Date.now() + 5000; !shot && Date.now() < deadline; await new Promise(r => setTimeout(r, 20)))
+      shot = existsSync(dir) && readdirSync(dir)[0];
+    assert.ok(shot, "the launcher wrote its screenshot");
+    const exited = new Promise(resolve => a.child.once("exit", resolve));
+    a.child.stdin.end();
+    await exited;
+    assert.deepEqual(readdirSync(dir), [], "the screenshot was removed before the adapter exited");
   } finally { a.stop(); }
 });

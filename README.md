@@ -302,7 +302,7 @@ staying stuck.
 
 **Desktop agent.** The `desktopAgents` key in `~/.config/omarchy/nixi.json` is a list of enabled desktop agent names (`"ai-mirror"`, `"omarchy"`). A missing key means `ai-mirror` stays on when installed, and a malformed value means off. Only the bridge writes it, and changes apply from the next conversation.
 
-`"omarchy"` is off by default. It is offered only on an Omarchy that ships the agent tools (nixarchy edge today; on main it is inert). Until A4 it gives the agent its own browser and `ask`, nothing that reads or acts on your windows. Switching it off stops it at once, in the running conversation too. If that switch-off could not be saved, Omarchy stays off: only the Settings switch or a Nixi restart turns it back on, not a hand edit of `nixi.json`.
+`"omarchy"` is off by default. It is offered only on an Omarchy that ships the agent tools (nixarchy edge today; on main it is inert). Until A4 it gives the agent its own browser and `ask`, nothing that reads or acts on your windows. Switching it off stops it at once, in the running conversation too. If that switch-off could not be saved, the conversation it came from keeps Omarchy off: only the Settings switch or a Nixi restart turns it back on there, not a hand edit of `nixi.json`. The file still says on, though, so other conversations, and a call Claude Code allows without asking, are not stopped until a later save succeeds.
 
 At Mechanic a shell can still act as you; Stop is guaranteed only for brokered tools.
 

@@ -438,3 +438,32 @@ test("Omarchy's read-only browser tool has no desktop fields", async () => {
   assert.equal(tools.length, 2);
   assert.ok(tools.every(e => !("desktop" in e) && !("desktopAgent" in e)));
 });
+
+// ---- Diff review r1.
+test("allow_always with no allow_once on an Omarchy card is never forwarded as a standing yes (F3)", async () => {
+  await bridge({ env: { FAKE_AGENT_OPTIONS: "always-only" }, messages: [async ctx => {
+    const call = mcp();
+    ctx.send(prompt(call));
+    const card = await ctx.until(e => e.type === "permission" && e.toolCallId === call.toolCallId, "card");
+    assert.ok(card.options.some(o => o.kind === "allow_always"));
+    assert.ok(!card.options.some(o => o.kind === "allow_once"));
+    ctx.send({ type: "permission", id: card.id, optionId: "allow-all" });
+    await ctx.until(isEnd, "turn end");
+    assert.notEqual(outcomeOf(ctx.home, call.toolCallId), "allow-all");
+    assert.equal(outcomeOf(ctx.home, call.toolCallId), "cancelled");
+  }] }).run;
+});
+
+test("an unreadable nixi.json rejects a pending Omarchy card; repairing the file cannot revive it (F4)", async () => {
+  await bridge({ messages: [async ctx => {
+    const call = mcp();
+    ctx.send(prompt(call));
+    const card = await ctx.until(e => e.type === "permission" && e.toolCallId === call.toolCallId, "card");
+    writeFileSync(settingsFile(ctx.home), "{broken");
+    await ctx.until(e => e.type === "diagnostic" && /is unreadable/.test(e.text), "unreadable diagnostic");
+    writeFileSync(settingsFile(ctx.home), JSON.stringify({ trust: "mechanic", desktopAgents: ["omarchy"], rev: "B" }));
+    ctx.send({ type: "permission", id: card.id, optionId: "allow" });
+    await ctx.until(isEnd, "turn end");
+    assert.equal(outcomeOf(ctx.home, call.toolCallId), "reject");
+  }] }).run;
+});

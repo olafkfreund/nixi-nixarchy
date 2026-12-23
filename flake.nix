@@ -203,12 +203,18 @@
             forced = eval noNixarchy {
               services.nixi = { companion.enable = false; omarchyAgent.package = lacks; };
             };
+            # A package without src metadata is unavailable, not an evaluation error (diff review F7).
+            bare = builtins.removeAttrs pkgs.emptyFile [ "src" ];
+            nosrc = eval withNixarchy { programs.nixarchy.package = bare; };
+            forcedBare = eval noNixarchy { services.nixi.omarchyAgent.package = bare; };
           in
           assert picked none == null;
           assert (picked edge).src == ships.src && (picked edge).outPath == ships.outPath;
           assert picked main == null;
           assert builtins.all (cfg: !(failed cfg)) [ none edge main ];
           assert failed forced;  # holds with the companion off (plan review F5)
+          assert picked nosrc == null && !(failed nosrc);
+          assert failed forcedBare;
           pkgs.runCommand "nixi-hm-omarchy-agent" { } "touch $out";
 
         # Companion peers (#168): evaluates the module's real config with stub

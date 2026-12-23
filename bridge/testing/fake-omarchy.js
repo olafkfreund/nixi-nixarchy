@@ -18,9 +18,6 @@ try { stdin = fs.readFileSync(0, "utf8"); } catch {}
 if (process.env.NIXI_FAKE_OMARCHY_LOG)
   fs.appendFileSync(process.env.NIXI_FAKE_OMARCHY_LOG,
     JSON.stringify({ exe, argv, stdin, OMARCHY_PATH: process.env.OMARCHY_PATH ?? null, pid: process.pid }) + "\\n");
-// A slow call, for cancellation tests.
-if (process.env.NIXI_FAKE_OMARCHY_SLEEP_MS)
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.NIXI_FAKE_OMARCHY_SLEEP_MS));
 if (${JSON.stringify(refuse)}) {
   process.stderr.write(${JSON.stringify(STDERR_SENTINEL)} + " " + "x".repeat(20 * 1024));
   process.exit(1);
@@ -29,6 +26,9 @@ if (path.basename(exe) === "omarchy-agent-browser" && argv[0] === "screenshot") 
   const out = argv.find((a) => a.startsWith("--out="));
   if (out) fs.writeFileSync(out.slice("--out=".length), Buffer.from(${JSON.stringify(TINY_PNG)}, "base64"));
 }
+// A slow call, for cancellation tests (after any screenshot is written).
+if (process.env.NIXI_FAKE_OMARCHY_SLEEP_MS)
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.NIXI_FAKE_OMARCHY_SLEEP_MS));
 process.stdout.write(JSON.stringify({ ok: true, verb: argv[0] ?? null }) + "\\n");
 `;
 

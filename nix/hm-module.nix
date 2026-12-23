@@ -13,9 +13,11 @@ let
   hasAiMirror = (options ? programs.ai-mirror.enable) && config.programs.ai-mirror.enable;
   # Omarchy's agent tools exist only on an Omarchy that ships them (edge 88171d0 on; not v4.6.x). Read the
   # fetched source, never the built package, so the default forces no build (#249).
+  # A package without src metadata is unavailable, not an evaluation error (diff review F7).
+  shipsAgent = pkg: pkg ? src && builtins.pathExists "${pkg.src}/bin/omarchy-agent-computer";
   hasOmarchyAgent = (options ? programs.nixarchy.package)
     && config.programs.nixarchy.package != null
-    && builtins.pathExists "${config.programs.nixarchy.package.src}/bin/omarchy-agent-computer";
+    && shipsAgent config.programs.nixarchy.package;
   nixarchyBinds = cfg.companion.integration == "nixarchy"
     || (cfg.companion.integration == "auto" && hasNixarchy);
   companionKey = default: action: lib.mkOption {
@@ -425,8 +427,7 @@ in
 
       # Always on, not under companion.enable: the bridge pins this tree whether or not the companion runs.
       assertions = [{
-        assertion = cfg.omarchyAgent.package == null
-          || builtins.pathExists "${cfg.omarchyAgent.package.src}/bin/omarchy-agent-computer";
+        assertion = cfg.omarchyAgent.package == null || shipsAgent cfg.omarchyAgent.package;
         message = "services.nixi.omarchyAgent.package must be an Omarchy whose source has bin/omarchy-agent-computer (nixarchy edge), or null.";
       }];
 

@@ -185,3 +185,18 @@ test("shell commands naming Nixi's settings files need a click (#249)", () => {
   for (const command of ["cat ~/.config/omarchy/nixi-other.json", "cat ~/.config/nixi/nixi.json", "cat nixi.json"])
     assert.ok(!isNixiSettings(call(command)), command);
 });
+
+test("every Omarchy invocation in a command is checked for screen verbs (#249 diff review F1)", () => {
+  for (const command of ["omarchy agent browser open https://x && omarchy agent computer show",
+    "omarchy agent browser tabs; omarchy-agent-computer hide", 'omarchy agent computer windows | omarchy agent computer borrow "x"'])
+    assert.ok(omarchyScreenVerb(call(command)), command);
+  assert.equal(omarchyVerb(call("omarchy agent browser open https://x && omarchy agent computer show")), "open", "the audit keeps the first verb");
+});
+
+test("abbreviations of --foreground count, as the launcher's argparse accepts them (#249 diff review F2)", () => {
+  for (const flag of ["--f", "--fo", "--fore", "--foregr", "--foreground"])
+    assert.ok(omarchyScreenVerb(call(`omarchy agent computer windows ${flag}`)), flag);
+  for (const command of ["omarchy agent computer controls --find x", "omarchy agent browser screenshot --full",
+    "omarchy agent computer windows --own", "omarchy agent computer windows --forex"])
+    assert.ok(!omarchyScreenVerb(call(command)), command);
+});

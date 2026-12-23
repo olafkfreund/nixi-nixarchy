@@ -99,9 +99,13 @@ export function omarchyVerb(toolCall) {
   return "other";
 }
 
-// The person's own screen: refused with no card until A4's grant (#251).
-export const omarchyScreenVerb = (toolCall) => isOmarchyAgent(toolCall) &&
-  (readings(toolCall).some((text) => /--foreground/i.test(text)) || ["borrow", "show", "hide"].includes(omarchyVerb(toolCall)));
+// The person's own screen: refused with no card until A4's grant (#251). Every invocation in the command
+// counts, and so does any abbreviation of --foreground, which the launcher's argparse accepts (diff review F1, F2).
+const SCREEN_VERBS = new Set(["borrow", "show", "hide"]);
+const OMARCHY_VERBS_ALL = new RegExp(OMARCHY_VERB.source, "gi");
+const foregroundFlag = (word) => /^--[a-z]/i.test(word) && "foreground".startsWith(word.slice(2).split("=")[0].toLowerCase());
+export const omarchyScreenVerb = (toolCall) => isOmarchyAgent(toolCall) && readings(toolCall).some((text) =>
+  text.split(" ").some(foregroundFlag) || [...text.matchAll(OMARCHY_VERBS_ALL)].some((m) => SCREEN_VERBS.has(m[1].toLowerCase())));
 
 export const isNixiSettings = (toolCall) => readings(toolCall).some((text) => NIXI_SETTINGS.test(text));
 

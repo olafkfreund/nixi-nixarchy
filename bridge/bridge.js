@@ -229,6 +229,8 @@ async function followOnce() {
   } catch (error) {
     if (error.code === "ENOENT") settings = {};      // gone: the strictest level, as at a fresh start
     else {
+      // Unreadable counts as off for Omarchy: resolve its waiting cards (diff review F4). Trust is left as it is.
+      rejectBlockedPermissions();
       if (!followBroken) emit({ type: "diagnostic", text: `${settingsPath} is unreadable; trust left as it is` });
       followBroken = true;
       return;
@@ -978,7 +980,8 @@ function answerPermission(message) {
     return;
   }
   // No standing yes for Omarchy's MCP tools: "always" reaches the agent as once.
-  if (picked?.kind === "allow_always" && isOmarchyCall(pending.toolCall) && pending.options.some((o) => o.kind === "allow_once")) {
+  // With no allow_once to send, choose() cancels: never forward the standing yes (diff review F3).
+  if (picked?.kind === "allow_always" && isOmarchyCall(pending.toolCall)) {
     pending.resolve(guarded(pending.toolCall, choose(pending.options, "allow_once"), pending.options));
     emit({ type: "status", text: "Working…" });
     return;

@@ -3,9 +3,10 @@
 // offers agent_desktop_ask and the agent_browser_* tools and nothing else: no
 // other desktop verb, no foreground, no borrow, no --out from the caller.
 import { execFile } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 import { resolveOmarchyAgent } from "./harness-policy.js";
@@ -189,6 +190,10 @@ function screenshotDir() {
   return dir;
 }
 
+// 60 s, or for ask its timeout (the launcher's default is 600 s) plus 10 s, capped at 610 s (diff review F5).
+export const childTimeoutMs = (name, args) =>
+  name === "agent_desktop_ask" ? Math.min((args.timeout ?? 600) + 10, 610) * 1000 : 60000;
+
 const running = new Map(); // request id -> child
 const textResult = (text, isError = false) => ({ content: [{ type: "text", text }], ...(isError ? { isError: true } : {}) });
 const cutStderr = stderr => Buffer.from(String(stderr)).subarray(0, MAX_STDERR).toString();
@@ -226,7 +231,7 @@ async function callTool(id, name, args = {}) {
   }
   argv.push("--json");
   if (!switchedOn()) return textResult("Omarchy is switched off: turn it on in Nixi's Settings to use these tools", true);
-  const timeoutMs = name === "agent_desktop_ask" && args.timeout ? Math.min(args.timeout + 10, 610) * 1000 : 60000;
+  const timeoutMs = childTimeoutMs(name, args);
   try {
     const { error, stdout, stderr } = await run(id, join(pin.path, "bin", `omarchy-agent-${tool.exe}`), argv, stdin, timeoutMs);
     if (error) {
@@ -247,7 +252,8 @@ async function callTool(id, name, args = {}) {
   }
 }
 
-const send = message => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+let clientGone = false;
+const send = message => { if (!clientGone) process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n"); };
 const cancelled = new Set();
 
 async function handle(message) {
@@ -278,17 +284,27 @@ async function handle(message) {
   }
 }
 
-const input = createInterface({ input: process.stdin });
-input.on("line", line => {
-  if (!line.trim()) return;
-  let message;
-  try { message = JSON.parse(line); } catch { return send({ id: null, error: { code: -32700, message: "Parse error" } }); }
-  handle(message).catch(error => {
-    if (message?.id !== undefined) send({ id: message.id, error: { code: -32603, message: error.message } });
+function serve() {
+  const inflight = new Set();
+  const input = createInterface({ input: process.stdin });
+  input.on("line", line => {
+    if (!line.trim()) return;
+    let message;
+    try { message = JSON.parse(line); } catch { return send({ id: null, error: { code: -32700, message: "Parse error" } }); }
+    const done = handle(message).catch(error => {
+      if (message?.id !== undefined) send({ id: message.id, error: { code: -32603, message: error.message } });
+    });
+    inflight.add(done);
+    done.finally(() => inflight.delete(done));
   });
-});
-// The client went away: stop every launcher still running.
-input.on("close", () => {
-  for (const child of running.values()) child.kill("SIGKILL");
-  process.exit(0);
-});
+  // The client went away: stop every launcher still running, let their calls clean up (a screenshot is
+  // deleted in callTool's finally), then exit without replying (diff review F6).
+  input.on("close", () => {
+    clientGone = true;
+    for (const child of running.values()) child.kill("SIGKILL");
+    Promise.allSettled([...inflight]).then(() => process.exit(0));
+  });
+}
+
+// Run as the server; imported (tests), only the exports.
+if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) serve();
