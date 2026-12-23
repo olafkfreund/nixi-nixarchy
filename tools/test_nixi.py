@@ -1174,6 +1174,301 @@ def test_command_done_hook():
     print("  ok  the command-done hook parses, is packaged, and sends only the first word and the duration")
 
 
+WATCH_KINDS = ("layer", "window_class", "window_title", "workspace", "monitor", "layout", "element")
+WATCH_RESULTS = ("confirmed", "not_confirmed", "unavailable", "cancelled", "observation_denied")
+
+
+def _watch_env():
+    """A fresh HOME and XDG_RUNTIME_DIR (#266), set in os.environ too, since nixi_safeio anchors at import.
+    Returns (env, saved) where saved restores the real values."""
+    home, runtime = tempfile.mkdtemp(), tempfile.mkdtemp()
+    os.chmod(runtime, 0o700)
+    saved = {k: os.environ.get(k) for k in ("HOME", "XDG_RUNTIME_DIR")}
+    os.environ.update(HOME=home, XDG_RUNTIME_DIR=runtime)
+    return {"HOME": home, "XDG_RUNTIME_DIR": runtime, "PATH": os.environ.get("PATH", "")}, saved
+
+
+def _watch_restore(env, saved):
+    for k, v in saved.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+    shutil.rmtree(env["HOME"], ignore_errors=True)
+    shutil.rmtree(env["XDG_RUNTIME_DIR"], ignore_errors=True)
+
+
+def _watch_script(path, body):
+    with open(path, "w") as f:
+        f.write("#!/bin/sh\n" + body + "\n")
+    os.chmod(path, 0o755)
+    return path
+
+
+def test_watch_attention_read():
+    """#266 step 1: the helper's gate, its descriptor-bound read of ai-mirror's watch.json, record validation
+    and the closed notification table. Nothing here touches the live runtime dir or a real ai-mirror."""
+    import io
+    marker = "MARKER-7f3e"
+    ended = {"id": "a" * 24, "phase": "ended", "kind": "window_title", "label": marker, "absent": False,
+             "started_at": 100.0, "expires_at": 700.0, "deadline": 5.0, "result": "confirmed",
+             "ended_at": 200.0, "last": None}
+    env, saved = _watch_env()
+    bins = tempfile.mkdtemp()
+    try:
+        m = load("nixi_watch_attention", "bin/nixi-watch-attention")
+        home, runtime = env["HOME"], env["XDG_RUNTIME_DIR"]
+        cfg = os.path.join(home, ".config", "omarchy")
+        os.makedirs(os.path.join(cfg, "defaults"))
+        mirror_dir = os.path.join(runtime, "ai-mirror")
+        os.mkdir(mirror_dir, 0o700)
+        watch = os.path.join(mirror_dir, "watch.json")
+        state_dir = os.path.join(home, ".local", "state", "nixi")
+        os.makedirs(state_dir)
+        state = os.path.join(state_dir, "watch-seen.json")
+        good = _watch_script(os.path.join(bins, "mirror"), '[ "$1 $2" = "watch --help" ] && exit 0\nexit 2')
+        old = _watch_script(os.path.join(bins, "old-mirror"), "exit 2")
+        fifo = os.path.join(bins, "settings.fifo")
+        os.mkfifo(fifo)
+        local_path = os.path.join(cfg, "nixi.json")
+        shared_path = os.path.join(cfg, "nixi-shared.json")
+        default_path = os.path.join(cfg, "defaults", "agent")
+
+        def clear(path):
+            if os.path.islink(path) or os.path.exists(path):
+                os.unlink(path)
+
+        def put(path, obj):
+            clear(path)
+            with open(path, "w") as f:
+                f.write(obj if isinstance(obj, str) else json.dumps(obj))
+
+        def setup(local=None, shared=None, default=None, mirror=good, local_link=None):
+            """Write exactly this case's settings; return its environment."""
+            for p in (local_path, shared_path, default_path):
+                clear(p)
+            if local_link is not None:
+                os.symlink(local_link, local_path)
+            elif local is not None:
+                put(local_path, local)
+            if shared is not None:
+                # Home Manager writes the shared file as a symlink into the store.
+                target = os.path.join(bins, "shared-target.json")
+                put(target, shared)
+                os.symlink(target, shared_path)
+            if default is not None:
+                put(default_path, default + "\n")
+            e = dict(env)
+            if mirror is not None:
+                e["NIXI_AI_MIRROR_COMMAND"] = mirror if not mirror.startswith("/") else json.dumps([mirror, "mcp"])
+            return e
+
+        def recording(fn):
+            """Run fn with os.open wrapped; return (result, opens under the runtime dir)."""
+            seen, real = [], os.open
+
+            def rec(path, *a, **kw):
+                p = os.fsdecode(path)
+                if p.startswith(runtime) or (kw.get("dir_fd") is not None and p in ("ai-mirror", "watch.json")):
+                    seen.append(p)
+                return real(path, *a, **kw)
+            os.open = rec
+            try:
+                return fn(), seen
+            finally:
+                os.open = real
+
+        on = {"trust": "mechanic", "agent": "claude"}
+
+        def big(trust):
+            return json.dumps({"trust": trust, "agent": "claude", "pad": "x" * (70 * 1024)})
+
+        put(watch, ended)
+        put(state, '{"seeded": true, "seen": [], "stale": []}\n')
+        state_before = open(state).read()
+
+        # Gate off: "off", exit 0, nothing opened under the runtime dir, state unchanged.
+        off_cases = [
+            ("trust guide", dict(local={"trust": "guide", "agent": "claude"})),
+            ("trust missing", dict(local={"agent": "claude"})),
+            ("trust malformed", dict(local={"trust": 5, "agent": "claude"})),
+            ("local guide over shared mechanic", dict(local={"trust": "guide", "agent": "claude"},
+                                                      shared={"trust": "mechanic"})),
+            ("local null over shared mechanic", dict(local={"trust": None, "agent": "claude"},
+                                                     shared={"trust": "mechanic"})),
+            ("agent codex local", dict(local={"trust": "mechanic", "agent": "codex"})),
+            ("agent opencode local", dict(local={"trust": "mechanic", "agent": "opencode"})),
+            ("agent codex shared", dict(local={"trust": "mechanic"}, shared={"agent": "codex"})),
+            ("agent codex default", dict(local={"trust": "mechanic"}, default="codex")),
+            ("agent opencode default", dict(local={"trust": "mechanic"}, default="opencode")),
+            ("local empty agent hides shared claude", dict(local={"trust": "mechanic", "agent": ""},
+                                                           shared={"agent": "claude"}, default="codex")),
+            ("local null agent hides shared claude", dict(local={"trust": "mechanic", "agent": None},
+                                                          shared={"agent": "claude"}, default="codex")),
+            ("empty agent, no default", dict(local={"trust": "mechanic"})),
+            ("unknown agent", dict(local={"trust": "mechanic", "agent": "unknown-agent"})),
+            ("desktopAgents []", dict(local=dict(on, desktopAgents=[]))),
+            ("desktopAgents string", dict(local=dict(on, desktopAgents="ai-mirror"))),
+            ("desktopAgents null", dict(local=dict(on, desktopAgents=None))),
+            ("no mirror command", dict(local=on, mirror=None)),
+            ("malformed mirror command", dict(local=on, mirror="not json")),
+            ("empty mirror array", dict(local=on, mirror="[]")),
+            ("empty mirror string", dict(local=on, mirror='[""]')),
+            ("old ai-mirror without watch", dict(local=on, mirror=old)),
+            ("oversized local guide over shared mechanic", dict(local=big("guide"),
+                                                                shared={"trust": "mechanic", "agent": "claude"})),
+            ("settings FIFO", dict(local_link=fifo, shared={"trust": "mechanic", "agent": "claude"})),
+            ("settings device", dict(local_link="/dev/zero", shared={"trust": "mechanic", "agent": "claude"})),
+        ]
+        for label, case in off_cases:
+            e = setup(**case)
+            out = io.StringIO()
+            code, opened = recording(lambda e=e, out=out: m.main([], e, out))
+            assert code == 0, (label, code)
+            assert [json.loads(x) for x in out.getvalue().splitlines()] == [{"type": "off"}], (label, out.getvalue())
+            assert not opened, (label, opened)
+            assert open(state).read() == state_before, label
+            g = io.StringIO()
+            assert m.main(["--gate"], e, g) == 0 and g.getvalue().strip() == "false", (label, g.getvalue())
+
+        # Positive controls: the recorder does see the open when the gate is on.
+        on_cases = [
+            ("local mechanic + claude", dict(local=on)),
+            ("shared-only mechanic through the Home Manager symlink", dict(local={"agent": "claude"},
+                                                                           shared={"trust": "mechanic"})),
+            ("desktopAgents [] only in the shared file is ignored", dict(local=on, shared={"desktopAgents": []})),
+            ("Omarchy default claude", dict(local={"trust": "mechanic"}, default="claude")),
+        ]
+        for label, case in on_cases:
+            e = setup(**case)
+            out = io.StringIO()
+            (raw, _), opened = recording(lambda e=e, out=out: (m.start(e, out), None))
+            assert "watch.json" in opened, (label, opened)
+            assert raw is not None and raw.get("id") == "a" * 24, (label, raw)
+            g = io.StringIO()
+            assert m.main(["--gate"], e, g) == 0 and g.getvalue().strip() == "true", (label, g.getvalue())
+
+        # No record, and no exception, for anything but a regular file we own under a 0700 runtime dir.
+        def no_record(label):
+            assert m.read_watch(runtime) is None, label
+        os.unlink(watch)
+        no_record("missing file")
+        put(os.path.join(bins, "elsewhere.json"), ended)
+        os.symlink(os.path.join(bins, "elsewhere.json"), watch)
+        no_record("symlinked watch.json")
+        os.unlink(watch)
+        os.mkfifo(watch)
+        no_record("FIFO")
+        os.unlink(watch)
+        put(watch, json.dumps(dict(ended, pad="x" * (1024 * 1024))))
+        no_record("1 MiB file")
+        put(watch, "{not json")
+        no_record("invalid JSON")
+        # A symlinked ai-mirror directory.
+        real_dir = os.path.join(bins, "real-mirror")
+        os.mkdir(real_dir, 0o700)
+        put(os.path.join(real_dir, "watch.json"), ended)
+        os.unlink(watch)
+        os.rmdir(mirror_dir)
+        os.symlink(real_dir, mirror_dir)
+        no_record("symlinked ai-mirror directory")
+        os.unlink(mirror_dir)
+        os.mkdir(mirror_dir, 0o700)
+        # A file that grows past the cap during the read.
+        put(watch, json.dumps(dict(ended, pad="x" * (10 * 1024))))
+        real_read, grown = os.read, []
+
+        def growing(fd, n):
+            data = real_read(fd, n)
+            if not grown:
+                grown.append(1)
+                with open(watch, "a") as f:
+                    f.write(" " * (20 * 1024))
+            return data
+        os.read = growing
+        try:
+            no_record("grown past the cap during the read")
+        finally:
+            os.read = real_read
+        assert grown, "the growth recorder never ran"
+        put(watch, ended)
+        assert m.read_watch(runtime) is not None, "a plain ended record must read"
+        os.chmod(runtime, 0o755)
+        no_record("runtime dir not 0700")
+        os.chmod(runtime, 0o700)
+        os.chmod(mirror_dir, 0o777)
+        no_record("world-writable ai-mirror directory")
+        os.chmod(mirror_dir, 0o700)
+
+        # Validation, phase by phase: a bad field drops that record and never raises.
+        top, last = m.parse_record(ended)
+        assert top is not None and last is None
+        bad = {
+            "bad id": dict(ended, id="A" * 24),
+            "short id": dict(ended, id="a" * 23),
+            "long id": dict(ended, id="a" * 25),
+            "unknown kind": dict(ended, kind="text"),
+            "unknown result": dict(ended, result="maybe"),
+            "watching with a result": dict(ended, phase="watching", result="confirmed", ended_at=None),
+            "ended without ended_at": dict(ended, ended_at=None),
+            "string time": dict(ended, ended_at="200"),
+            "bool time": dict(ended, ended_at=True),
+            "watching without expires_at": dict(ended, phase="watching", result=None, ended_at=None,
+                                                expires_at=None),
+            "unknown phase": dict(ended, phase="done"),
+        }
+        for label, raw in bad.items():
+            assert m.parse_record(raw)[0] is None, label
+        for raw in (None, [], "x", 5):
+            assert m.parse_record(raw) == (None, None), raw
+        watching = dict(ended, phase="watching", result=None, ended_at=None)
+        assert m.parse_record(watching)[0] is not None
+        good_last = {"id": "b" * 24, "kind": "layer", "result": "not_confirmed", "ended_at": 50.0}
+        assert m.parse_record(dict(ended, last=good_last))[1] is not None
+        assert m.parse_record(dict(ended, last=dict(good_last, result=None)))[1] is None
+        assert m.parse_record(dict(ended, id="bad", last=good_last))[1] is not None, "last stands alone"
+
+        # Markers in every unread field never reach the notify argv or stdout.
+        tainted = dict(ended, label=marker, absent=marker, deadline=marker, extra=marker,
+                       last=dict(good_last, label=marker, extra=marker))
+        top, last = m.parse_record(tainted)
+        assert marker not in json.dumps([top, last]), "parse_record copies only the fields it validates"
+        for rec in (top, last):
+            summary, body = m.notification_for(rec["kind"], rec["result"])
+            argv = m.notify_argv(["notify-send"], summary, body)
+            assert marker not in json.dumps(argv), argv
+        assert marker not in json.dumps(m.status(m.parse_record(dict(watching, label=marker))[0], 150.0))
+
+        # The closed table.
+        phrases = set()
+        for kind in WATCH_KINDS:
+            for result in WATCH_RESULTS:
+                got = m.notification_for(kind, result)
+                if result == "cancelled":
+                    assert got is None
+                    continue
+                summary, body = got
+                assert summary and body and marker not in summary + body
+                if result == "confirmed":
+                    assert summary.startswith("Watch: ") and summary.endswith(" \u2014 condition met"), summary
+                    phrases.add(summary[len("Watch: "):-len(" \u2014 condition met")])
+                elif result == "not_confirmed":
+                    assert summary.startswith("Watch: ") and summary.endswith(
+                        " \u2014 not met before the time limit"), summary
+                elif result == "observation_denied":
+                    assert summary == "Watch stopped: screen reading is paused", summary
+                else:
+                    assert summary == "Watch stopped: the desktop could not be read", summary
+        assert len(phrases) == len(WATCH_KINDS), phrases
+        assert m.notification_for("text", "confirmed") is None and m.notification_for("layer", "maybe") is None
+        assert m.notify_argv(["/x/notify-send"], "S", "B") == ["/x/notify-send", "-a", "nixi-mirror-watch", "--", "S", "B"]
+    finally:
+        _watch_restore(env, saved)
+        shutil.rmtree(bins, ignore_errors=True)
+    print("  ok  the watch helper's gate stays shut outside Mechanic+Claude+watch-capable ai-mirror, "
+          "and it reads, validates and words records safely")
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

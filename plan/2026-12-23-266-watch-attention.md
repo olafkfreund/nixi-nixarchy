@@ -490,10 +490,11 @@ Each heavy step starts by writing its tests. Its red command is that test run **
   reads the file.
 
 ## Deviations
-
-None yet.
+- Step 1: `start()` (the gate plus the first read) and `status()` (the stdout status line) land here, because step 1's marker test checks stdout; with the gate on, `main([])` reads once and exits until step 2 adds the loop. The test adds cases beyond the list (runtime dir not 0700, a world-writable ai-mirror dir, a too-long id, an unknown agent, an Omarchy default of claude). A malformed `NIXI_NOTIFY_COMMAND` falls back to `notify-send`, as an unset one does.
 
 ## Evidence
+- 1: `python3 -B tools/test_nixi.py` → all checks passed (the watch helper's gate and reading case ok)
+- 1 red: `python3 -I -B -c 'import sys; sys.path.insert(0,"tools"); import test_nixi as t; t.test_watch_attention_read()'` with the step's test and no helper → FileNotFoundError: bin/nixi-watch-attention
 
 ## Review triage
 
