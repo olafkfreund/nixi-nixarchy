@@ -9,6 +9,8 @@
 , bash
 , jq
 , makeWrapper
+  # notify-send, for the ai-mirror watch helper (#266).
+, libnotify
   # Agent adapters are NOT bundled (see bridge/harness-policy.js resolveAdapter).
   # Pass nixpkgs' claude-agent-acp / codex-acp here to pin them; left null, the
   # bridge resolves them from PATH at runtime. The Home Manager module passes the
@@ -81,9 +83,11 @@ let
       "--set NIXI_CODEX_ACP_COMMAND ${lib.escapeShellArg (builtins.toJSON [ "${codexAcp}/bin/codex-acp" ])}"
     ++ lib.optional (opencodeAcp != null)
       "--set NIXI_OPENCODE_COMMAND ${lib.escapeShellArg (builtins.toJSON [ "${opencodeAcp}/bin/opencode" "acp" ])}"
-    ++ lib.optional (aiMirror != null)
-      "--set NIXI_AI_MIRROR_COMMAND ${lib.escapeShellArg (builtins.toJSON [ "${aiMirror}/bin/ai-mirror" "mcp" ])}"
+    ++ lib.optional (aiMirror != null) mirrorFlag
   );
+  # One spelling for the bridge and the watch helper (#266), so the helper's gate sees the same pinned build.
+  mirrorFlag = lib.optionalString (aiMirror != null)
+    "--set NIXI_AI_MIRROR_COMMAND ${lib.escapeShellArg (builtins.toJSON [ "${aiMirror}/bin/ai-mirror" "mcp" ])}";
 
   # One file, not ${omarchySrc}: the tree is 128 MiB and would become a runtime dependency.
   menuModel = if omarchySrc == null then null else
@@ -122,7 +126,7 @@ stdenvNoCC.mkDerivation {
     install -Dm644 bin/nixi_safeio.py $out/bin/nixi_safeio.py
 
     # The Python programs get a real interpreter.
-    for p in nixi-watch nixi-update-manual nixi-context; do
+    for p in nixi-watch nixi-update-manual nixi-context nixi-watch-attention; do
       install -Dm755 bin/$p $out/bin/$p
       substituteInPlace $out/bin/$p \
         --replace-fail '#!/usr/bin/env python3' '#!${python3}/bin/python3'
@@ -131,6 +135,9 @@ stdenvNoCC.mkDerivation {
     # in ~/.config/nixi it must still find the bundled knowledge.
     wrapProgram $out/bin/nixi-context \
       --set NIXI_FALLBACK_DIR $out/share/nixi
+    # The watch helper (#266) reads ai-mirror's watch file only where the bridge would attach this same build.
+    wrapProgram $out/bin/nixi-watch-attention ${mirrorFlag} \
+      --set NIXI_NOTIFY_COMMAND ${lib.escapeShellArg (builtins.toJSON [ "${libnotify}/bin/notify-send" ])}
 
     install -Dm755 bin/nixi $out/bin/nixi
     # `nixi` only asks the running Omarchy shell to open the card, so it needs
@@ -214,6 +221,8 @@ stdenvNoCC.mkDerivation {
       --replace-fail '"gjs"' '"${gjs}/bin/gjs"'
     substituteInPlace $plugin/MenuSearch.qml \
       --replace-fail '"node"' "\"$plugin/bridge/nixi-node\""
+    substituteInPlace $plugin/Ask.qml \
+      --replace-fail '"nixi-watch-attention"' "\"$out/bin/nixi-watch-attention\""
     ${lib.optionalString (menuModel != null) ''
       substituteInPlace $plugin/MenuSearch.qml \
         --replace-fail 'file:///run/current-system/sw/share/omarchy/shell/plugins/menu/MenuModel.js' 'file://${menuModel}/MenuModel.js'
@@ -232,7 +241,7 @@ stdenvNoCC.mkDerivation {
     # interpreter, and the launcher must parse.
     ${python3}/bin/python3 -m py_compile \
       $out/bin/nixi-watch $out/bin/nixi-update-manual $out/bin/.nixi-context-wrapped \
-      $out/bin/nixi_safeio.py
+      $out/bin/.nixi-watch-attention-wrapped $out/bin/nixi_safeio.py
     # The shared module must be there AND actually importable from that directory,
     # which is the whole reason it is installed beside the programs rather than
     # anywhere tidier. -B so no __pycache__ lands in the store (checked below).

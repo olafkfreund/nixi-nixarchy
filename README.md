@@ -302,6 +302,8 @@ staying stuck.
 
 **Desktop agent.** The `desktopAgents` key in `~/.config/omarchy/nixi.json` is a list of enabled desktop agent names (`"ai-mirror"`, and later `"omarchy"`). A missing key means `ai-mirror` stays on when installed, and a malformed value means off. Only the bridge writes it, and changes apply from the next conversation.
 
+**Watching for something.** At Mechanic with ai-mirror on, "tell me when the build window closes" makes the agent start one ai-mirror watch, through the usual permission card. While it runs, the card shows "Watching for … · N min left" with a Cancel button; the kill switch stops it too. When the watch ends, Nixi sends one desktop notification that names only the kind of watch and its result, such as "Watch: a window title — condition met". It never shows the watch's label, window titles or any other text from the screen. A watch lasts at most 30 minutes, and closing its conversation ends it ("Watch ended: its conversation closed"). Nixi reads the watch's state once a second, so a watch that starts and ends between two reads gets no closing notice. Guide gets none of this: no watch, and nothing is read.
+
 ## Agent sessions by voice
 
 A voice front end such as the Snowflake companion can ask how a running herdr

@@ -254,6 +254,7 @@ test("OpenCode always starts with Nixi's permission rules, whatever the environm
     "*": "ask",
     ...Object.fromEntries(opencodePathDenies(EXEC_WRITE_PATHS).map((path) => [path, "deny"])),
     "*nixi/always.json": "deny", "*nixi/always.json.*": "deny",
+    "*nixi/watch-seen.json": "deny", "*nixi/watch-seen.json.*": "deny", "*nixi/.watch-seen.json.*": "deny",
   });
 });
 
@@ -338,6 +339,29 @@ test("no agent may write the remembered-approvals store, at any trust level (#11
           assert.ok(claudePermissions(ask, trust).deny.includes(`${tool}(${path})`), `${tool} ${path} ${trust}`);
   for (const ask of [false, true])
     assert.equal(opencodePermissions(ask).permission.edit["*nixi/always.json"], "deny");
+  assert.equal(opencodePermissions(false).permission.edit["*"], "ask", "every other edit still asks");
+});
+
+test("no agent may write the watch record, at any trust level (#266)", () => {
+  // A planted id would silence the owner's next notification; a planted lock would stall the helper.
+  for (const trust of ["guide", "mechanic"])
+    for (const ask of [false, true])
+      for (const tool of ["Write", "Edit", "MultiEdit", "NotebookEdit"])
+        for (const path of ["~/.local/state/nixi/watch-seen.json", "//**/nixi/watch-seen.json",
+                            "~/.local/state/nixi/watch-seen.json.*", "//**/nixi/watch-seen.json.*",
+                            // nixi_safeio's temp file: .watch-seen.json.<hex>.tmp (r1 F11)
+                            "~/.local/state/nixi/.watch-seen.json.*", "//**/nixi/.watch-seen.json.*"])
+          assert.ok(claudePermissions(ask, trust).deny.includes(`${tool}(${path})`), `${tool} ${path} ${trust}`);
+  for (const ask of [false, true])
+    for (const key of ["*.local/state/nixi/watch-seen.json", "*.local/state/nixi/watch-seen.json.*",
+                       "*nixi/watch-seen.json", "*nixi/watch-seen.json.*",
+                       "*.local/state/nixi/.watch-seen.json.*", "*nixi/.watch-seen.json.*"])
+      assert.equal(opencodePermissions(ask).permission.edit[key], "deny", key);
+  // The patterns must match the name the writer really uses.
+  const tmp = "/home/u/.local/state/nixi/.watch-seen.json.0123456789abcdef.tmp";
+  const matches = (glob) => new RegExp("^" + glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*") + "$").test(tmp);
+  assert.ok(Object.entries(opencodePermissions(false).permission.edit)
+    .some(([glob, value]) => value === "deny" && matches(glob)), "no OpenCode deny matches " + tmp);
   assert.equal(opencodePermissions(false).permission.edit["*"], "ask", "every other edit still asks");
 });
 

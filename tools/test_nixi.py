@@ -1174,6 +1174,1277 @@ def test_command_done_hook():
     print("  ok  the command-done hook parses, is packaged, and sends only the first word and the duration")
 
 
+WATCH_KINDS = ("layer", "window_class", "window_title", "workspace", "monitor", "layout", "element")
+WATCH_RESULTS = ("confirmed", "not_confirmed", "unavailable", "cancelled", "observation_denied")
+
+
+def _watch_env():
+    """A fresh HOME and XDG_RUNTIME_DIR (#266), set in os.environ too, since nixi_safeio anchors at import.
+    Returns (env, saved) where saved restores the real values."""
+    home, runtime = tempfile.mkdtemp(), tempfile.mkdtemp()
+    os.chmod(runtime, 0o700)
+    saved = {k: os.environ.get(k) for k in ("HOME", "XDG_RUNTIME_DIR")}
+    os.environ.update(HOME=home, XDG_RUNTIME_DIR=runtime)
+    return {"HOME": home, "XDG_RUNTIME_DIR": runtime, "PATH": os.environ.get("PATH", "")}, saved
+
+
+def _watch_restore(env, saved):
+    for k, v in saved.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+    shutil.rmtree(env["HOME"], ignore_errors=True)
+    shutil.rmtree(env["XDG_RUNTIME_DIR"], ignore_errors=True)
+
+
+def _watch_script(path, body):
+    with open(path, "w") as f:
+        f.write("#!/bin/sh\n" + body + "\n")
+    os.chmod(path, 0o755)
+    return path
+
+
+def test_watch_attention_read():
+    """#266 step 1: the helper's gate, its descriptor-bound read of ai-mirror's watch.json, record validation
+    and the closed notification table. Nothing here touches the live runtime dir or a real ai-mirror."""
+    import io
+    marker = "MARKER-7f3e"
+    ended = {"id": "a" * 24, "phase": "ended", "kind": "window_title", "label": marker, "absent": False,
+             "started_at": 100.0, "expires_at": 700.0, "deadline": 5.0, "result": "confirmed",
+             "ended_at": 200.0, "last": None}
+    env, saved = _watch_env()
+    bins = tempfile.mkdtemp()
+    try:
+        m = load("nixi_watch_attention", "bin/nixi-watch-attention")
+        home, runtime = env["HOME"], env["XDG_RUNTIME_DIR"]
+        cfg = os.path.join(home, ".config", "omarchy")
+        os.makedirs(os.path.join(cfg, "defaults"))
+        mirror_dir = os.path.join(runtime, "ai-mirror")
+        os.mkdir(mirror_dir, 0o700)
+        watch = os.path.join(mirror_dir, "watch.json")
+        state_dir = os.path.join(home, ".local", "state", "nixi")
+        os.makedirs(state_dir)
+        state = os.path.join(state_dir, "watch-seen.json")
+        good = _watch_script(os.path.join(bins, "mirror"), '[ "$1 $2" = "watch --help" ] && exit 0\nexit 2')
+        old = _watch_script(os.path.join(bins, "old-mirror"), "exit 2")
+        quiet = _watch_script(os.path.join(bins, "notify"), "exit 0")   # never the real notify-send
+        fifo = os.path.join(bins, "settings.fifo")
+        os.mkfifo(fifo)
+        local_path = os.path.join(cfg, "nixi.json")
+        shared_path = os.path.join(cfg, "nixi-shared.json")
+        default_path = os.path.join(cfg, "defaults", "agent")
+
+        def clear(path):
+            if os.path.islink(path) or os.path.exists(path):
+                os.unlink(path)
+
+        def put(path, obj):
+            clear(path)
+            with open(path, "w") as f:
+                f.write(obj if isinstance(obj, str) else json.dumps(obj))
+
+        def setup(local=None, shared=None, default=None, mirror=good, local_link=None):
+            """Write exactly this case's settings; return its environment."""
+            for p in (local_path, shared_path, default_path):
+                clear(p)
+            if local_link is not None:
+                os.symlink(local_link, local_path)
+            elif local is not None:
+                put(local_path, local)
+            if shared is not None:
+                # Home Manager writes the shared file as a symlink into the store.
+                target = os.path.join(bins, "shared-target.json")
+                put(target, shared)
+                os.symlink(target, shared_path)
+            if default is not None:
+                put(default_path, default + "\n")
+            e = dict(env, NIXI_NOTIFY_COMMAND=json.dumps([quiet]))
+            if mirror is not None:
+                e["NIXI_AI_MIRROR_COMMAND"] = mirror if not mirror.startswith("/") else json.dumps([mirror, "mcp"])
+            return e
+
+        def recording(fn):
+            """Run fn with os.open wrapped; return (result, opens under the runtime dir)."""
+            seen, real = [], os.open
+
+            def rec(path, *a, **kw):
+                p = os.fsdecode(path)
+                if p.startswith(runtime) or (kw.get("dir_fd") is not None and p in ("ai-mirror", "watch.json")):
+                    seen.append(p)
+                return real(path, *a, **kw)
+            os.open = rec
+            try:
+                return fn(), seen
+            finally:
+                os.open = real
+
+        on = {"trust": "mechanic", "agent": "claude"}
+
+        def big(trust):
+            return json.dumps({"trust": trust, "agent": "claude", "pad": "x" * (70 * 1024)})
+
+        put(watch, ended)
+        put(state, '{"seeded": true, "seen": [], "stale": []}\n')
+        state_before = open(state).read()
+
+        # Gate off: "off", exit 0, nothing opened under the runtime dir, state unchanged.
+        off_cases = [
+            ("trust guide", dict(local={"trust": "guide", "agent": "claude"})),
+            ("trust missing", dict(local={"agent": "claude"})),
+            ("trust malformed", dict(local={"trust": 5, "agent": "claude"})),
+            ("local guide over shared mechanic", dict(local={"trust": "guide", "agent": "claude"},
+                                                      shared={"trust": "mechanic"})),
+            ("local null over shared mechanic", dict(local={"trust": None, "agent": "claude"},
+                                                     shared={"trust": "mechanic"})),
+            ("agent codex local", dict(local={"trust": "mechanic", "agent": "codex"})),
+            ("agent opencode local", dict(local={"trust": "mechanic", "agent": "opencode"})),
+            ("agent codex shared", dict(local={"trust": "mechanic"}, shared={"agent": "codex"})),
+            ("agent codex default", dict(local={"trust": "mechanic"}, default="codex")),
+            ("agent opencode default", dict(local={"trust": "mechanic"}, default="opencode")),
+            ("local empty agent hides shared claude", dict(local={"trust": "mechanic", "agent": ""},
+                                                           shared={"agent": "claude"}, default="codex")),
+            ("local null agent hides shared claude", dict(local={"trust": "mechanic", "agent": None},
+                                                          shared={"agent": "claude"}, default="codex")),
+            ("empty agent, no default", dict(local={"trust": "mechanic"})),
+            ("unknown agent", dict(local={"trust": "mechanic", "agent": "unknown-agent"})),
+            ("desktopAgents []", dict(local=dict(on, desktopAgents=[]))),
+            ("desktopAgents string", dict(local=dict(on, desktopAgents="ai-mirror"))),
+            ("desktopAgents null", dict(local=dict(on, desktopAgents=None))),
+            ("no mirror command", dict(local=on, mirror=None)),
+            ("malformed mirror command", dict(local=on, mirror="not json")),
+            ("empty mirror array", dict(local=on, mirror="[]")),
+            ("empty mirror string", dict(local=on, mirror='[""]')),
+            ("old ai-mirror without watch", dict(local=on, mirror=old)),
+            ("oversized local guide over shared mechanic", dict(local=big("guide"),
+                                                                shared={"trust": "mechanic", "agent": "claude"})),
+            ("settings FIFO", dict(local_link=fifo, shared={"trust": "mechanic", "agent": "claude"})),
+            ("settings device", dict(local_link="/dev/zero", shared={"trust": "mechanic", "agent": "claude"})),
+        ]
+        for label, case in off_cases:
+            e = setup(**case)
+            out = io.StringIO()
+            code, opened = recording(lambda e=e, out=out: m.main([], e, out))
+            assert code == 0, (label, code)
+            assert [json.loads(x) for x in out.getvalue().splitlines()] == [{"type": "off"}], (label, out.getvalue())
+            assert not opened, (label, opened)
+            assert open(state).read() == state_before, label
+            g = io.StringIO()
+            assert m.main(["--gate"], e, g) == 0 and g.getvalue().strip() == "false", (label, g.getvalue())
+
+        # Positive controls: the recorder does see the open when the gate is on.
+        on_cases = [
+            ("local mechanic + claude", dict(local=on)),
+            ("shared-only mechanic through the Home Manager symlink", dict(local={"agent": "claude"},
+                                                                           shared={"trust": "mechanic"})),
+            ("desktopAgents [] only in the shared file is ignored", dict(local=on, shared={"desktopAgents": []})),
+            ("Omarchy default claude", dict(local={"trust": "mechanic"}, default="claude")),
+        ]
+        for label, case in on_cases:
+            e = setup(**case)
+            out = io.StringIO()
+            on_now, opened = recording(lambda e=e, out=out: m.gate(e) and (m.Tracker(e, out).poll() or True))
+            assert on_now is True and "watch.json" in opened, (label, opened)
+            g = io.StringIO()
+            assert m.main(["--gate"], e, g) == 0 and g.getvalue().strip() == "true", (label, g.getvalue())
+
+        # No record, and no exception, for anything but a regular file we own under a 0700 runtime dir.
+        def no_record(label):
+            assert m.read_watch(runtime) is None, label
+        os.unlink(watch)
+        no_record("missing file")
+        put(os.path.join(bins, "elsewhere.json"), ended)
+        os.symlink(os.path.join(bins, "elsewhere.json"), watch)
+        no_record("symlinked watch.json")
+        os.unlink(watch)
+        os.mkfifo(watch)
+        no_record("FIFO")
+        os.unlink(watch)
+        put(watch, json.dumps(dict(ended, pad="x" * (1024 * 1024))))
+        no_record("1 MiB file")
+        put(watch, "{not json")
+        no_record("invalid JSON")
+        # A symlinked ai-mirror directory.
+        real_dir = os.path.join(bins, "real-mirror")
+        os.mkdir(real_dir, 0o700)
+        put(os.path.join(real_dir, "watch.json"), ended)
+        os.unlink(watch)
+        os.rmdir(mirror_dir)
+        os.symlink(real_dir, mirror_dir)
+        no_record("symlinked ai-mirror directory")
+        os.unlink(mirror_dir)
+        os.mkdir(mirror_dir, 0o700)
+        # A file that grows past the cap during the read.
+        put(watch, json.dumps(dict(ended, pad="x" * (10 * 1024))))
+        real_read, grown = os.read, []
+
+        def growing(fd, n):
+            data = real_read(fd, n)
+            if not grown:
+                grown.append(1)
+                with open(watch, "a") as f:
+                    f.write(" " * (20 * 1024))
+            return data
+        os.read = growing
+        try:
+            no_record("grown past the cap during the read")
+        finally:
+            os.read = real_read
+        assert grown, "the growth recorder never ran"
+        put(watch, ended)
+        assert m.read_watch(runtime) is not None, "a plain ended record must read"
+        os.chmod(runtime, 0o755)
+        no_record("runtime dir not 0700")
+        os.chmod(runtime, 0o700)
+        os.chmod(mirror_dir, 0o777)
+        no_record("world-writable ai-mirror directory")
+        os.chmod(mirror_dir, 0o700)
+
+        # Validation, phase by phase: a bad field drops that record and never raises.
+        top, last = m.parse_record(ended)
+        assert top is not None and last is None
+        bad = {
+            "bad id": dict(ended, id="A" * 24),
+            "short id": dict(ended, id="a" * 23),
+            "long id": dict(ended, id="a" * 25),
+            "unknown kind": dict(ended, kind="text"),
+            "unknown result": dict(ended, result="maybe"),
+            "watching with a result": dict(ended, phase="watching", result="confirmed", ended_at=None),
+            "ended without ended_at": dict(ended, ended_at=None),
+            "string time": dict(ended, ended_at="200"),
+            "bool time": dict(ended, ended_at=True),
+            "watching without expires_at": dict(ended, phase="watching", result=None, ended_at=None,
+                                                expires_at=None),
+            "unknown phase": dict(ended, phase="done"),
+        }
+        for label, raw in bad.items():
+            assert m.parse_record(raw)[0] is None, label
+        for raw in (None, [], "x", 5):
+            assert m.parse_record(raw) == (None, None), raw
+        watching = dict(ended, phase="watching", result=None, ended_at=None)
+        assert m.parse_record(watching)[0] is not None
+        good_last = {"id": "b" * 24, "kind": "layer", "result": "not_confirmed", "ended_at": 50.0}
+        assert m.parse_record(dict(ended, last=good_last))[1] is not None
+        assert m.parse_record(dict(ended, last=dict(good_last, result=None)))[1] is None
+        assert m.parse_record(dict(ended, id="bad", last=good_last))[1] is not None, "last stands alone"
+
+        # Markers in every unread field never reach the notify argv or stdout.
+        tainted = dict(ended, label=marker, absent=marker, deadline=marker, extra=marker,
+                       last=dict(good_last, label=marker, extra=marker))
+        top, last = m.parse_record(tainted)
+        assert marker not in json.dumps([top, last]), "parse_record copies only the fields it validates"
+        for rec in (top, last):
+            summary, body = m.notification_for(rec["kind"], rec["result"])
+            argv = m.notify_argv(["notify-send"], summary, body)
+            assert marker not in json.dumps(argv), argv
+        assert marker not in json.dumps(m.status(m.parse_record(dict(watching, label=marker))[0], 150.0))
+
+        # The closed table.
+        phrases = set()
+        for kind in WATCH_KINDS:
+            for result in WATCH_RESULTS:
+                got = m.notification_for(kind, result)
+                if result == "cancelled":
+                    assert got is None
+                    continue
+                summary, body = got
+                assert summary and body and marker not in summary + body
+                if result == "confirmed":
+                    assert summary.startswith("Watch: ") and summary.endswith(" \u2014 condition met"), summary
+                    phrases.add(summary[len("Watch: "):-len(" \u2014 condition met")])
+                elif result == "not_confirmed":
+                    assert summary.startswith("Watch: ") and summary.endswith(
+                        " \u2014 not met before the time limit"), summary
+                elif result == "observation_denied":
+                    assert summary == "Watch stopped: screen reading is paused", summary
+                else:
+                    assert summary == "Watch stopped: the desktop could not be read", summary
+        assert len(phrases) == len(WATCH_KINDS), phrases
+        assert m.notification_for("text", "confirmed") is None and m.notification_for("layer", "maybe") is None
+        assert m.notify_argv(["/x/notify-send"], "S", "B") == ["/x/notify-send", "-a", "nixi-mirror-watch", "--", "S", "B"]
+    finally:
+        _watch_restore(env, saved)
+        shutil.rmtree(bins, ignore_errors=True)
+    print("  ok  the watch helper's gate stays shut outside Mechanic+Claude+watch-capable ai-mirror, "
+          "and it reads, validates and words records safely")
+
+
+WATCH_HELPER = os.path.join(ROOT, "bin", "nixi-watch-attention")
+
+# The kill-before-success harness (#266 step 2). It runs in its own process, made a child subreaper, so the fake
+# notify that a SIGKILLed helper leaves behind is reparented here and can be reaped. A plain test process cannot.
+WATCH_KILL_HARNESS = r'''
+import ctypes, os, signal, subprocess, sys, time
+libc = ctypes.CDLL(None, use_errno=True)
+assert libc.prctl(36, 1, 0, 0, 0) == 0, "PR_SET_CHILD_SUBREAPER"
+helper, rig = sys.argv[1], sys.argv[2]
+pidf, calls = os.path.join(rig, "pid"), os.path.join(rig, "calls")
+
+def start():
+    return subprocess.Popen([sys.executable, helper], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+
+def wait_pid():
+    for _ in range(200):
+        try:
+            text = open(pidf).read().strip()
+            if text:
+                return int(text)
+        except FileNotFoundError:
+            pass
+        time.sleep(0.05)
+    sys.exit("the fake notify never started")
+
+first = start()
+fake = wait_pid()
+# Only the helper is killed, as a shell restart or crash would: its blocked notifier must not outlive it.
+first.kill()
+first.wait()
+alive = True
+for _ in range(60):
+    if os.waitpid(fake, os.WNOHANG)[0] == fake:
+        alive = False
+        break
+    time.sleep(0.05)
+os.unlink(pidf)
+os.unlink(os.path.join(rig, "block"))
+second = start()
+for _ in range(120):
+    if os.path.exists(calls):
+        break
+    time.sleep(0.05)
+time.sleep(2.5)
+if alive:
+    # The orphaned notifier survived: let it finish, as a slow notification daemon eventually would.
+    with open(os.path.join(rig, "fifo"), "w") as f:
+        f.write("go\n")
+    os.waitpid(fake, 0)
+second.stdin.close()
+second.wait(timeout=5)
+print(len(open(calls).read().splitlines()) if os.path.exists(calls) else 0)
+'''
+
+
+def _watch_rig():
+    """A fresh HOME and runtime dir with Mechanic + Claude settings, a fake ai-mirror and a fake notify-send that
+    record their argv into the rig directory. Returns (env, saved, rig)."""
+    env, saved = _watch_env()
+    home, runtime = env["HOME"], env["XDG_RUNTIME_DIR"]
+    rig = tempfile.mkdtemp()
+    cfg = os.path.join(home, ".config", "omarchy")
+    os.makedirs(cfg)
+    with open(os.path.join(cfg, "nixi.json"), "w") as f:
+        json.dump({"trust": "mechanic", "agent": "claude"}, f)
+    os.mkdir(os.path.join(runtime, "ai-mirror"), 0o700)
+    mirror = _watch_script(os.path.join(rig, "mirror"), (
+        'case "$1 $2" in\n'
+        '  "watch --help") exit 0 ;;\n'
+        '  "watch cancel") printf "%s %s\\n" "$0" "$*" >> "@RIG@/cancel"; exit 0 ;;\n'
+        'esac\nexit 2').replace("@RIG@", rig))
+    # Shell builtins only: a killed fake must leave no grandchild behind.
+    notify = _watch_script(os.path.join(rig, "notify"), (
+        'echo $$ > "@RIG@/pid"\n'
+        'if [ -e "@RIG@/block" ]; then read x < "@RIG@/fifo"; fi\n'
+        'if [ -e "@RIG@/fail" ]; then exit 1; fi\n'
+        'printf "%s\\n" "$*" >> "@RIG@/calls"').replace("@RIG@", rig))
+    env["NIXI_AI_MIRROR_COMMAND"] = json.dumps([mirror, "mcp"])
+    env["NIXI_NOTIFY_COMMAND"] = json.dumps([notify])
+    return env, saved, rig
+
+
+def _watch_state_path(env):
+    return os.path.join(env["HOME"], ".local", "state", "nixi", "watch-seen.json")
+
+
+def _watch_seed(env, seen=()):
+    path = _watch_state_path(env)
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    with open(path, "w") as f:
+        json.dump({"seeded": True, "seen": list(seen), "stale": []}, f)
+    os.chmod(path, 0o600)
+
+
+def _watch_put(env, record):
+    """Write watch.json atomically, as ai-mirror does; None removes it."""
+    path = os.path.join(env["XDG_RUNTIME_DIR"], "ai-mirror", "watch.json")
+    if record is None:
+        if os.path.exists(path):
+            os.unlink(path)
+        return
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(record, f)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def _wid(n):
+    return "%024x" % n
+
+
+def _ended(n, result, ended_at=200.0, kind="layer", last=None):
+    return {"id": _wid(n), "phase": "ended", "kind": kind, "result": result, "started_at": 100.0,
+            "expires_at": 700.0, "ended_at": ended_at, "deadline": 1.0, "label": "x", "absent": False,
+            "last": last}
+
+
+def _watching(n, expires_at=10 ** 10, kind="layer", last=None):
+    return {"id": _wid(n), "phase": "watching", "kind": kind, "result": None, "started_at": 100.0,
+            "expires_at": expires_at, "ended_at": None, "deadline": 1.0, "label": "x", "absent": False,
+            "last": last}
+
+
+def _as_last(rec):
+    return {k: rec[k] for k in ("id", "kind", "result", "ended_at")}
+
+
+def _watch_lines(rig, name="calls"):
+    try:
+        return open(os.path.join(rig, name)).read().splitlines()
+    except FileNotFoundError:
+        return []
+
+
+def _watch_wait(pred, timeout=6.0):
+    import time
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(0.05)
+    return pred()
+
+
+def _watch_start(env, rig, tag):
+    out = open(os.path.join(rig, "out-" + tag), "w")
+    try:
+        return subprocess.Popen([sys.executable, WATCH_HELPER], stdin=subprocess.PIPE, stdout=out,
+                                stderr=subprocess.DEVNULL, env=env)
+    finally:
+        out.close()
+
+
+def _watch_stop(proc):
+    """Close stdin and require the helper to exit within 2 s."""
+    import time
+    if proc.poll() is not None:
+        return
+    proc.stdin.close()
+    t0 = time.monotonic()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        raise AssertionError("the helper ignored EOF on stdin") from None
+    assert time.monotonic() - t0 < 2.0, "EOF on stdin exits within 2 s"
+
+
+def _watch_rig_done(env, saved, rig, procs=()):
+    for p in procs:
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+    _watch_restore(env, saved)
+    shutil.rmtree(rig, ignore_errors=True)
+
+
+def test_watch_attention_record():
+    """#266 step 2: the once-per-id record, the first-run seed, stale records, the 1 s loop, cancel and the closing
+    notice. Real processes for every concurrency case; an injected clock for the rest."""
+    import io
+    import signal
+    import stat
+    import time
+    summaries = {"confirmed": "Watch: a layer \u2014 condition met",
+                 "not_confirmed": "Watch: a layer \u2014 not met before the time limit",
+                 "unavailable": "Watch stopped: the desktop could not be read",
+                 "observation_denied": "Watch stopped: screen reading is paused"}
+    body = "An ai-mirror watch ended."
+
+    def settle():
+        time.sleep(2.5)                          # more than two polls
+
+    # --- One call per notifying result, from a real helper on a seeded record. ---
+    env, saved, rig = _watch_rig()
+    procs = []
+    try:
+        _watch_seed(env)
+        procs.append(_watch_start(env, rig, "a"))
+        prev = None
+        for n, result in enumerate(("confirmed", "not_confirmed", "unavailable", "observation_denied"), 1):
+            rec = _ended(n, result, last=prev and _as_last(prev))
+            _watch_put(env, rec)
+            _watch_wait(lambda n=n: len(_watch_lines(rig)) >= n)
+            got = _watch_lines(rig)
+            assert len(got) == n, "one call per notifying result: %r after %s" % (got, result)
+            assert got[-1] == "-a nixi-mirror-watch -- %s %s" % (summaries[result], body), got[-1]
+            prev = rec
+        _watch_put(env, _ended(5, "cancelled", last=_as_last(prev)))
+        settle()
+        assert len(_watch_lines(rig)) == 4, "cancelled gives no call"
+        # An id seen only in last.
+        _watch_put(env, _watching(6, last=_as_last(_ended(7, "confirmed"))))
+        _watch_wait(lambda: len(_watch_lines(rig)) >= 5)
+        settle()
+        assert len(_watch_lines(rig)) == 5, "an id seen only in last gives one call: %r" % _watch_lines(rig)
+        out = [json.loads(x) for x in open(os.path.join(rig, "out-a")).read().splitlines()]
+        assert {"type": "watch", "running": True, "kind": "layer", "expiresAt": 10 ** 10} in out, out
+        _watch_stop(procs[0])
+        # A restart gives no second call.
+        procs.append(_watch_start(env, rig, "b"))
+        settle()
+        assert len(_watch_lines(rig)) == 5, "a helper restart gives no second call"
+        # cancel spawns exactly [<fake>, "watch", "cancel"] and reports its code.
+        procs[1].stdin.write(b'{"type":"cancel"}\n')
+        procs[1].stdin.flush()
+        _watch_wait(lambda: '"cancelled"' in open(os.path.join(rig, "out-b")).read())
+        assert _watch_lines(rig, "cancel") == [os.path.join(rig, "mirror") + " watch cancel"], \
+            _watch_lines(rig, "cancel")
+        out = [json.loads(x) for x in open(os.path.join(rig, "out-b")).read().splitlines()]
+        assert {"type": "cancelled", "code": 0} in out, out
+        _watch_stop(procs[1])
+    finally:
+        _watch_rig_done(env, saved, rig, procs)
+
+    # --- Two helpers on a seeded record, then one new result: one call in total. ---
+    env, saved, rig = _watch_rig()
+    procs = []
+    try:
+        _watch_seed(env)
+        procs += [_watch_start(env, rig, "a"), _watch_start(env, rig, "b")]
+        time.sleep(0.5)
+        _watch_put(env, _ended(1, "confirmed"))
+        _watch_wait(lambda: _watch_lines(rig))
+        settle()
+        assert len(_watch_lines(rig)) == 1, "two helpers notify once: %r" % _watch_lines(rig)
+    finally:
+        _watch_rig_done(env, saved, rig, procs)
+
+    # --- A fresh HOME with an ended record and two helpers together: the first run seeds, zero calls. ---
+    env, saved, rig = _watch_rig()
+    procs = []
+    try:
+        _watch_put(env, _ended(1, "confirmed", last=_as_last(_ended(2, "not_confirmed"))))
+        procs += [_watch_start(env, rig, "a"), _watch_start(env, rig, "b")]
+        _watch_wait(lambda: os.path.exists(_watch_state_path(env)))
+        settle()
+        assert _watch_lines(rig) == [], "the first run seeds silently: %r" % _watch_lines(rig)
+        assert stat.S_IMODE(os.stat(_watch_state_path(env)).st_mode) == 0o600
+    finally:
+        _watch_rig_done(env, saved, rig, procs)
+
+    # --- A fresh HOME with no watch.json, then a result: one call. ---
+    env, saved, rig = _watch_rig()
+    procs = []
+    try:
+        procs.append(_watch_start(env, rig, "a"))
+        assert _watch_wait(lambda: os.path.exists(_watch_state_path(env))), "the empty first run sets seeded"
+        _watch_put(env, _ended(1, "confirmed"))
+        _watch_wait(lambda: _watch_lines(rig))
+        settle()
+        assert len(_watch_lines(rig)) == 1, "a result after an empty first run notifies: %r" % _watch_lines(rig)
+    finally:
+        _watch_rig_done(env, saved, rig, procs)
+
+    # --- Kill before success, in the subreaper harness: exactly one completed call. ---
+    env, saved, rig = _watch_rig()
+    try:
+        _watch_seed(env)
+        _watch_put(env, _ended(1, "confirmed"))
+        os.mkfifo(os.path.join(rig, "fifo"))
+        open(os.path.join(rig, "block"), "w").close()
+        r = subprocess.run([sys.executable, "-c", WATCH_KILL_HARNESS, WATCH_HELPER, rig], env=env,
+                           capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, r.stderr[-800:]
+        assert r.stdout.strip() == "1", "kill before success: %r %r" % (r.stdout, _watch_lines(rig))
+    finally:
+        _watch_rig_done(env, saved, rig)
+
+    # --- Lock recovery: a holder that dies releases the lock; the next helper notifies once. ---
+    env, saved, rig = _watch_rig()
+    procs = []
+    try:
+        _watch_seed(env)
+        lock = _watch_state_path(env) + ".lock"
+        holder = subprocess.Popen([sys.executable, "-c",
+                                   "import fcntl, os, sys\n"
+                                   "fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)\n"
+                                   "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+                                   "print('locked', flush=True)\n"
+                                   "sys.stdin.read()\n", lock],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        procs.append(holder)
+        assert holder.stdout.readline().strip() == "locked"
+        holder.send_signal(signal.SIGKILL)
+        holder.wait()
+        _watch_put(env, _ended(1, "confirmed"))
+        procs.append(_watch_start(env, rig, "a"))
+        _watch_wait(lambda: _watch_lines(rig))
+        settle()
+        assert len(_watch_lines(rig)) == 1, "lock recovery: %r" % _watch_lines(rig)
+    finally:
+        _watch_rig_done(env, saved, rig, procs)
+
+    # --- In-process cases, on an injected clock. ---
+    env, saved, rig = _watch_rig()
+    try:
+        m = load("nixi_watch_attention", "bin/nixi-watch-attention")
+        clock = [1000.0]
+
+        def tracker(results=None, sent=None):
+            sent = [] if sent is None else sent
+            results = [] if results is None else results
+
+            def notify(argv):
+                sent.append(argv)
+                return results.pop(0) if results else True
+            out = io.StringIO()
+            return m.Tracker(env, out, now=lambda: clock[0], notify=notify), sent, out
+
+        def lines(out):
+            return [json.loads(x) for x in out.getvalue().splitlines()]
+
+        def fresh(seen=()):
+            _watch_put(env, None)
+            _watch_seed(env, seen)
+
+        # A failed notify then a success: one recorded call.
+        fresh()
+        _watch_put(env, _ended(1, "confirmed"))
+        t, sent, out = tracker([False, True])
+        t.poll()
+        t.poll()
+        t.poll()
+        assert len(sent) == 2, sent
+        assert _wid(1) in json.load(open(_watch_state_path(env)))["seen"]
+        # Three failures: a diagnostic and no fourth try.
+        fresh()
+        _watch_put(env, _ended(2, "confirmed"))
+        t, sent, out = tracker([False, False, False, False])
+        for _ in range(5):
+            t.poll()
+        assert len(sent) == 3, sent
+        assert [x for x in lines(out) if x["type"] == "diagnostic"], lines(out)
+        assert _wid(2) in json.load(open(_watch_state_path(env)))["seen"]
+
+        # An unreadable or invalid state file: a silent seed.
+        for junk in ("{not json", json.dumps({"seeded": "yes", "seen": 5}), "x" * (128 * 1024)):
+            _watch_put(env, _ended(3, "confirmed"))
+            with open(_watch_state_path(env), "w") as f:
+                f.write(junk)
+            t, sent, out = tracker()
+            t.poll()
+            t.poll()
+            assert sent == [], (junk[:20], sent)
+            st = json.load(open(_watch_state_path(env)))
+            assert st["seeded"] is True and _wid(3) in st["seen"], st
+
+        # A state write that fails once after a successful send is retried, not resent (r1 F5).
+        fresh()
+        _watch_put(env, _ended(4, "confirmed"))
+        real_save, all_sent, failures = m.save_state, [], [1]
+
+        def flaky(dfd, state):
+            if failures and _wid(4) in state["seen"]:      # the write that records the send
+                failures.pop()
+                raise OSError("disk full")
+            return real_save(dfd, state)
+        m.save_state = flaky
+        try:
+            t, _, out = tracker(sent=all_sent)
+            t.poll()
+            t.poll()
+        finally:
+            m.save_state = real_save
+        assert _wid(4) in json.load(open(_watch_state_path(env)))["seen"], "the failed write was retried"
+        t, _, out = tracker(sent=all_sent)
+        t.poll()
+        t.poll()
+        assert len(all_sent) == 1, "a transient write failure must not repeat the notification: %d" % len(all_sent)
+
+        # Stale: running turns false at expires_at; no call through +10; past +10 silent, also later in last.
+        fresh()
+        _watch_put(env, _watching(5, expires_at=1000.0))
+        clock[0] = 999.0
+        t, sent, out = tracker()
+        t.poll()
+        assert lines(out)[-1] == {"type": "watch", "running": True, "kind": "layer", "expiresAt": 1000.0}
+        clock[0] = 1000.0
+        t.poll()
+        assert lines(out)[-1]["running"] is False, lines(out)
+        for c in (1005.0, 1010.0, 1011.0):
+            clock[0] = c
+            t.poll()
+        assert sent == [], sent
+        assert lines(out)[-1]["running"] is False
+        _watch_put(env, _watching(6, last=_as_last(_ended(5, "not_confirmed", ended_at=1000.0))))
+        t.poll()
+        assert sent == [], "a stale id later only in last stays silent: %r" % sent
+        t2, sent2, _ = tracker()
+        t2.poll()
+        assert sent2 == [], "and a restarted helper agrees (stale is recorded): %r" % sent2
+        # A stale id that later ends at the top level notifies.
+        fresh()
+        _watch_put(env, _watching(7, expires_at=1000.0))
+        clock[0] = 1020.0
+        t, sent, out = tracker()
+        t.poll()
+        _watch_put(env, _ended(7, "not_confirmed", ended_at=1021.0))
+        t.poll()
+        assert len(sent) == 1, "a stale id ended at the top level notifies: %r" % sent
+        # Ended not_confirmed at the top level within +10: one call.
+        fresh()
+        _watch_put(env, _watching(8, expires_at=1000.0))
+        clock[0] = 1004.0
+        t, sent, out = tracker()
+        t.poll()
+        clock[0] = 1008.0
+        _watch_put(env, _ended(8, "not_confirmed", ended_at=1005.0))
+        t.poll()
+        t.poll()
+        assert len(sent) == 1 and summaries["not_confirmed"] in sent[0], sent
+
+        # The closing notice.
+        closing = "Watch ended: its conversation closed"
+
+        def closing_case(steps):
+            """steps: (clock, record or None to keep, action): 'poll', 'exited', or None to only write."""
+            fresh()
+            t, sent, out = tracker()
+            for c, rec, action in steps:
+                clock[0] = c
+                if rec is not None:
+                    _watch_put(env, rec)
+                if action == "exited":
+                    t.command({"type": "exited"})
+                elif action == "poll":
+                    t.poll()
+            return [a for a in sent if closing in a], sent
+
+        A = 11
+        got, _ = closing_case([(100.0, _watching(A), "poll"), (101.0, None, "exited"),
+                               (103.0, _ended(A, "cancelled", ended_at=102.5), "poll")])
+        assert len(got) == 1, "cancelled after T within 5 s: one closing notice"
+        assert got[0] == m.notify_argv(json.loads(env["NIXI_NOTIFY_COMMAND"]), closing, body), got
+        got, _ = closing_case([(100.0, _watching(A), "poll"), (101.0, _ended(A, "cancelled", ended_at=100.0), "exited")])
+        assert len(got) == 1, "already cancelled at T with ended_at = T - 1: one closing notice"
+        got, _ = closing_case([(100.0, _watching(A), "poll"), (101.0, _ended(A, "cancelled", ended_at=100.5), "poll"),
+                               (102.5, None, "exited")])
+        assert len(got) == 1, "a poll saw it ended before exited: one closing notice"
+        got, _ = closing_case([(100.0, _ended(1, "confirmed"), "poll"), (100.5, _ended(A, "cancelled", ended_at=100.4,
+                                                                                  last=_as_last(_ended(1, "confirmed"))), None),
+                               (100.6, None, "poll"), (101.0, None, "exited"), (102.0, None, "poll")])
+        assert got == [], "a watch that starts and ends between polls gets no notice (the stated limit)"
+        got, _ = closing_case([(100.0, _watching(A), "poll"), (101.0, None, "exited"),
+                               (107.0, _ended(A, "cancelled", ended_at=107.0), "poll")])
+        assert got == [], "ended_at after T + 5: no notice"
+        got, _ = closing_case([(100.0, _watching(A), "poll"), (101.0, _ended(A, "cancelled", ended_at=98.5), "exited")])
+        assert got == [], "ended_at before T - 2: no notice"
+        got, _ = closing_case([(100.0, _watching(A), "poll"), (101.0, _ended(12, "cancelled", ended_at=101.0), "exited")])
+        assert got == [], "another id: no notice"
+        got, _ = closing_case([(100.0, None, "poll"), (101.0, None, "exited"),
+                               (102.0, _ended(A, "cancelled", ended_at=101.5), "poll")])
+        assert got == [], "nothing running: no notice"
+        got, _ = closing_case([(100.0, _watching(A), "poll"), (104.5, None, "exited"),
+                               (105.0, _ended(A, "cancelled", ended_at=104.6), "poll")])
+        assert got == [], "seen watching more than 3 s before T: no candidate"
+        # The stall path sends the same exited; a second one adds nothing.
+        got, _ = closing_case([(100.0, _watching(A), "poll"), (101.0, _ended(A, "cancelled", ended_at=100.8), "exited"),
+                               (101.5, None, "exited"), (102.0, None, "poll")])
+        assert len(got) == 1, "a bridge exit after the close adds no second notice: %r" % got
+        # PR #268 review: a validated closing notice whose send failed (the notifier may take 10 s) is retried
+        # after the 7 s window has passed.
+        fresh()
+        t, sent, out = tracker(results=[False])
+        clock[0] = 100.0
+        _watch_put(env, _watching(A))
+        t.poll()
+        clock[0] = 101.0
+        _watch_put(env, _ended(A, "cancelled", ended_at=100.8))
+        t.command({"type": "exited"})
+        clock[0] = 111.0
+        t.poll()
+        got = [a for a in sent if closing in a]
+        assert len(got) == 2, "a failed closing notice is retried after its window: %r" % got
+    finally:
+        _watch_rig_done(env, saved, rig)
+    print("  ok  the watch helper notifies once per id across restarts, helpers and kills, seeds silently, "
+          "ignores stale records, cancels, and gives the closing notice")
+
+
+
+def test_watch_attention_card():
+    """#266 step 4: Ask.qml runs one watch helper per shell and tells it when a conversation goes away; the card
+    shows the running watch and can cancel it. Text checks only: no CI test runs the QML."""
+    ask = open(os.path.join(ROOT, "Ask.qml")).read()
+    card = open(os.path.join(ROOT, "Conversation.qml")).read()
+    assert ask.count('"nixi-watch-attention"') == 1, "exactly one helper literal (package.nix pins it)"
+    lit = ask.index('"nixi-watch-attention"')
+    proc = _block(ask, ask.rindex("Process {", 0, lit))
+    assert '"nixi-watch-attention"' in proc and "stdinEnabled: true" in proc and "SplitParser" in proc, proc
+    for prop in ("watchRunning", "watchKind", "watchExpiresAt"):
+        assert re.search(r"property \w+ " + prop + r":", ask), prop
+    exited = _block(ask, ask.index("function conversationExited"))
+    assert '"exited"' in exited, exited
+    assert '"cancel"' in _block(ask, ask.index("function cancelWatch"))
+    assert "conversationExited()" in _block(ask, ask.index("function removeConversation")), \
+        "removeConversation sends exited"
+    settings = _block(ask, ask.index("id: settingsFile") - 20)
+    failed = settings[settings.index("onLoadFailed"):]
+    assert "restartWatch()" in _block(failed, 0), "a restart from onLoadFailed"
+    assert "restartWatch()" in _block(settings, settings.index("onLoaded")), "a restart from onLoaded"
+    assert "watchManager = root" in _block(ask, ask.index("function createConversation"))
+    # The Omarchy default agent is a gate input too (diff review r1 F3): its changes restart the helper.
+    assert "id: defaultAgentFile" in ask, "the Omarchy default agent is not watched"
+    agent_file = _block(ask, ask.index("id: defaultAgentFile") - 20)
+    assert "/.config/omarchy/defaults/agent" in agent_file and "watchChanges: true" in agent_file, agent_file
+    for handler in ("onLoaded", "onLoadFailed"):
+        assert "restartWatch()" in agent_file[agent_file.index(handler):].split("\n")[0], handler
+    # The card: the manager hears about an agent exit even when the card is closed.
+    agent = _block(card, card.index("id: agent") - 20)
+    on_exit = _block(agent, agent.index("onExited"))
+    assert "conversationExited()" in on_exit, on_exit
+    assert on_exit.index("conversationExited()") < on_exit.index("if (!root.opened) return"), on_exit
+    assert re.search(r'text:\s*"Cancel"\s*\n\s*onClicked:[^\n]*cancelWatch\(\)', card), "a Cancel that calls cancelWatch"
+    assert "Watching for" in card and "min left" in card
+    print("  ok  the card runs one watch helper, sends exited, restarts on settings, and shows Cancel")
+
+
+def test_watch_attention_packaged():
+    """#266 step 5: both install paths ship the helper, the store copy is wrapped and compiled, the built Ask.qml
+    names it by store path, and CI lints it."""
+    nix = open(os.path.join(ROOT, "nix", "package.nix")).read()
+    loop = re.search(r"for p in ([^;]*); do", nix)
+    assert loop and "nixi-watch-attention" in loop.group(1).split(), "the helper is not in package.nix's Python loop"
+    check = nix[nix.index("installCheckPhase"):]
+    assert "$out/bin/.nixi-watch-attention-wrapped" in check[:check.index("nixi_safeio.py")], \
+        "the wrapped helper is not py_compiled in installCheck"
+    at = nix.find("wrapProgram $out/bin/nixi-watch-attention")
+    assert at >= 0, "the helper is not wrapped"
+    wrap = nix[at:nix.index("\n\n", at)]
+    assert "--set NIXI_NOTIFY_COMMAND" in wrap and "libnotify}/bin/notify-send" in wrap, wrap
+    assert "${mirrorFlag}" in wrap and "mirrorFlag" in nix[nix.index("adapterFlags ="):nix.index("in\nstdenvNoCC")], \
+        "one mirrorFlag, used by the bridge and the helper"
+    assert re.search(r"substituteInPlace \$plugin/Ask\.qml\s*\\\s*--replace-fail '\"nixi-watch-attention\"'", nix), \
+        "the built Ask.qml does not pin the helper"
+    install = open(os.path.join(ROOT, "install.py")).read()
+    tup = re.search(r'for b in \(([^)]*)\):\n\s*j\.place\(BIN, b', install)
+    assert tup and '"nixi-watch-attention"' in tup.group(1), "install.py does not install the helper"
+    ci = open(os.path.join(ROOT, ".github", "workflows", "ci.yml")).read()
+    ruff = re.search(r"for f in (bin/[^;]*); do\n\s*cp", ci)
+    assert ruff and "bin/nixi-watch-attention" in ruff.group(1).split(), "CI's ruff loop skips the helper"
+    print("  ok  the watch helper is packaged, wrapped, compiled, pinned in Ask.qml, installed and linted")
+
+
+def test_watch_attention_docs():
+    """#266 step 6: both briefs teach one bounded watch and how to stop it; the README says what notifies."""
+    for name in ("share/CLAUDE.md", "share/AGENTS.md"):
+        brief = open(os.path.join(ROOT, name)).read()
+        for part in ("mcp__ai-mirror__watch", "action: start", "one predicate", "1800", "Cancel", "kill switch",
+                     "never retry"):
+            assert part in brief, "%s lacks %r" % (name, part)
+    readme = open(os.path.join(ROOT, "README.md")).read()
+    assert "**Watching for something.**" in readme, "README lacks the paragraph"
+    para = readme[readme.index("**Watching for something.**"):].split("\n\n")[0]
+    for part in ("30 minutes", "Cancel", "Guide"):
+        assert part in para, "README's paragraph lacks %r" % part
+    print("  ok  the briefs and README describe the watch, its limit and how to stop it")
+
+
+def test_watch_attention_review_r1():
+    """#266 diff review r1: each case fails on the helper as committed in 7293840."""
+    import io
+    env, saved, rig = _watch_rig()
+    procs = []
+    try:
+        m = load("nixi_watch_attention", "bin/nixi-watch-attention")
+        cfg = os.path.join(env["HOME"], ".config", "omarchy")
+        os.makedirs(os.path.join(cfg, "defaults"), exist_ok=True)
+        local, default = os.path.join(cfg, "nixi.json"), os.path.join(cfg, "defaults", "agent")
+
+        def settings(raw, agent=None):
+            with open(local, "wb") as f:
+                f.write(raw if isinstance(raw, bytes) else raw.encode())
+            if agent is None:
+                if os.path.exists(default):
+                    os.unlink(default)
+            else:
+                with open(default, "w") as f:
+                    f.write(agent + "\n")
+
+        # F1: the bridge's JSON.parse rejects a BOM and NaN, so its local settings are {} and trust is Guide.
+        settings(b'\xef\xbb\xbf{"trust": "mechanic"}', "claude")
+        assert m.gate(env) is False, "F1: a BOM-prefixed local file must not open the gate"
+        settings('{"trust": "mechanic", "agent": "claude", "pad": NaN}')
+        assert m.gate(env) is False, "F1: NaN is not JSON to the bridge"
+        # Ask.qml's QML text decoding may read past a BOM that Node rejects, and pick a local agent the bridge
+        # never saw: a BOM fails closed even where shared trust and the default would open the gate.
+        shared = os.path.join(cfg, "nixi-shared.json")
+        with open(shared, "w") as f:
+            f.write('{"trust": "mechanic"}')
+        settings(b'\xef\xbb\xbf{"agent": "codex"}', "claude")
+        try:
+            assert m.gate(env) is False, "F1: a BOM-prefixed local file fails closed"
+        finally:
+            os.unlink(shared)
+        # F2: Ask.qml turns agent true into "true", which resolveHarness rejects.
+        for value in ("true", "5", '{"a": 1}'):
+            settings('{"trust": "mechanic", "agent": %s}' % value, "claude")
+            assert m.gate(env) is False, "F2: agent %s must not fall back to the default" % value
+        for value in ("false", "0", '""', "null"):
+            settings('{"trust": "mechanic", "agent": %s}' % value, "claude")
+            assert m.gate(env) is True, "F2: a falsy agent %s still means the default" % value
+
+        # F9: a nesting error from the parser gives no record, no gate and a first run, never an exception.
+        real_loads = m.json.loads
+
+        def deep(*a, **kw):
+            raise RecursionError("maximum recursion depth exceeded")
+        _watch_put(env, _ended(1, "confirmed"))
+        settings('{"trust": "mechanic", "agent": "claude"}')
+        m.json.loads = deep
+        try:
+            got = []
+            for fn in (lambda: m.read_watch(env["XDG_RUNTIME_DIR"]), lambda: m.gate(env)):
+                try:
+                    got.append(fn())
+                except RecursionError:
+                    got.append("raised")
+        finally:
+            m.json.loads = real_loads
+        assert got == [None, False], "F9: %r" % got
+        # F10: an integer too large for a float is a bad time, not a crash.
+        try:
+            top, _ = m.parse_record(_ended(1, "confirmed", ended_at=10 ** 400))
+        except OverflowError:
+            top = "raised"
+        assert top is None, "F10: %r" % top
+
+        clock = [1000.0]
+
+        def tracker(results, sent):
+            def notify(argv):
+                sent.append(argv)
+                return results.pop(0) if results else True
+            return m.Tracker(env, io.StringIO(), now=lambda: clock[0], notify=notify)
+
+        def fresh():
+            _watch_put(env, None)
+            _watch_seed(env)
+
+        # F4: a result first seen in last whose send fails is retried after last moves on.
+        fresh()
+        _watch_put(env, _watching(9, last=_as_last(_ended(1, "confirmed"))))
+        sent = []
+        t = tracker([False], sent)
+        t.poll()
+        _watch_put(env, _watching(9, last=_as_last(_ended(2, "not_confirmed"))))
+        t.poll()
+        t.poll()
+        seen = json.load(open(_watch_state_path(env)))["seen"]
+        assert len(sent) == 3 and _wid(1) in seen and _wid(2) in seen, "F4: %d sends, seen %r" % (len(sent), seen)
+
+        # F7: three attempts in all, across helpers and restarts.
+        fresh()
+        _watch_put(env, _ended(3, "confirmed"))
+        sent = []
+        a, b = tracker([False] * 9, sent), tracker([False] * 9, sent)
+        for t in (a, b, a, b, a, tracker([False] * 9, sent)):
+            t.poll()
+        assert len(sent) == 3, "F7: %d attempts" % len(sent)
+        assert _wid(3) in json.load(open(_watch_state_path(env)))["seen"]
+
+        # F8: a watch already stale on the first run is recorded, so its made-up ending stays silent.
+        _watch_put(env, _watching(4, expires_at=1000.0))
+        os.unlink(_watch_state_path(env))
+        clock[0] = 1020.0
+        sent = []
+        t = tracker([], sent)
+        t.poll()
+        _watch_put(env, _watching(5, last=_as_last(_ended(4, "not_confirmed", ended_at=1000.0))))
+        tracker([], sent).poll()
+        assert sent == [], "F8: %r" % sent
+
+        # F3: the Omarchy default agent changes under a running helper: it turns off by itself.
+        _watch_put(env, None)
+        _watch_seed(env)
+        settings('{"trust": "mechanic"}', "claude")
+        procs.append(_watch_start(env, rig, "f3"))
+        out = os.path.join(rig, "out-f3")
+        assert _watch_wait(lambda: '"watch"' in open(out).read()), "F3: the helper did not start"
+        with open(default, "w") as f:
+            f.write("codex\n")
+        assert _watch_wait(lambda: procs[0].poll() is not None, 5.0), "F3: the helper kept running under codex"
+        assert {"type": "off"} in [json.loads(x) for x in open(out).read().splitlines()]
+    finally:
+        _watch_rig_done(env, saved, rig, procs)
+    print("  ok  diff review r1: bridge JSON and agent semantics, retained retries, a shared attempt budget, "
+          "first-run stale, parser errors, huge times, and a gate re-checked while running")
+
+
+def test_watch_attention_review_r2():
+    """#266 diff review r2: each case fails on the helper as it stood after the r1 fixes."""
+    import io
+    env, saved, rig = _watch_rig()
+    try:
+        m = load("nixi_watch_attention", "bin/nixi-watch-attention")
+        cfg = os.path.join(env["HOME"], ".config", "omarchy")
+        os.makedirs(os.path.join(cfg, "defaults"), exist_ok=True)
+        local, shared = os.path.join(cfg, "nixi.json"), os.path.join(cfg, "nixi-shared.json")
+
+        def settings(raw, agent="claude", shared_raw=None):
+            with open(local, "w") as f:
+                f.write(raw)
+            with open(os.path.join(cfg, "defaults", "agent"), "w") as f:
+                f.write(agent + "\n")
+            if shared_raw is None:
+                if os.path.exists(shared):
+                    os.unlink(shared)
+            else:
+                with open(shared, "w") as f:
+                    f.write(shared_raw)
+
+        # F2: a valid huge integer keeps the local file, and its Guide, as Node keeps it.
+        settings('{"trust": "guide", "pad": %s}' % ("9" * 5000), shared_raw='{"trust": "mechanic", "agent": "claude"}')
+        assert m.settings_gate(env) is False, "F2: a huge integer dropped the local trust: guide"
+        # F7: Ask.qml's String(array) joins the elements.
+        for value, default, want in (('["claude"]', "codex", True), ('[["claude"]]', "codex", True),
+                                     ("[]", "claude", True), ("[null]", "claude", True),
+                                     ('["codex"]', "claude", False), ('["claude", "x"]', "claude", False)):
+            settings('{"trust": "mechanic", "agent": %s}' % value, default)
+            assert m.settings_gate(env) is want, "F7: agent %s with default %s" % (value, default)
+        settings('{"trust": "mechanic", "agent": "claude"}')
+
+        # F8: a refused prctl stops the notifier before exec.
+        real_libc, parent = m._LIBC, os.getpid()
+        m._LIBC = type("Denied", (), {"prctl": staticmethod(lambda *a: -1)})()
+        try:
+            child = os.fork()
+            if child == 0:
+                try:
+                    m._die_with(parent)()
+                    os._exit(0)
+                except BaseException:
+                    os._exit(2)
+            code = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+        finally:
+            m._LIBC = real_libc
+        assert code == 1, "F8: the notifier went on after prctl failed (exit %d)" % code
+
+        # F1: a command that arrives after the gate closed, before the next tick, is not acted on.
+        settings('{"trust": "mechanic"}', "codex")
+        r, w = os.pipe()
+        os.write(w, b'{"type": "cancel"}\n{"type": "exited"}\n')
+        os.close(w)
+        out = io.StringIO()
+        try:
+            m.run(env, out, fd=r, interval=3600)
+        finally:
+            os.close(r)
+        lines = [json.loads(x) for x in out.getvalue().splitlines()]
+        assert not os.path.exists(os.path.join(rig, "cancel")) and {"type": "off"} in lines, "F1: %r" % lines
+        settings('{"trust": "mechanic", "agent": "claude"}')
+
+        clock = [1000.0]
+
+        def tracker(results, sent):
+            def notify(argv):
+                sent.append(argv)
+                return results.pop(0) if results else True
+            out = io.StringIO()
+            return m.Tracker(env, out, now=lambda: clock[0], notify=notify), out
+
+        def fresh():
+            _watch_put(env, None)
+            _watch_seed(env)
+
+        real_save = m.save_state
+
+        # F3: no attempt without a recorded reservation: a failing record write never becomes unlimited sends.
+        fresh()
+        _watch_put(env, _ended(1, "confirmed"))
+        sent = []
+        m.save_state = lambda dfd, state: (_ for _ in ()).throw(OSError("read-only"))
+        try:
+            t, _ = tracker([False] * 9, sent)
+            for _ in range(5):
+                t.poll()
+        finally:
+            m.save_state = real_save
+        assert sent == [], "F3: %d attempts with no reservation on record" % len(sent)
+
+        # F4: a budget used up by a helper that died before settling is honoured by its replacement.
+        fresh()
+        with open(_watch_state_path(env), "w") as f:
+            json.dump({"seeded": True, "seen": [], "stale": [], "tries": {_wid(2): 3}}, f)
+        _watch_put(env, _ended(2, "confirmed"))
+        sent = []
+        t, out = tracker([], sent)
+        t.poll()
+        assert sent == [] and _wid(2) in json.load(open(_watch_state_path(env)))["seen"], "F4: %r" % sent
+        assert "could not be sent" in out.getvalue()
+
+        # F5: a replacement helper cannot rebuild a half-tried result the file no longer shows: it says so once
+        # and settles it, so a failed send is never silently dropped. One still in the file is retried.
+        fresh()
+        with open(_watch_state_path(env), "w") as f:
+            json.dump({"seeded": True, "seen": [], "stale": [], "tries": {_wid(5): 1, _wid(6): 1}}, f)
+        _watch_put(env, _ended(6, "confirmed"))
+        sent = []
+        t, out = tracker([], sent)
+        t.poll()
+        st = json.load(open(_watch_state_path(env)))
+        assert out.getvalue().count("could not be sent") == 1, "F5: %r" % out.getvalue()
+        assert len(sent) == 1 and _wid(5) in st["seen"] and _wid(6) in st["seen"] and st["tries"] == {}, \
+            "F5: %d sends, state %r" % (len(sent), st)
+
+        # F6: the closing notice's record write is retried like any other.
+        fresh()
+        _watch_put(env, _watching(3))
+        sent, failures = [], [1]
+
+        def flaky(dfd, state):
+            if failures and _wid(3) in state["seen"]:
+                failures.pop()
+                raise OSError("disk full")
+            return real_save(dfd, state)
+        t, _ = tracker([], sent)
+        t.poll()
+        _watch_put(env, _ended(3, "cancelled", ended_at=clock[0]))
+        m.save_state = flaky
+        try:
+            t.command({"type": "exited"})
+            t.poll()
+        finally:
+            m.save_state = real_save
+        seen = json.load(open(_watch_state_path(env)))["seen"]
+        assert len(sent) == 1 and _wid(3) in seen, "F6: %d sends, seen %r" % (len(sent), seen)
+    finally:
+        _watch_rig_done(env, saved, rig, [])
+    print("  ok  diff review r2: commands behind the gate, huge integers, array agents, prctl refused, "
+          "no send without a reservation, a used-up budget, and the closing notice's record write")
+
+
+def test_watch_attention_review_r3():
+    """#266 diff review r3: each case fails on the helper as committed in a82b803."""
+    import io
+    env, saved, rig = _watch_rig()
+    try:
+        m = load("nixi_watch_attention", "bin/nixi-watch-attention")
+        cfg = os.path.join(env["HOME"], ".config", "omarchy")
+        os.makedirs(os.path.join(cfg, "defaults"), exist_ok=True)
+        local = os.path.join(cfg, "nixi.json")
+
+        def settings(agent_json, default="claude"):
+            with open(local, "w") as f:
+                f.write('{"trust": "mechanic", "agent": %s}' % agent_json)
+            with open(os.path.join(cfg, "defaults", "agent"), "w") as f:
+                f.write(default + "\n")
+
+        def gate():
+            try:
+                return m.settings_gate(env)
+            except RecursionError:
+                return "raised"
+
+        # r3 F1: JavaScript's trim(), not Python's strip(): U+0085 is not whitespace to resolveHarness.
+        for value, default, want in (('"\\u0085claude"', "codex", False), ('["\\u0085claude"]', "codex", False),
+                                     ('"\\u00a0claude\\u3000"', "codex", True), ('""', "\u0085claude", False)):
+            settings(value, default)
+            assert gate() is want, "r3 F1: agent %s, default %r" % (value, default)
+        assert m.mirror_command({"NIXI_AI_MIRROR_COMMAND": "\u0085" + json.dumps(["/x", "mcp"])}) is None, \
+            "r3 F1: JSON.parse rejects a U+0085 the helper stripped"
+        # r3 F6: a deeply nested agent list is a decision (off), never a crash.
+        settings("[" * 2000 + '"claude"' + "]" * 2000, "codex")
+        assert gate() is False, "r3 F6: %r" % gate()
+        settings('"claude"')
+
+        # r3 F2: the gate is re-checked before each command, not once per read.
+        calls, real_command = [], m.Tracker.command
+
+        def command(self, msg):
+            calls.append(msg)
+            settings('"codex"', "codex")        # the owner switches away while the first command runs
+        m.Tracker.command = command
+        r, w = os.pipe()
+        os.write(w, b'{"type": "cancel"}\n{"type": "cancel"}\n')
+        os.close(w)
+        out = io.StringIO()
+        try:
+            m.run(env, out, fd=r, interval=3600)
+        finally:
+            m.Tracker.command = real_command
+            os.close(r)
+        assert len(calls) == 1 and '"off"' in out.getvalue(), "r3 F2: %d commands ran" % len(calls)
+        settings('"claude"')
+
+        clock = [1000.0]
+
+        def tracker(results, sent):
+            def notify(argv):
+                sent.append(argv)
+                return results.pop(0) if results else True
+            out = io.StringIO()
+            return m.Tracker(env, out, now=lambda: clock[0], notify=notify), out
+
+        def state(**kw):
+            _watch_put(env, None)
+            _watch_seed(env)
+            with open(_watch_state_path(env), "w") as f:
+                json.dump({"seeded": True, "seen": [], "stale": [], "tries": {}, **kw}, f)
+
+        def stored():
+            return json.load(open(_watch_state_path(env)))
+        real_save = m.save_state
+
+        # r3 F7: one diagnostic per lost id.
+        state(tries={_wid(5): 1, _wid(7): 1})
+        t, out = tracker([], [])
+        t.poll()
+        assert out.getvalue().count("could not be sent") == 2, "r3 F7: %r" % out.getvalue()
+
+        # r3 F5: a failed startup write is retried, and the diagnostic is not repeated.
+        state(tries={_wid(5): 1})
+        failures = [1]
+
+        def flaky(dfd, st):
+            if failures:
+                failures.pop()
+                raise OSError("disk full")
+            return real_save(dfd, st)
+        m.save_state = flaky
+        try:
+            t, out = tracker([], [])
+            t.poll()
+            t.poll()
+        finally:
+            m.save_state = real_save
+        assert _wid(5) in stored()["seen"] and out.getvalue().count("could not be sent") == 1, \
+            "r3 F5: %r, %r" % (stored(), out.getvalue())
+
+        # r3 F4: a reservation whose write failed is not carried into the next id's write.
+        state(tries={_wid(8): 1})
+        _watch_put(env, _ended(9, "confirmed", last=_as_last(_ended(8, "confirmed"))))
+        failures = [1]
+
+        def flaky8(dfd, st):
+            if failures and st["tries"].get(_wid(8)) == 2:
+                failures.pop()
+                raise OSError("disk full")
+            return real_save(dfd, st)
+        m.save_state = flaky8
+        try:
+            t, _ = tracker([False] * 9, [])
+            t.poll()
+        finally:
+            m.save_state = real_save
+        assert stored()["tries"].get(_wid(8)) == 1, "r3 F4: %r" % stored()["tries"]
+    finally:
+        _watch_rig_done(env, saved, rig, [])
+    print("  ok  diff review r3: JavaScript trim, a nesting limit, the gate per command, a diagnostic per lost id, "
+          "a retried startup write, and no leaked reservation")
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

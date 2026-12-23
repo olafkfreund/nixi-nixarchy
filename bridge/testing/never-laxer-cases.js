@@ -45,6 +45,12 @@ const writePaths = [
   ["//**/nixi/always.json", "*nixi/always.json", "~/example/nixi/always.json"],
   ["~/.local/state/nixi/always.json.*", "*.local/state/nixi/always.json.*", "~/.local/state/nixi/always.json.test"],
   ["//**/nixi/always.json.*", "*nixi/always.json.*", "~/example/nixi/always.json.test"],
+  ["~/.local/state/nixi/watch-seen.json", "*.local/state/nixi/watch-seen.json", "~/.local/state/nixi/watch-seen.json"],
+  ["//**/nixi/watch-seen.json", "*nixi/watch-seen.json", "~/example/nixi/watch-seen.json"],
+  ["~/.local/state/nixi/watch-seen.json.*", "*.local/state/nixi/watch-seen.json.*", "~/.local/state/nixi/watch-seen.json.test"],
+  ["//**/nixi/watch-seen.json.*", "*nixi/watch-seen.json.*", "~/example/nixi/watch-seen.json.test"],
+  ["~/.local/state/nixi/.watch-seen.json.*", "*.local/state/nixi/.watch-seen.json.*", "~/.local/state/nixi/.watch-seen.json.0123abcd.tmp"],
+  ["//**/nixi/.watch-seen.json.*", "*nixi/.watch-seen.json.*", "~/example/nixi/.watch-seen.json.0123abcd.tmp"],
 ];
 
 const bashRules = [
@@ -298,7 +304,10 @@ function pinnedCases() {
         keys.add(key);
       }
     }
-    if (tool === "edit") for (const key of ["*nixi/always.json", "*nixi/always.json.*"]) keys.add(key);
+    if (tool === "edit")
+      for (const key of ["*nixi/always.json", "*nixi/always.json.*", "*nixi/watch-seen.json", "*nixi/watch-seen.json.*",
+        "*nixi/.watch-seen.json.*"])
+        keys.add(key);
     for (const key of keys) add("OpenCode key", tool + " / " + key, "deny", tool, key);
   }
   for (const [name, rawInput] of secretInputs) add("touchesSecret field", name, true, { rawInput });
@@ -585,8 +594,14 @@ export const INVENTORY = [
   "OpenCode key / edit / *.local/bin/nixi-*",
   "OpenCode key / edit / *.local/state/nixi/always.json",
   "OpenCode key / edit / *.local/state/nixi/always.json.*",
+  "OpenCode key / edit / *.local/state/nixi/watch-seen.json",
+  "OpenCode key / edit / *.local/state/nixi/watch-seen.json.*",
+  "OpenCode key / edit / *.local/state/nixi/.watch-seen.json.*",
   "OpenCode key / edit / *nixi/always.json",
   "OpenCode key / edit / *nixi/always.json.*",
+  "OpenCode key / edit / *nixi/watch-seen.json",
+  "OpenCode key / edit / *nixi/watch-seen.json.*",
+  "OpenCode key / edit / *nixi/.watch-seen.json.*",
   "OpenCode read sample / {SECRET_PATHS}",
   "OpenCode read directory / {SECRET_PATHS:folders}",
   "OpenCode edit sample / {EXEC_WRITE_PATHS}",
