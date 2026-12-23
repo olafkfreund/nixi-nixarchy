@@ -295,3 +295,161 @@ test("admitDecision refuses for each reason and admits a valid state", () => {
     assert.ok(why.length > 0);
   }
 });
+
+// ---- Step 2: the socket (serveBroker). Temp runtime dirs only, never the live XDG_RUNTIME_DIR.
+import { serveBroker } from "./grant-broker.js";
+import { connect } from "node:net";
+import { mkdtempSync, mkdirSync, rmSync, statSync, lstatSync, symlinkSync, readlinkSync, readdirSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+
+function tempRuntime(t) {
+  const dir = mkdtempSync(join(tmpdir(), "nixi-grant-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+// A test client: send lines, read replies, see the close.
+function client(path) {
+  const socket = connect(path);
+  const lines = [];
+  const waiters = [];
+  let closed = false;
+  createInterface({ input: socket }).on("line", line => { lines.push(JSON.parse(line)); waiters.splice(0).forEach(w => w()); });
+  socket.on("close", () => { closed = true; waiters.splice(0).forEach(w => w()); });
+  socket.on("error", () => {});
+  const wait = (predicate, label) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`timed out waiting for ${label}`)), 3000);
+    const check = () => { if (predicate()) { clearTimeout(timer); resolve(); } else waiters.push(check); };
+    check();
+  });
+  return {
+    lines, socket,
+    send: message => socket.write(typeof message === "string" ? message : JSON.stringify(message) + "\n"),
+    reply: async op => { await wait(() => lines.some(l => l.op === op) || closed, op); return lines.find(l => l.op === op); },
+    closed: () => wait(() => closed, "close").then(() => true),
+    isClosed: () => closed,
+    end: () => socket.destroy(),
+  };
+}
+
+async function served(t, options = {}) {
+  const runtime = tempRuntime(t);
+  const calls = { run: [], cancel: [], close: [] };
+  const server = await serveBroker(runtime, {
+    token: "tok-1",
+    onRun: async (conn, message) => { calls.run.push([conn.connId, message]); return { content: [{ type: "text", text: "ran" }] }; },
+    onCancel: (conn, call) => calls.cancel.push([conn.connId, call]),
+    onClose: conn => calls.close.push(conn.connId),
+    ...options,
+  });
+  t.after(() => server.close());
+  return { runtime, server, calls };
+}
+
+test("socket: a new nixi-grants dir is created with mode 0700, and the socket lives in it", async t => {
+  const { runtime, server } = await served(t);
+  const dir = join(runtime, "nixi-grants");
+  assert.equal(statSync(dir).mode & 0o777, 0o700);
+  assert.equal(server.path.startsWith(dir + "/"), true);
+  assert.match(server.path, /\/[0-9a-f-]{36}\.sock$/);
+});
+
+test("socket: two servers started at once on one runtime dir both listen; one close leaves the other", async t => {
+  const runtime = tempRuntime(t);
+  const options = { token: "tok", onRun: async () => ({ content: [] }), onCancel() {}, onClose() {} };
+  const [a, b] = await Promise.all([serveBroker(runtime, options), serveBroker(runtime, options)]);
+  assert.notEqual(a.path, b.path);
+  a.close();
+  assert.equal(existsSync(a.path), false);
+  assert.equal(existsSync(b.path), true);
+  const c = client(b.path);
+  c.send({ op: "hello", token: "tok" });
+  assert.equal((await c.reply("welcome")).op, "welcome");
+  c.end();
+  b.close();
+  assert.equal(existsSync(b.path), false);
+});
+
+test("socket: a pre-existing 0755 dir of ours is refused and left as it was", async t => {
+  const runtime = tempRuntime(t);
+  const dir = join(runtime, "nixi-grants");
+  mkdirSync(dir, { mode: 0o755 });
+  const before = statSync(dir).mode;
+  await assert.rejects(serveBroker(runtime, { token: "t", onRun: async () => ({}), onCancel() {}, onClose() {} }), /not safe/);
+  assert.equal(statSync(dir).mode, before);
+  assert.deepEqual(readdirSync(dir), []);
+});
+
+test("socket: a pre-existing symlink is refused, with the link and its target unchanged", async t => {
+  const runtime = tempRuntime(t);
+  const target = mkdtempSync(join(tmpdir(), "nixi-grant-target-"));
+  t.after(() => rmSync(target, { recursive: true, force: true }));
+  const dir = join(runtime, "nixi-grants");
+  symlinkSync(target, dir);
+  const targetMode = statSync(target).mode;
+  await assert.rejects(serveBroker(runtime, { token: "t", onRun: async () => ({}), onCancel() {}, onClose() {} }), /not safe/);
+  assert.equal(lstatSync(dir).isSymbolicLink(), true);
+  assert.equal(readlinkSync(dir), target);
+  assert.equal(statSync(target).mode, targetMode);
+  assert.deepEqual(readdirSync(target), []);
+});
+
+test("socket: run before hello closes the connection, and so does a wrong token", async t => {
+  const { server, calls } = await served(t);
+  const early = client(server.path);
+  early.send({ op: "run", call: 1, toolUseId: "x", tool: "agent_desktop_ask", args: {} });
+  assert.equal(await early.closed(), true);
+  const wrong = client(server.path);
+  wrong.send({ op: "hello", token: "nope" });
+  assert.equal(await wrong.closed(), true);
+  assert.equal(wrong.lines.length, 0);
+  assert.equal(calls.run.length, 0);
+});
+
+test("socket: hello with the token gets welcome; run reaches onRun and its result comes back with the same call", async t => {
+  const { server, calls } = await served(t);
+  const c = client(server.path);
+  c.send({ op: "hello", token: "tok-1" });
+  await c.reply("welcome");
+  c.send({ op: "run", call: 7, toolUseId: "toolu_1", tool: "agent_desktop_ask", args: { question: "q" } });
+  const result = await c.reply("result");
+  assert.deepEqual(result, { op: "result", call: 7, content: [{ type: "text", text: "ran" }] });
+  assert.equal(calls.run.length, 1);
+  assert.deepEqual(calls.run[0][1], { op: "run", call: 7, toolUseId: "toolu_1", tool: "agent_desktop_ask", args: { question: "q" } });
+  c.send({ op: "cancel", call: 7 });
+  await new Promise(r => setTimeout(r, 50));
+  assert.deepEqual(calls.cancel, [[calls.run[0][0], 7]]);
+  c.end();
+});
+
+test("socket: each connection gets its own connId, and a close calls onClose once", async t => {
+  const { server, calls } = await served(t);
+  const a = client(server.path);
+  const b = client(server.path);
+  for (const c of [a, b]) { c.send({ op: "hello", token: "tok-1" }); await c.reply("welcome"); }
+  for (const c of [a, b]) c.send({ op: "run", call: 1, toolUseId: "t", tool: "agent_desktop_ask", args: {} });
+  await a.reply("result"); await b.reply("result");
+  assert.notEqual(calls.run[0][0], calls.run[1][0]);
+  a.end();
+  await new Promise(r => setTimeout(r, 100));
+  assert.equal(calls.close.length, 1);
+  b.end();
+  await new Promise(r => setTimeout(r, 100));
+  assert.equal(calls.close.length, 2);
+});
+
+test("socket: malformed lines and unknown ops close the connection, and no op grants", async t => {
+  for (const bad of ["not json\n", JSON.stringify({ op: "grant", id: "x", answer: true }) + "\n",
+    JSON.stringify({ op: "answer", id: "x", allow: true }) + "\n", JSON.stringify(["hello"]) + "\n",
+    JSON.stringify({ op: "run", call: { nested: 1 }, toolUseId: "t", tool: "x", args: {} }) + "\n"]) {
+    const { server, calls } = await served(t);
+    const c = client(server.path);
+    c.send({ op: "hello", token: "tok-1" });
+    await c.reply("welcome");
+    c.send(bad);
+    assert.equal(await c.closed(), true, bad);
+    assert.equal(calls.run.length, 0, bad);
+  }
+});

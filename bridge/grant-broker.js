@@ -1,6 +1,10 @@
 // #251: the grant broker. One grant per scope, held in bridge memory only, given only by the person's click.
 // Pure: the clock and timers are injected, and admission reads live bridge state through `admit` every time.
 import { randomUUID } from "node:crypto";
+import { lstatSync, mkdirSync, unlinkSync } from "node:fs";
+import { createServer } from "node:net";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
 
 export const SCOPES = ["agent-desktop", "foreground"];
 const REQUEST_MS = 30_000;
@@ -146,5 +150,71 @@ export function createBroker({ now, setTimer, clearTimer, emit, admit, onRevoke 
     revoke,
     endTurn: () => revoke(["foreground"], "turn"),
     state,
+  };
+}
+
+// The bridge's end of the adapter channel: $XDG_RUNTIME_DIR/nixi-grants/<uuid>.sock, newline-delimited JSON.
+// No op grants. hello {token} first; then run {call, toolUseId, tool, args} -> result {call, ...}, and cancel {call}.
+// Anything else, or a malformed line, closes the connection. Refuses an unsafe directory without changing it.
+export async function serveBroker(runtimeDir, { token, onRun, onCancel, onClose }) {
+  const dir = join(runtimeDir, "nixi-grants");
+  try {
+    mkdirSync(dir, { mode: 0o700 });
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+  }
+  const info = lstatSync(dir);
+  if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o777) !== 0o700)
+    throw new Error("The grant socket directory is not safe");
+  const path = join(dir, `${randomUUID()}.sock`);
+  const sockets = new Set();
+  let nextConn = 1;
+  const server = createServer(socket => {
+    sockets.add(socket);
+    const conn = { connId: nextConn++, welcomed: false };
+    let closed = false;
+    const finish = () => {
+      if (closed) return;
+      closed = true;
+      sockets.delete(socket);
+      onClose(conn);
+    };
+    const drop = () => socket.destroy();
+    socket.on("error", () => {});
+    socket.on("close", finish);
+    const write = message => { if (!socket.destroyed) socket.write(JSON.stringify(message) + "\n"); };
+    createInterface({ input: socket }).on("line", line => {
+      let message;
+      try { message = JSON.parse(line); } catch { return drop(); }
+      if (!message || typeof message !== "object" || Array.isArray(message)) return drop();
+      if (!conn.welcomed) {
+        if (message.op !== "hello" || message.token !== token) return drop();
+        conn.welcomed = true;
+        return write({ op: "welcome" });
+      }
+      const call = message.call;
+      const validCall = (typeof call === "number" && Number.isFinite(call)) || (typeof call === "string" && call.length <= 200);
+      if (message.op === "run" && validCall) {
+        Promise.resolve()
+          .then(() => onRun(conn, message))
+          .catch(error => ({ content: [{ type: "text", text: `Refused: ${error.message}` }], isError: true }))
+          .then(result => write({ op: "result", call, ...result }));
+        return;
+      }
+      if (message.op === "cancel" && validCall) return onCancel(conn, call);
+      drop();
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(path, () => { server.off("error", reject); resolve(); });
+  });
+  return {
+    path,
+    close() {
+      server.close();
+      for (const socket of sockets) socket.destroy();
+      try { unlinkSync(path); } catch {}
+    },
   };
 }

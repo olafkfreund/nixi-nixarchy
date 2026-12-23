@@ -401,12 +401,21 @@ test("resolved secret paths include age files and SSH keys", () => {
 const sentPermissions = (run) =>
   run.agent.find((e) => e.method === "newSession").meta?.claudeCode?.options?.settings?.permissions;
 
+// #251: each bridge run has its own private XDG_RUNTIME_DIR, which the WhatsApp runtime deny names, while this
+// process built its rules at import from its own. Compare both with the runtime dir replaced by a marker.
+const strip = (rules, dir) => JSON.parse(JSON.stringify(rules).replaceAll(dir.replace(/^\/+/, ""), "<runtime>"));
+const withoutRuntime = (rules, run) => strip(rules, run.runtime);
+const permissionsFor = (run, askBeforeReading) =>
+  strip(claudePermissions(askBeforeReading), process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid()}`);
+const sentFor = run => withoutRuntime(sentPermissions(run), run);
+
 test("Claude's session starts with Nixi's read rules; askBeforeReading withdraws the allow (#27)", async () => {
-  assert.deepEqual(sentPermissions(await runBridge()), claudePermissions(false));
-  assert.deepEqual(sentPermissions(await runBridge({ settings: { askBeforeReading: true } })),
-    claudePermissions(true));
-  assert.deepEqual(sentPermissions(await runBridge({ settings: { askBeforeReading: "yes" } })),
-    claudePermissions(false), "only true counts");
+  const plain = await runBridge();
+  assert.deepEqual(sentFor(plain), permissionsFor(plain, false));
+  const strict = await runBridge({ settings: { askBeforeReading: true } });
+  assert.deepEqual(sentFor(strict), permissionsFor(strict, true));
+  const yes = await runBridge({ settings: { askBeforeReading: "yes" } });
+  assert.deepEqual(sentFor(yes), permissionsFor(yes, false), "only true counts");
 });
 
 test("Claude's shell rules follow the level the session starts at (#96)", async () => {
@@ -423,7 +432,7 @@ test("the read rules ride alongside a configured model (#27)", async () => {
   assert.equal(options.model, "x");
   assert.equal(options.settings.model, "x");
   assert.deepEqual(options.settings.availableModels, ["x"]);
-  assert.deepEqual(options.settings.permissions, claudePermissions(false));
+  assert.deepEqual(withoutRuntime(options.settings.permissions, run), permissionsFor(run, false));
 });
 
 test("askBeforeReading reaches OpenCode's rules; other agents get no Claude meta (#27)", async () => {
@@ -842,8 +851,11 @@ test("the deliberate exclusions stay excluded (#52)", () => {
 test("the deny reaches the session as transmitted, under both read settings (#52)", async () => {
   // As transmitted at newSession, not as constructed: bridge.js must pass the
   // whole permissions object through, deny included.
-  const plain = sentPermissions(await runBridge());
-  const strict = sentPermissions(await runBridge({ settings: { askBeforeReading: true } }));
+  const plainRun = await runBridge();
+  const strictRun = await runBridge({ settings: { askBeforeReading: true } });
+  // Each run names its own private runtime dir (#251); compare the rules with that dir taken out.
+  const plain = withoutRuntime(sentPermissions(plainRun), plainRun);
+  const strict = withoutRuntime(sentPermissions(strictRun), strictRun);
   for (const rules of [plain, strict]) {
     assert.ok(Array.isArray(rules.deny), `deny never reached newSession: ${JSON.stringify(rules)}`);
     for (const tool of WRITE_TOOLS)
@@ -1066,11 +1078,11 @@ test("Claude denies WhatsApp files and asks before WhatsApp Bash even with a sta
 
 for (const trust of ["guide", "mechanic"]) {
   test(`${trust}: bridge rejects Read, Grep and Glob under WhatsApp paths without a card`, async () => {
-    const runtimeDir = `/run/user/${process.getuid()}`;
-    const run = await runBridge({ env: { XDG_RUNTIME_DIR: runtimeDir }, settings: { trust },
-      messages: [async ({ home, events, send, until }) => {
+    // The run's private runtime dir (#251), never the live /run/user one.
+    const run = await runBridge({ settings: { trust },
+      messages: [async ({ home, runtime, events, send, until }) => {
         const paths = [join(home, ".local/state/nixi-whatsapp/messages.db"),
-          join(home, "Downloads/WhatsApp/chat.txt"), `${runtimeDir}/nixi-whatsapp/token`,
+          join(home, "Downloads/WhatsApp/chat.txt"), `${runtime}/nixi-whatsapp/token`,
           join(home, ".local/share/nixi-companion/runtime.json")];
         for (const path of paths) for (const tool of ["Read", "Grep", "Glob"]) {
           const count = events.filter((event) => event.type === "done").length;
@@ -1159,4 +1171,15 @@ test("the omarchy settings files are the owner's: writes denied, shell asks, at 
         assert.ok(lists.ask.includes(rule), `${trust} asks ${rule}`);
     }
   }
+});
+
+test("NIXI_GRANT_SOCKET and NIXI_GRANT_TOKEN reach the omarchy server env only with a grantSocket (#251)", () => {
+  const plain = trustPolicy("claude", "mechanic", "ask", null, ["omarchy"], omarchyPin);
+  assert.deepEqual(plain.mcpServers, [omarchyServer]);
+  const withSocket = trustPolicy("claude", "mechanic", "ask", null, ["omarchy"],
+    { ...omarchyPin, grantSocket: "/tmp/x/nixi-grants/a.sock", grantToken: "tok" });
+  assert.deepEqual(withSocket.mcpServers, [{ ...omarchyServer, env: [...omarchyServer.env,
+    { name: "NIXI_GRANT_SOCKET", value: "/tmp/x/nixi-grants/a.sock" }, { name: "NIXI_GRANT_TOKEN", value: "tok" }] }]);
+  // Guide attaches nothing, socket or not.
+  assert.deepEqual(trustPolicy("claude", "guide", "ask", null, ["omarchy"], { ...omarchyPin, grantSocket: "/s", grantToken: "t" }).mcpServers, []);
 });

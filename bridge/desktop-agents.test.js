@@ -131,14 +131,22 @@ test("omarchy turned on attaches its server and asks for its rules from the next
   }] });
   // The running session keeps what it started with: the mirror, and the Omarchy rules denied.
   assert.deepEqual(servers(first).map(s => s.name), ["ai-mirror"]);
+  // An ai-mirror-only session carries no grant variables (#251).
+  assert.ok(!JSON.stringify(servers(first)).includes("NIXI_GRANT_"), "no NIXI_GRANT_SOCKET or NIXI_GRANT_TOKEN");
   for (const rule of OMARCHY_RULES) assert.ok(permissions(first).deny.includes(rule), `first denies ${rule}`);
   assert.ok(!JSON.stringify(first.events).includes(omarchyTree));
 
   const second = await runBridge({ env: both, settings: first.settingsAfter });
+  // #251: the grant socket, under this run's private runtime dir, and the session token.
+  const grantEnv = Object.fromEntries(servers(second)[0].env.map(e => [e.name, e.value]));
+  assert.ok(grantEnv.NIXI_GRANT_SOCKET.startsWith(join(second.runtime, "nixi-grants") + "/"), "NIXI_GRANT_SOCKET under the run's runtime dir");
+  assert.match(grantEnv.NIXI_GRANT_TOKEN, /^[0-9a-f-]{36}$/);
   assert.deepEqual(servers(second), [{
     name: "omarchy", command: process.execPath,
     args: [join(dirname(fileURLToPath(import.meta.url)), "omarchy-mcp.js")],
-    env: [{ name: "NIXI_OMARCHY_AGENT_PATH", value: omarchyTree }],
+    env: [{ name: "NIXI_OMARCHY_AGENT_PATH", value: omarchyTree },
+      { name: "NIXI_GRANT_SOCKET", value: grantEnv.NIXI_GRANT_SOCKET },
+      { name: "NIXI_GRANT_TOKEN", value: grantEnv.NIXI_GRANT_TOKEN }],
   }]);
   for (const rule of OMARCHY_RULES) {
     assert.ok(permissions(second).ask.includes(rule), `second asks ${rule}`);

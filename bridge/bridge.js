@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { spawn, execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
@@ -20,6 +20,7 @@ import { resolveDesktopAgents, resolveTrust, trustPolicy, claudePermissions, ope
 import { leanOptions } from "./lean.js";
 import { isClickOnly, isGogSend, isWhatsapp, herdrWriteDetail, gogSendDetail, isOmarchyAgent, omarchyScreenVerb, omarchyVerb } from "./send-policy.js";
 import { desktopAgentOf } from "./desktop-tool.js";
+import { admitDecision, createBroker, serveBroker } from "./grant-broker.js";
 import { createAlways, isChained, keyOf, rememberable, storePath } from "./always.js";
 import { permissionDetail } from "./permission-detail.js";
 import { createChanges } from "./changes.js";
@@ -525,6 +526,11 @@ let permissionSequence = 0;
 let sessionId = null;
 let connection = null;
 let turnRunning = false;
+// #251: the grant broker, its socket, and the turn counters its admission reads (step 4 moves them).
+let broker = null;
+let grantServer = null;
+let turn = 0;
+let stoppedThrough = 0;
 // #102: opencode ends a turn on any refusal, leaving nothing on screen. Track
 // what Guide refused, to explain a turn that ends cancelled after it.
 let refusedThisTurn = "";
@@ -766,9 +772,47 @@ const CODEX_GUIDE_REFUSAL = "Guide can't keep secrets from Codex — use Claude 
 
 let codexRefused = false;
 
+// #251: the broker. Admission reads live state on every call; nothing here caches it. Its events go to the companion.
+function startBroker() {
+  broker = createBroker({
+    now: () => Date.now(),
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: timer => clearTimeout(timer),
+    emit,
+    admit: (scope, callTurn) => admitDecision({
+      card: process.env.NIXI_GRANT_CARD === "1", session: sessionId !== null, trust: effectiveTrust(),
+      omarchyOn: desktopAgents.includes("omarchy"), omarchyOnDisk: omarchyOnDisk(),
+      turnRunning, turn, stoppedThrough,
+    }, scope, callTurn),
+    onRevoke: () => {},   // step 3 wires runner.stopScopes here
+  });
+}
+
+// #251: the socket, before newSession, so the omarchy server's env can name it. No XDG_RUNTIME_DIR, no socket.
+async function startGrantSocket() {
+  if (!process.env.XDG_RUNTIME_DIR || !omarchyAgent) return;
+  const token = randomUUID();
+  try {
+    grantServer = await serveBroker(process.env.XDG_RUNTIME_DIR, {
+      token,
+      // Until the runner (step 3), every run is refused: nothing is spawned through the socket yet.
+      onRun: async () => ({ content: [{ type: "text", text: "Refused: Nixi cannot run Omarchy's tools through the grant socket yet" }], isError: true }),
+      onCancel: () => {},
+      onClose: conn => broker.withdrawAll(conn.connId),
+    });
+  } catch {
+    // Never the path: only a fixed text crosses.
+    emit({ type: "diagnostic", text: "Nixi's grant socket is off: its folder is missing or not safe, so Omarchy's desktop tools stay refused." });
+    return;
+  }
+  omarchyAgent.grantSocket = grantServer.path;
+  omarchyAgent.grantToken = token;
+}
+
 async function start() {
   await loadSettings();
   watchSettings();
+  startBroker();
   if (agentName === "codex" && trust === "guide") {
     // No session. Stay up (ready) so the card's switch to Mechanic can reach us;
     // the stdin loop below answers only trust, close and prompt in this state.
@@ -795,6 +839,7 @@ async function start() {
   // control even if the user switches to Mechanic later -- see the note in the
   // trust handler, which says so rather than leaving it a mystery.
   // One snapshot feeds both the servers and the permission rules (#249): copy the list before any await.
+  await startGrantSocket();
   const { mcpServers } = currentPolicy();
   const enabledAtStart = [...desktopAgents];
   const session = await connection.newSession({ cwd, mcpServers,
@@ -1137,6 +1182,7 @@ async function shutdown() {
   clearTimeout(stallTimer);
   clearTimeout(followTimer);
   cancelAllPendingPermissions();
+  grantServer?.close();
   // Bound graceful ACP close before signalling the child. Remain alive long
   // enough to reap it; a detached kill timer cannot help after bridge exit.
   try {
