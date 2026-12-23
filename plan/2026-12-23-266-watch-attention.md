@@ -556,3 +556,15 @@ Each heavy step starts by writing its tests. Its red command is that test run **
 - codex r2 F7 step 3 added the WATCH fixture before its red run; step 5's no-mirror probe was false for the wrong reason => fixed (c96308e)
 - codex r3: 1 finding
 - codex r3 F1 [blocker] the test cannot waitpid() the killed helper's orphaned fake notify; needs a child subreaper harness, and the lock holder must flush "locked" => fixed (c96308e)
+- codex-diff r1: 11 findings
+- codex-diff r1 F1 [blocker] the gate parses settings with other JSON rules than the bridge (BOM, NaN) => fixed (9cb26c2)
+- codex-diff r1 F2 [blocker] a truthy non-string agent falls back to the default instead of closing the gate => fixed (9cb26c2)
+- codex-diff r1 F3 a changed Omarchy default agent never rechecks the gate => fixed (9cb26c2)
+- codex-diff r1 F4 an observed result is lost if last changes before its retry => fixed (9cb26c2)
+- codex-diff r1 F5 a successful send is marked known even when its write fails => fixed (9cb26c2)
+- codex-diff r1 F6 the notifier survives a killed helper => fixed (9cb26c2)
+- codex-diff r1 F7 the attempt budget resets on restart => fixed (9cb26c2)
+- codex-diff r1 F8 the first run does not seed stale watches => fixed (9cb26c2)
+- codex-diff r1 F9 deep JSON raises RecursionError on older Pythons => fixed (9cb26c2)
+- codex-diff r1 F10 a huge integer time raises OverflowError => fixed (9cb26c2)
+- codex-diff r1 F11 the hidden temp file of the record is not denied => fixed (9cb26c2)
