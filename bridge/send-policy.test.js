@@ -195,6 +195,7 @@ test("an expansion or interpreter that builds the phone command fails closed; fl
   for (const command of ["omarchy $(echo phone) press Send", "omarchy `echo phone` press Send", "p=phone; omarchy $p press Send",
     "omarchy ph*ne press Send", "omarchy ph?ne press Send",
     "python3 -c \"import subprocess; subprocess.run(['omarchy','phone','press','Send'])\"",
+    "python3 -c \"import subprocess; subprocess.run(['omarchy', 'phone', 'tap', '1', '2'])\"",
     "omarchy phone open -x", "omarchy phone open --text", "omarchy phone scroll down --text",
     "omarchy phone --device -x status", "omarchy phone open '-x'"])
     assert.ok(isClickOnly(call(command)), command);
