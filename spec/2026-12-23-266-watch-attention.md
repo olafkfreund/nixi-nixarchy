@@ -52,22 +52,43 @@ The owner's decisions (the intent's "Decided" and "Amended" lines) are carried o
 ### 1. The helper: `bin/nixi-watch-attention` (new, Python, about 200 lines)
 
 It is a long-running child of `Ask.qml`, beside `nixi-watch` and `nixi-update-manual`. It uses
-`bin/nixi_safeio.py` for every path under `$HOME`, prints JSON lines on stdout, takes commands on stdin, and exits
+`bin/nixi_safeio.py` for its state file and lock.
+
+It reads the settings files the way the bridge does, with these safeguards:
+
+- **Links are followed.** Home Manager makes `nixi-shared.json` a store symlink (`nix/hm-module.nix:455`).
+- **The open is checked.** It opens with `O_RDONLY|O_NONBLOCK`, then `fstat`s the descriptor, which must be a
+  regular file. It reads at most 64 KiB + 1 bytes.
+- **Missing or bad JSON counts as `{}`,** as in the bridge (`bridge/bridge.js:86-126`).
+- **Anything else turns the gate off:** a FIFO, a device, any other non-regular target, an overflow, or a read
+  error. Dropping such a file could widen the gate, for example by hiding a local `trust: "guide"`.
+
+It prints JSON lines on stdout, takes commands on stdin, and exits
 when stdin ends (the `bridge/companion-attachment.js:35-47` lifecycle). Its pure functions are importable for
 tests.
 
 - **Gate.** The helper reads only when all of these hold:
   - the stored trust is not Guide;
   - the agent is in the bridge's MCP-capable list (Claude today);
-  - `ai-mirror` is among the enabled desktop agents, where a missing key means on and a malformed one means off,
-    as `resolveDesktopAgents` decides (`bridge/trust-policy.js:144-149`);
+  - `ai-mirror` is among the enabled desktop agents, read from the local `nixi.json` only, as the bridge does
+    (`bridge/bridge.js:127`). A missing key means on, and a malformed one means off, as `resolveDesktopAgents`
+    decides (`bridge/trust-policy.js:144-149`);
   - `NIXI_AI_MIRROR_COMMAND` is a valid non-empty JSON array of strings;
   - the pinned binary has `watch`.
   - Where the values come from:
-    - trust from `~/.config/omarchy/nixi.json`, the bridge's own key;
-    - the agent from the manager's selection, `nixi.json` `agent` first, then the shared settings, as
-      `Ask.qml:188` does. One helper per shell follows the agent new conversations get. A pinned conversation on
-      another agent does not change it.
+    - **Trust,** as the bridge resolves it. The bridge merges `{...shared, ...local}` (`bridge/bridge.js:128-130`),
+      so a local key that is present wins, even when it is `null`:
+      `resolveTrust("trust" in local ? local.trust : shared.trust)`. Only the exact value `"mechanic"` counts
+      (`bridge/trust-policy.js:29`).
+    - **The agent:**
+      - the manager's selection: the local `agent` key if it is present (even `""` or `null`), else the shared
+        `agent`, as `Ask.qml:188` does;
+      - when that is empty, Omarchy's `~/.config/omarchy/defaults/agent`, as `resolveHarness` reads it
+        (`bridge/harness-policy.js:10-17`);
+      - when both are empty, **off**. The bridge would then fall back to the first adapter that can start, which may
+        be Claude, so this can under-notify. That is a known limit, and it is the safe direction.
+      - One helper per shell follows the agent that new conversations get. A pinned conversation on another agent
+        does not change it.
   - **Capability.** It runs `[aiMirror[0], "watch", "--help"]` once per gate check, with a 5 s timeout.
     argparse answers `--help` before any action, so this touches no file. Exit 0 means `watch` exists. An older
     build exits 2 ("invalid choice"), and the gate stays off.
@@ -76,8 +97,10 @@ tests.
     `onLoadFailed` (`Ask.qml:257-287`). The gate is therefore re-checked on every change and every failure, and
     an off helper causes no restart loop.
   - **One truth.** These conditions mirror `trustPolicy()` (`bridge/trust-policy.js:334-342`). A bridge test
-    runs the helper's `--gate` mode for every never-laxer input, and asserts it agrees with
-    `trustPolicy(...).mcpServers.length > 0`. Drift fails CI.
+    runs the helper's `--gate` mode over settings *files* (local, shared and Omarchy default), and computes the
+    expected answer with the bridge's own `resolveHarness`, `resolveTrust`, `resolveDesktopAgents` and
+    `trustPolicy`. A `resolveHarness` throw (an unknown agent) counts as gate off. The only allowed differences are
+    the empty-agent case and a settings file that turns the gate off (unsafe or oversized). The helper is off in both. Drift fails CI.
 - **Reading the file.** It is descriptor-bound, end to end:
   - **Anchor.** Open `$XDG_RUNTIME_DIR` with `O_DIRECTORY`, and require it to be owned by our uid with mode 0700.
   - **Walk.** Open `ai-mirror` relative to it (`dir_fd`, `O_NOFOLLOW|O_DIRECTORY`), owned by our uid and not
@@ -130,9 +153,17 @@ tests.
 - **Commands on stdin:**
   - `{"type":"cancel"}` runs `[aiMirror[0], "watch", "cancel"]`, using the pinned binary and never PATH, and
     prints its exit status.
-  - `{"type":"exited"}` means a conversation's bridge has ended (decision 3). The helper notes the id that is
-    `watching` at that moment, if any. If that same id becomes `ended`/`cancelled` within 5 s, it sends one fixed
-    notice, "Watch ended: its conversation closed", and marks the id seen.
+  - `{"type":"exited"}` means a conversation's bridge has ended (decision 3). It arrives at time T, and the helper
+    reads the file at once rather than waiting for the next poll.
+    - **The candidate.** The helper keeps the most recent id it saw `watching`, and the time it last saw it. The
+      candidate is that id if it was seen `watching` at or after T − 3 s, whatever later polls show. ai-mirror's
+      `stop_for_exit` may already have written `cancelled`, and a poll may already have seen it ended, before
+      `exited` arrives (`Conversation.qml:247` stops the bridge before `closed()` reaches `Ask.qml:468`).
+    - **Limit.** A watch that starts and ends between two polls was never seen `watching`, so it has no candidate
+      and gets no notice.
+    - **The notice.** If the candidate ends `cancelled` with an `ended_at` (ai-mirror's wall clock) in
+      [T − 2 s, T + 5 s], the helper sends one fixed notice, "Watch ended: its conversation closed", and marks the
+      id seen.
     - ai-mirror's exiting server cancels only its own watch, so the timing establishes the cause, and no
       ownership is tracked.
     - The notice acts only on `cancelled`, which is otherwise silent, so it can never hide a real result.
@@ -251,9 +282,14 @@ answers `watch --help`, and a fake `NIXI_NOTIFY_COMMAND` that appends its argv t
   - Each of `confirmed`, `not_confirmed`, `observation_denied` and `unavailable` gives exactly one call.
   - A record first seen in `last` gives one call.
   - Restarting the helper gives no second call.
-  - Two helpers started together on a fresh HOME give one call in total, and so does a restart after a holder is
-    killed with SIGKILL.
-  - A failed notify is retried, and succeeds once.
+  - Two helpers started together on a seeded state give one call in total for a new result.
+  - **Kill before success.** The fake notify writes its pid at a barrier before it succeeds. The test kills and
+    reaps both the helper and that fake, then starts a new helper: exactly one completed call.
+  - **The accepted duplicate window,** tested in-process: the send succeeds, the state write is patched to raise,
+    then a new helper runs. Exactly 2 calls, as documented.
+  - **Lock recovery.** A test subprocess flocks the lock, prints `locked`, and is killed. The next helper still
+    takes the lock.
+  - A failed notify is retried, and succeeds once. Three failures give a diagnostic and no fourth try.
   - A first run with an existing ended record gives no call. A first run with no file, followed by a result, gives
     one call.
   - `cancelled` gives no call.
@@ -272,8 +308,12 @@ answers `watch --help`, and a fake `NIXI_NOTIFY_COMMAND` that appends its argv t
     non-numeric times, an unreadable state file (which gives a silent seed), and a missing file.
 - O5:
   - `{"type":"cancel"}` spawns exactly `[<fake ai-mirror>, "watch", "cancel"]`.
-  - `exited` followed by the noted id turning `cancelled` within 5 s gives one closing notice.
-  - These give no closing notice: a `cancelled` after 5 s; another id being cancelled; `exited` while nothing runs.
+  - These give one closing notice each:
+    - the candidate turning `cancelled` within 5 s after `exited`;
+    - the candidate already `cancelled` (with `ended_at` up to 2 s before T) when `exited` arrives;
+    - poll sees A `watching`, A is written `cancelled`, a poll sees A ended, and then `exited` arrives.
+  - These give no closing notice: `ended_at` outside [T − 2, T + 5]; another id being cancelled; `exited` while
+    nothing runs.
   - Post-merge on p620: Cancel in the card and the kill switch each end a watch without a notification. Closing
     the conversation during a watch gives one closing notice.
 - O6:
@@ -285,3 +325,7 @@ answers `watch --help`, and a fake `NIXI_NOTIFY_COMMAND` that appends its argv t
     `trustPolicy(...).mcpServers.length > 0` for every never-laxer case input.
   - `bridge/never-laxer.test.js` passes with the new denies in `bridge/testing/never-laxer-cases.js`.
   - `cd bridge && node --test ./*.test.js`, `python3 tools/test_nixi.py` and `nix flake check` pass.
+
+**Amended** 2026-12-23, after the plan review (Codex r1: F1, F2, F3). Settings are read as the bridge reads them, and nixi_safeio covers only the state file and lock. The agent and trust are resolved as the bridge resolves them; an empty agent with no Omarchy default means off, a known limit that can under-notify. The closing notice uses a [T-2 s, T+5 s] window on the candidate from the last poll. O2 names the one crash window that can repeat a notification.
+
+**Amended** 2026-12-23, after plan review round 2 (Codex: R2-F1, R2-F2, R2-F4). Trust follows key presence (`{...shared, ...local}`), and `desktopAgents` is read from the local file only. A settings file that cannot be read safely, or that overflows the cap, turns the gate off. The closing candidate is the most recent id seen watching at or after T-3 s, and a watch that starts and ends between polls gets no notice.
