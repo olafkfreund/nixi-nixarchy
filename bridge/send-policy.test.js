@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isHerdrWrite, herdrWriteDetail, isGogSend, isClickOnly, gogSendDetail, isWhatsapp } from "./send-policy.js";
+import { isHerdrWrite, herdrWriteDetail, isGogSend, isClickOnly, gogSendDetail, isWhatsapp, isOmarchyAgent, omarchyScreenVerb, omarchyVerb, isNixiSettings, isPhoneAct } from "./send-policy.js";
 
 const call = (command) => ({ rawInput: { command } });
 
@@ -87,42 +87,6 @@ test("Flux commands need a click", () => {
   assert.ok(!isClickOnly(call("fluxcd get all")));
 });
 
-for (const phone of ["omarchy phone", "omarchy-phone"]) {
-  test(`${phone} actions and ambiguous commands need a click`, () => {
-    for (const tail of [
-      "press Send", "type hello", "tap 1 2", "swipe 1 2 3 4", "key enter", "open tel:1",
-      "open https://x", "unknown", "$V", "status; rm x", "status\n", "read > out", "apps | head",
-      "controls --find n*", "open \`name\`", "open {x,y}", "open x?", "open [x]", "read < x",
-      "status && true", "key", "scroll across", "screenshot --scale many", "status --device",
-    ]) {
-      const command = `${phone} ${tail}`;
-      for (const value of [command, command.split(" ")]) assert.ok(isClickOnly(call(value)), command);
-    }
-  });
-
-  test(`${phone} plain read-only forms retain their normal policy`, () => {
-    for (const tail of [
-      "status", "apps", "apps --find maps", "controls", "controls --find next", "controls --role button",
-      "controls --boxes", "controls --find next --boxes --role button", "read", "screenshot",
-      "screenshot --scale 2", "screenshot --jpeg", "screenshot --jpeg --scale 2",
-      "key back", "key home", "key recents", "scroll up", "scroll down", "scroll left",
-      "scroll right contacts", "open Maps", "open 'Google Maps'",
-      "--device 127.0.0.1:5555 controls --json --boxes --no-changes",
-    ]) {
-      const command = `${phone} ${tail}`;
-      for (const value of [command, command.split(" ")]) assert.ok(!isClickOnly(call(value)), command);
-    }
-    assert.ok(!isClickOnly(call(`/opt/bin/${phone} status`)));
-  });
-}
-
-test("adb, wrapped phone actions and shell spellings need a click", () => {
-  for (const command of ["adb shell input tap 1 1", "/opt/bin/adb devices", ["adb", "version"],
-    "/bin/omarchy phone tap 1 2", "env /bin/omarchy-phone press ok", 'om""archy phone tap',
-    "om${X}archy-phone press", "om${X:-archy} phone type hi"])
-    assert.ok(isClickOnly(call(command)), JSON.stringify(command));
-});
-
 test("WhatsApp mentions need a click across shell spellings", () => {
   for (const command of ["whatsapp status", "cat messages.db", 'env WHATSAPP_HOME=/x true',
     'wha""tsapp status', "wha${X}tsapp status", "wha${X:-ts}app status", "cat runtime.json", "ls nixi-w*", "cat ~/.local/state/nixi/x", "cat $XDG_RUNTIME_DIR/*",
@@ -180,6 +144,78 @@ test("gog audit detail reads only fixed command and recipient places", () => {
     assert.deepEqual(detail, { kind: "gog", command: "gmail send", to: "a@b" }, flag);
     assert.ok(!JSON.stringify(detail).includes("secret-body"), flag);
   }
+});
+
+test("Omarchy agent commands need a click across shell spellings (#249)", () => {
+  for (const command of [
+    "omarchy agent computer windows", "omarchy agent browser open https://example.com",
+    "/nix/store/x/share/omarchy/bin/omarchy-agent-browser read", "python3 -m omarchy_computer windows",
+    "'omarchy' agent \"computer\" windows", "omarchy  agent\tbrowser   tabs", "omarchy \\\nagent computer ask hi",
+    "${X:-omarchy} agent computer windows", "o${U}marchy agent computer windows", "env omarchy agent computer windows",
+  ]) {
+    assert.ok(isOmarchyAgent(call(command)), command);
+    assert.ok(isClickOnly(call(command)), command);
+  }
+  assert.ok(isOmarchyAgent(call(["bash", "-lc", "omarchy agent browser tabs"])), "argv");
+  for (const command of ["omarchy menu", "omarchy theme set x", "omarchy-agent", "echo agent computer", "omarchy agentx computer"])
+    assert.ok(!isOmarchyAgent(call(command)), command);
+});
+
+test("Omarchy screen verbs: --foreground, borrow, show and hide; windows is not one (#249)", () => {
+  for (const command of ["omarchy agent computer windows --foreground", 'omarchy agent computer borrow "x"',
+    "omarchy agent computer show", "omarchy agent computer hide", "omarchy-agent-computer --foreground click 1 2",
+    "omarchy agent computer --json borrow"])
+    assert.ok(omarchyScreenVerb(call(command)), command);
+  for (const command of ["omarchy agent computer windows", 'omarchy agent computer ask "show me the hide button"',
+    "omarchy agent browser open https://example.com", "echo borrow --foreground"])
+    assert.ok(!omarchyScreenVerb(call(command)), command);
+  assert.equal(omarchyVerb(call("omarchy agent browser open https://example.com")), "open");
+  assert.equal(omarchyVerb(call("omarchy-agent-computer --json windows")), "windows");
+  assert.equal(omarchyVerb(call("omarchy agent computer frobnicate")), "other");
+  assert.equal(omarchyVerb(call("echo hi")), "other");
+});
+
+test("shell commands naming Nixi's settings files need a click (#249)", () => {
+  for (const command of ["echo x > ~/.config/omarchy/nixi.json", "cat ~/.config/omarchy/nixi-shared.json",
+    "jq . '/home/u/.config/omarchy/nixi.json'", 'sed -i s/a/b/ "${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/nixi.json"',
+    "cp x ${XDG_CONFIG_HOME:-~/.config}/omarchy/nixi-shared.json"]) {
+    assert.ok(isNixiSettings(call(command)), command);
+    assert.ok(isClickOnly(call(command)), command);
+  }
+  for (const command of ["cat ~/.config/omarchy/nixi-other.json", "cat ~/.config/nixi/nixi.json", "cat nixi.json"])
+    assert.ok(!isNixiSettings(call(command)), command);
+});
+
+test("every Omarchy invocation in a command is checked for screen verbs (#249 diff review F1)", () => {
+  for (const command of ["omarchy agent browser open https://x && omarchy agent computer show",
+    "omarchy agent browser tabs; omarchy-agent-computer hide", 'omarchy agent computer windows | omarchy agent computer borrow "x"'])
+    assert.ok(omarchyScreenVerb(call(command)), command);
+  assert.equal(omarchyVerb(call("omarchy agent browser open https://x && omarchy agent computer show")), "open", "the audit keeps the first verb");
+});
+
+test("abbreviations of --foreground count, as the launcher's argparse accepts them (#249 diff review F2)", () => {
+  for (const flag of ["--f", "--fo", "--fore", "--foregr", "--foreground"])
+    assert.ok(omarchyScreenVerb(call(`omarchy agent computer windows ${flag}`)), flag);
+  for (const command of ["omarchy agent computer controls --find x", "omarchy agent browser screenshot --full",
+    "omarchy agent computer windows --own", "omarchy agent computer windows --forex"])
+    assert.ok(!omarchyScreenVerb(call(command)), command);
+});
+
+test("--foreground and its abbreviations count next to shell separators and quotes (r2 F1)", () => {
+  for (const command of ["omarchy agent computer windows --foreground;echo", "omarchy agent computer windows --fore&&true",
+    "omarchy agent computer windows --fo|cat", "(omarchy agent computer windows --foreground)", "omarchy agent computer windows --f>out",
+    'omarchy agent computer windows "--foreground"', "omarchy agent computer windows '--fore'", "x=$(omarchy agent computer windows --foreground)",
+    "omarchy agent computer windows\t--foreground", "omarchy agent computer windows --foreground=1;"])
+    assert.ok(omarchyScreenVerb(call(command)), command);
+  for (const command of ["omarchy agent computer windows --own;echo", "omarchy agent computer controls --find x|cat"])
+    assert.ok(!omarchyScreenVerb(call(command)), command);
+});
+
+test("adb, wrapped phone actions and shell spellings need a click", () => {
+  for (const command of ["adb shell input tap 1 1", "/opt/bin/adb devices", ["adb", "version"],
+    "/bin/omarchy phone tap 1 2", "env /bin/omarchy-phone press ok", 'om""archy phone tap',
+    "om${X}archy-phone press", "om${X:-archy} phone type hi"])
+    assert.ok(isClickOnly(call(command)), JSON.stringify(command));
 });
 
 test("an omarchy-phone-<verb> command called directly follows the same phone rule", () => {

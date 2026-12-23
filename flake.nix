@@ -111,6 +111,112 @@
           assert allowed.claudeAcp != null;      # unfree allowed: pinned, whatever config says
           pkgs.runCommand "nixi-hm-module-eval" { } "touch $out";
 
+        # The wrapper decides which desktop agents the bridge can run (#249).
+        # It builds the package the MODULE selects, never a direct override, so
+        # an option that is not wired through fails here. Pins inherited from
+        # the environment must never survive the wrapper.
+        wrapper-pins =
+          let
+            inherit (nixpkgs) lib;
+            eval = programs: extra: (lib.evalModules {
+              modules = [
+                self.homeModules.default
+                {
+                  options = {
+                    assertions = lib.mkOption { type = lib.types.listOf lib.types.raw; default = [ ]; };
+                    home = lib.mkOption { type = lib.types.lazyAttrsOf lib.types.raw; default = { }; };
+                    inherit programs;
+                    systemd = lib.mkOption { type = lib.types.lazyAttrsOf (lib.types.lazyAttrsOf lib.types.raw); default = { }; };
+                    xdg = lib.mkOption { type = lib.types.lazyAttrsOf (lib.types.attrsOf lib.types.raw); default = { }; };
+                  };
+                  config._module.args.pkgs = pkgs;
+                  config.services.nixi = { enable = true; agents = [ ]; };
+                }
+                extra
+              ];
+            }).config;
+            noNixarchy = lib.mkOption { type = lib.types.lazyAttrsOf (lib.types.lazyAttrsOf lib.types.raw); default = { }; };
+            withNixarchy = {
+              bash.initExtra = lib.mkOption { type = lib.types.lines; default = ""; };
+              zsh.initContent = lib.mkOption { type = lib.types.lines; default = ""; };
+              nixarchy.package = lib.mkOption { type = lib.types.nullOr lib.types.package; default = null; };
+            };
+            # A stand-in nixarchy Omarchy: launchers in the tree, the fixture as its fetched source.
+            omarchy = pkgs.runCommand "stub-omarchy" { } ''
+              mkdir -p $out/share/omarchy/bin
+              touch $out/share/omarchy/bin/omarchy-agent-{computer,browser}
+              chmod +x $out/share/omarchy/bin/omarchy-agent-*
+            '' // { src = ./nix/testdata/omarchy-agent-src; };
+            plugin = cfg: "${builtins.head cfg.home.packages}/share/omarchy/plugins/io.github.olafkfreund.nixi";
+            defaults = eval noNixarchy { };
+            pinned = eval withNixarchy { programs.nixarchy.package = omarchy; };
+            probe = ''console.log(JSON.stringify([process.env.NIXI_AI_MIRROR_COMMAND ?? null, process.env.NIXI_OMARCHY_AGENT_PATH ?? null]))'';
+            installed = plugin: ''const m = await import("${plugin}/bridge/harness-policy.js"); console.log(JSON.stringify(m.installedDesktopAgents()))'';
+          in
+          pkgs.runCommand "nixi-wrapper-pins" { } ''
+            export NIXI_AI_MIRROR_COMMAND='["/inherited/ai-mirror","mcp"]' NIXI_OMARCHY_AGENT_PATH=/inherited/omarchy
+            got=$(${plugin defaults}/bridge/nixi-node -e ${lib.escapeShellArg probe})
+            [ "$got" = '[null,null]' ] || { echo "module defaults: inherited pins survive the wrapper: $got"; exit 1; }
+            got=$(${plugin pinned}/bridge/nixi-node -e ${lib.escapeShellArg probe})
+            [ "$got" = '[null,"${omarchy}/share/omarchy"]' ] || { echo "stub nixarchy: wrong pins: $got"; exit 1; }
+            got=$(${plugin defaults}/bridge/nixi-node --input-type=module -e ${lib.escapeShellArg (installed (plugin defaults))})
+            [ "$got" = '[]' ] || { echo "module defaults: installedDesktopAgents() is $got, not []"; exit 1; }
+            touch $out
+          '';
+
+        # The Omarchy agent option's default and assertion (#249), with stub
+        # Home Manager options. Only the option and the assertions are forced.
+        hm-omarchy-agent =
+          let
+            inherit (nixpkgs) lib;
+            eval = programs: extra: (lib.evalModules {
+              modules = [
+                self.homeModules.default
+                {
+                  options = {
+                    assertions = lib.mkOption { type = lib.types.listOf lib.types.raw; default = [ ]; };
+                    home = lib.mkOption { type = lib.types.lazyAttrsOf lib.types.raw; default = { }; };
+                    inherit programs;
+                    systemd = lib.mkOption { type = lib.types.lazyAttrsOf (lib.types.lazyAttrsOf lib.types.raw); default = { }; };
+                    xdg = lib.mkOption { type = lib.types.lazyAttrsOf (lib.types.attrsOf lib.types.raw); default = { }; };
+                  };
+                  config._module.args.pkgs = pkgs;
+                  config.services.nixi = { enable = true; agents = [ ]; };
+                }
+                extra
+              ];
+            }).config;
+            noNixarchy = lib.mkOption { type = lib.types.lazyAttrsOf (lib.types.lazyAttrsOf lib.types.raw); default = { }; };
+            withNixarchy = {
+              bash.initExtra = lib.mkOption { type = lib.types.lines; default = ""; };
+              zsh.initContent = lib.mkOption { type = lib.types.lines; default = ""; };
+              nixarchy.package = lib.mkOption { type = lib.types.nullOr lib.types.package; default = null; };
+            };
+            stub = src: pkgs.emptyFile // { inherit src; };
+            ships = stub ./nix/testdata/omarchy-agent-src;
+            lacks = stub ./nix;
+            picked = cfg: cfg.services.nixi.omarchyAgent.package;
+            failed = cfg: builtins.any (a: !a.assertion && lib.hasInfix "omarchyAgent.package" a.message) cfg.assertions;
+            none = eval noNixarchy { };
+            edge = eval withNixarchy { programs.nixarchy.package = ships; };
+            main = eval withNixarchy { programs.nixarchy.package = lacks; };
+            forced = eval noNixarchy {
+              services.nixi = { companion.enable = false; omarchyAgent.package = lacks; };
+            };
+            # A package without src metadata is unavailable, not an evaluation error (diff review F7).
+            bare = builtins.removeAttrs pkgs.emptyFile [ "src" ];
+            nosrc = eval withNixarchy { programs.nixarchy.package = bare; };
+            forcedBare = eval noNixarchy { services.nixi.omarchyAgent.package = bare; };
+          in
+          assert picked none == null;
+          assert (picked edge).src == ships.src && (picked edge).outPath == ships.outPath;
+          assert picked main == null;
+          assert builtins.all (cfg: !(failed cfg)) [ none edge main ];
+          assert failed forced;  # holds with the companion off (plan review F5)
+          assert picked nosrc == null && !(failed nosrc);
+          assert failed forcedBare;
+          pkgs.runCommand "nixi-hm-omarchy-agent" { } "touch $out";
+
         # Companion peers (#168): evaluates the module's real config with stub
         # Home Manager options, so no extra flake input. Only the lazy values
         # under test are forced.

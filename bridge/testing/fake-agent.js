@@ -21,7 +21,10 @@ const steeringOutcome = process.env.FAKE_AGENT_STEERING;
 // FAKE_AGENT_OPTIONS=always: also offer the persistent choices, the way
 // claude-agent-acp and codex-acp both do. Behind a flag so the existing
 // tests' two-option expectations are untouched (#53).
-const permissionOptions = () => process.env.FAKE_AGENT_OPTIONS === "always" ? [
+const permissionOptions = () => process.env.FAKE_AGENT_OPTIONS === "always-only" ? [
+  { optionId: "allow-all", name: "Allow always", kind: "allow_always" },
+  { optionId: "reject", name: "Reject", kind: "reject_once" },
+] : process.env.FAKE_AGENT_OPTIONS === "always" ? [
   { optionId: "allow", name: "Allow", kind: "allow_once" },
   { optionId: "allow-all", name: "Allow always", kind: "allow_always" },
   { optionId: "reject", name: "Reject", kind: "reject_once" },
@@ -202,6 +205,9 @@ new AgentSideConnection((conn) => ({
         OTHER: { toolCallId: "d6", title: "Other input", ...meta("mcp__other__input"), rawInput: {} },
         BUILTIN: { toolCallId: "d7", title: "uname", ...meta("Bash"), rawInput: { command: "uname" } },
         NONAME: { toolCallId: "d8", title: "Unnamed tool" },
+        // #249: Omarchy's adapter, an acting tool and a read-only one.
+        OMARCHY: { toolCallId: "d9", title: "Open a page", ...meta("mcp__omarchy__agent_browser_open"), rawInput: { url: "example.com" } },
+        OMARCHYREAD: { toolCallId: "d10", title: "List tabs", ...meta("mcp__omarchy__agent_browser_tabs"), rawInput: {} },
         ASK: { toolCallId: "d1", title: "Type text", kind: "other", ...meta("mcp__ai-mirror__input"), rawInput: {} },
         // #266: a watch only observes, but it still asks like any MCP call.
         WATCH: { toolCallId: "d9", title: "Watch", kind: "other", ...meta("mcp__ai-mirror__watch"),
@@ -260,6 +266,15 @@ new AgentSideConnection((conn) => ({
           rawInput: tool === "Read" ? { file_path: path } : tool === "Grep" ? { path, pattern: "x" } : { pattern: path } };
       })()
       : null;
+    // PLEASE_TOOL <json>: the tool call (or an array of them, requested together) as given (#249).
+    if (text.startsWith("PLEASE_TOOL ")) {
+      const calls = [].concat(JSON.parse(text.slice("PLEASE_TOOL ".length)));
+      await Promise.all(calls.map(async (call) => {
+        const { outcome } = await conn.requestPermission({ sessionId: params.sessionId, toolCall: call, options: permissionOptions() });
+        log({ method: "permissionOutcome", toolCallId: call.toolCallId, outcome });
+      }));
+      return { stopReason: "end_turn" };
+    }
     if (toolCall) {
       const outcome = await conn.requestPermission({
         sessionId: params.sessionId,
