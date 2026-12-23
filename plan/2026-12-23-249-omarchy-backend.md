@@ -782,6 +782,14 @@ None yet.
 - 5 red: `cd bridge && node --test omarchy-bridge.test.js` on ab09769 with step 5's test and fake-agent.js → pass 0, fail 19: allow where reject was expected, a card for --foreground, barriers timed out with no pause points
 - 6: `cd bridge && node --test ./*.test.js` (as CI runs it) on p620 → tests 434, pass 434, fail 0
 - 6 red: `cd bridge && node --test desktop-tool.test.js omarchy-bridge.test.js desktop-bridge.test.js` on a5682ec with step 6's tests → fail 3: no export desktopAgentOf; tool events carry no desktopAgent
+- 7: `grep -n 'Stop is guaranteed only for brokered tools' README.md SECURITY.md`, `grep -n 'file chooser' SECURITY.md`, `grep -n 'not a hand edit' README.md SECURITY.md` → one hit in each file
+- O1: `cd bridge && node --test ./*.test.js` → 434 pass: harness-policy pins and desktop-agents ready reports omarchy only with a fake tree (651ad06, ab09769)
+- O3: `cd bridge && node --test ./*.test.js` → 434 pass: the two-run desktop-agents test records the omarchy server with its rules in ask; omarchy-mcp.test.js lists exactly ask and the 17 browser tools (ab09769, 1df2369)
+- O4: `cd bridge && node --test ./*.test.js` → 434 pass: tool events carry desktopAgent ai-mirror or omarchy (9e0413b)
+- O5: `cd bridge && node --test ./*.test.js` → 434 pass: dropped desktop verbs are unknown tools, --foreground/borrow/show/hide refused with no card (1df2369, a5682ec)
+- O6: `cd bridge && node --test ./*.test.js` → 434 pass: Omarchy shell commands are click-only in YOLO and refused when off (a5682ec)
+- O7: `cd bridge && node --test ./*.test.js` → 434 pass, never-laxer included (651ad06)
+- O8: `nix flake check` → exit 0: hm-omarchy-agent gives null without the launcher, wrapper-pins unsets the paths (14865f4)
 
 ## Review triage
 

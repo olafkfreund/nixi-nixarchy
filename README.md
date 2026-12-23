@@ -119,7 +119,7 @@ when Hyprland starts and binds its keys. It never writes your own `bindings.lua`
 | `keys.toggle` | `SUPER + ALT + H` | Show or hide |
 | `keys.listen` | `SUPER + ALT + SHIFT + S` | Start listening |
 | `keys.pushToTalk` | `CTRL + ALT + SPACE` | Talk while held, send on release |
-| `keys.cancel` | ai-mirror's `killSwitch` when ai-mirror is on, else `SUPER + SHIFT + ESCAPE` | Stop the current turn (never the server) |
+| `keys.cancel` | ai-mirror's `killSwitch` when ai-mirror is on, else `SUPER + SHIFT + ESCAPE` | Stop the current turn (never the server). It does not stop an Omarchy call in flight yet (A4, B1). |
 | `keys.sizeUp` / `keys.sizeDown` / `keys.sizeReset` | `SUPER + CTRL + ALT + code:21` / `:20` / `:19` | Companion size |
 | `keys.textUp` / `keys.textDown` / `keys.textReset` | `SUPER + CTRL + ALT + SHIFT + code:21` / `:20` / `:19` | Text size |
 
@@ -300,7 +300,11 @@ staying stuck.
 
 ---
 
-**Desktop agent.** The `desktopAgents` key in `~/.config/omarchy/nixi.json` is a list of enabled desktop agent names (`"ai-mirror"`, and later `"omarchy"`). A missing key means `ai-mirror` stays on when installed, and a malformed value means off. Only the bridge writes it, and changes apply from the next conversation.
+**Desktop agent.** The `desktopAgents` key in `~/.config/omarchy/nixi.json` is a list of enabled desktop agent names (`"ai-mirror"`, `"omarchy"`). A missing key means `ai-mirror` stays on when installed, and a malformed value means off. Only the bridge writes it, and changes apply from the next conversation.
+
+`"omarchy"` is off by default. It is offered only on an Omarchy that ships the agent tools (nixarchy edge today; on main it is inert). Until A4 it gives the agent its own browser and `ask`, nothing that reads or acts on your windows. Switching it off stops it at once, in the running conversation too. If that switch-off could not be saved, Omarchy stays off: only the Settings switch or a Nixi restart turns it back on, not a hand edit of `nixi.json`.
+
+At Mechanic a shell can still act as you; Stop is guaranteed only for brokered tools.
 
 ## Agent sessions by voice
 
