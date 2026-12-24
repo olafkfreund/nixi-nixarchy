@@ -9,8 +9,11 @@ const ACTING = new Set(["input", "a11y_act", "window", "launch"].map((tool) => `
 const CLIPBOARD = "mcp__ai-mirror__clipboard";
 // #249: Omarchy's adapter (omarchy-mcp.js) is attached as "omarchy". Its acting tools: desktop ask and the
 // browser verbs that change something. controls, read, screenshot and tabs only read, so stay unmarked.
+// #251: the desktop tools that act; windows, controls, read and screenshot only read, so stay unmarked.
 const OMARCHY_ACTING = new Set(["mcp__omarchy__agent_desktop_ask", ...["open", "press", "type", "key", "scroll", "back",
-  "forward", "reload", "tab", "close", "quit", "dialog", "download"].map((verb) => `mcp__omarchy__agent_browser_${verb}`)]);
+  "forward", "reload", "tab", "close", "quit", "dialog", "download"].map((verb) => `mcp__omarchy__agent_browser_${verb}`),
+  ...["press", "type", "key", "launch", "click", "move", "scroll", "drag", "borrow", "show", "hide"]
+    .map((verb) => `mcp__omarchy__agent_desktop_${verb}`)]);
 
 // "ai-mirror", "omarchy" or null.
 export function desktopAgentOf(toolName, rawInput) {

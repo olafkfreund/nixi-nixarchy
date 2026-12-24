@@ -2,9 +2,9 @@
 // agent received. Shared by the bridge's behavioural tests.
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 const here = new URL(".", import.meta.url).pathname;
 const bridge = join(here, "..", "bridge.js");
@@ -60,6 +60,16 @@ exit 0
     writeFileSync(join(home, ".config", "omarchy", "nixi.json"), JSON.stringify(options.settings));
   }
   const log = join(home, "agent.log");
+  // #251: every run gets a private XDG_RUNTIME_DIR under its temp HOME, set after options.env so no caller can
+  // point a bridge at the live /run/user dir (where it would create a grant socket). A caller reads it from the
+  // run context or the result.
+  const callerRuntime = options.env?.XDG_RUNTIME_DIR;
+  if (callerRuntime !== undefined && !resolve(callerRuntime).startsWith(resolve(tmpdir()) + "/"))
+    throw new Error("runBridge: an XDG_RUNTIME_DIR outside tmpdir() is never allowed; use the run's own runtime");
+  const runtime = join(home, "run");
+  mkdirSync(runtime, { mode: 0o700 });
+  // options.grantDirUnsafe (#251): a group-readable nixi-grants folder, so the bridge refuses to make a socket.
+  if (options.grantDirUnsafe) { mkdirSync(join(runtime, "nixi-grants")); chmodSync(join(runtime, "nixi-grants"), 0o755); }
   const env = {
     HOME: home,
     PATH: `${bin}:${process.env.PATH}`,
@@ -71,7 +81,9 @@ exit 0
     NIXI_CONTEXT_COMMAND: JSON.stringify([options.context === null || options.context === undefined
       ? join(home, "no-such-nixi-context") : join(bin, "nixi-context")]),
     ...(options.env || {}),
+    XDG_RUNTIME_DIR: runtime,
   };
+  if (!env.XDG_RUNTIME_DIR.startsWith(home + "/")) throw new Error("runBridge: XDG_RUNTIME_DIR is not under the temp HOME");
   const child = spawn(process.execPath, [bridge], { env, stdio: ["pipe", "pipe", "pipe"] });
   // options.early: [{ after: ms, message }] written that long after spawn, before ready.
   for (const { after, message } of options.early || [])
@@ -112,7 +124,7 @@ exit 0
     if (ready.type === "fatal") throw new Error(`bridge fatal: ${ready.message}`);
     let turns = 0;
     for (const message of options.messages || []) {
-      if (typeof message === "function") { await message({ home, events, exited: () => exited, until, send: (m) => child.stdin.write(JSON.stringify(m) + "\n"), write: (m) => child.stdin.write(JSON.stringify(m) + "\n"), end: () => child.stdin.end() }); continue; }
+      if (typeof message === "function") { await message({ home, runtime, events, exited: () => exited, until, send: (m) => child.stdin.write(JSON.stringify(m) + "\n"), write: (m) => child.stdin.write(JSON.stringify(m) + "\n"), end: () => child.stdin.end() }); continue; }
       child.stdin.write(JSON.stringify(message) + "\n");
       if (message.type === "prompt") {
         const target = ++turns;
@@ -134,11 +146,13 @@ exit 0
       ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
       : [];
     if (permissionFailure) throw permissionFailure;
+    checkGrantEnv(agent, runtime, options.grantDirUnsafe === true);
     const contextArgsPath = join(home, "context-args");
     const settingsPath = join(home, ".config", "omarchy", "nixi.json");
     const learnedPath = join(home, ".local", "share", "nixi", "LEARNED.md");
     return {
       home,
+      runtime,
       events,
       agent,
       contextArgs: existsSync(contextArgsPath) ? readFileSync(contextArgsPath, "utf8").trim() : null,
@@ -149,5 +163,21 @@ exit 0
     child.kill("SIGTERM");
     // The bridge can still be writing under HOME while it exits: retry ENOTEMPTY.
     rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+
+// #251: an attached omarchy server's grant socket must be under this run's private runtime dir; with no omarchy
+// server, no server env may carry a grant variable. Never looks at other runs' directories.
+function checkGrantEnv(agent, runtime, socketOff = false) {
+  for (const session of agent.filter(e => e.method === "newSession")) {
+    for (const server of session.mcpServers || []) {
+      const vars = Object.fromEntries((server.env || []).map(e => [e.name, e.value]));
+      if (server.name === "omarchy" && !socketOff) {
+        if (typeof vars.NIXI_GRANT_SOCKET !== "string" || !vars.NIXI_GRANT_SOCKET.startsWith(join(runtime, "nixi-grants") + "/"))
+          throw new Error("runBridge: the grant socket is not under the run's private runtime dir");
+      } else if ("NIXI_GRANT_SOCKET" in vars || "NIXI_GRANT_TOKEN" in vars) {
+        throw new Error(`runBridge: ${server.name} carries a grant variable`);
+      }
+    }
   }
 }

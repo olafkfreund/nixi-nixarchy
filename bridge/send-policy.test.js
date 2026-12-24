@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isHerdrWrite, herdrWriteDetail, isGogSend, isClickOnly, gogSendDetail, isWhatsapp, isOmarchyAgent, omarchyScreenVerb, omarchyVerb, isNixiSettings, isPhoneAct } from "./send-policy.js";
+import { isHerdrWrite, herdrWriteDetail, isGogSend, isClickOnly, gogSendDetail, isWhatsapp, isOmarchyAgent, omarchyScreenVerb, omarchyVerb, isNixiSettings } from "./send-policy.js";
 
 const call = (command) => ({ rawInput: { command } });
 
@@ -87,6 +87,42 @@ test("Flux commands need a click", () => {
   assert.ok(!isClickOnly(call("fluxcd get all")));
 });
 
+for (const phone of ["omarchy phone", "omarchy-phone"]) {
+  test(`${phone} actions and ambiguous commands need a click`, () => {
+    for (const tail of [
+      "press Send", "type hello", "tap 1 2", "swipe 1 2 3 4", "key enter", "open tel:1",
+      "open https://x", "unknown", "$V", "status; rm x", "status\n", "read > out", "apps | head",
+      "controls --find n*", "open \`name\`", "open {x,y}", "open x?", "open [x]", "read < x",
+      "status && true", "key", "scroll across", "screenshot --scale many", "status --device",
+    ]) {
+      const command = `${phone} ${tail}`;
+      for (const value of [command, command.split(" ")]) assert.ok(isClickOnly(call(value)), command);
+    }
+  });
+
+  test(`${phone} plain read-only forms retain their normal policy`, () => {
+    for (const tail of [
+      "status", "apps", "apps --find maps", "controls", "controls --find next", "controls --role button",
+      "controls --boxes", "controls --find next --boxes --role button", "read", "screenshot",
+      "screenshot --scale 2", "screenshot --jpeg", "screenshot --jpeg --scale 2",
+      "key back", "key home", "key recents", "scroll up", "scroll down", "scroll left",
+      "scroll right contacts", "open Maps", "open 'Google Maps'",
+      "--device 127.0.0.1:5555 controls --json --boxes --no-changes",
+    ]) {
+      const command = `${phone} ${tail}`;
+      for (const value of [command, command.split(" ")]) assert.ok(!isClickOnly(call(value)), command);
+    }
+    assert.ok(!isClickOnly(call(`/opt/bin/${phone} status`)));
+  });
+}
+
+test("adb, wrapped phone actions and shell spellings need a click", () => {
+  for (const command of ["adb shell input tap 1 1", "/opt/bin/adb devices", ["adb", "version"],
+    "/bin/omarchy phone tap 1 2", "env /bin/omarchy-phone press ok", 'om""archy phone tap',
+    "om${X}archy-phone press", "om${X:-archy} phone type hi"])
+    assert.ok(isClickOnly(call(command)), JSON.stringify(command));
+});
+
 test("WhatsApp mentions need a click across shell spellings", () => {
   for (const command of ["whatsapp status", "cat messages.db", 'env WHATSAPP_HOME=/x true',
     'wha""tsapp status', "wha${X}tsapp status", "wha${X:-ts}app status", "cat runtime.json", "ls nixi-w*", "cat ~/.local/state/nixi/x", "cat $XDG_RUNTIME_DIR/*",
@@ -161,13 +197,18 @@ test("Omarchy agent commands need a click across shell spellings (#249)", () => 
     assert.ok(!isOmarchyAgent(call(command)), command);
 });
 
-test("Omarchy screen verbs: --foreground, borrow, show and hide; windows is not one (#249)", () => {
+test("Omarchy screen verbs: --foreground, and every computer verb but ask (#249, #251)", () => {
   for (const command of ["omarchy agent computer windows --foreground", 'omarchy agent computer borrow "x"',
     "omarchy agent computer show", "omarchy agent computer hide", "omarchy-agent-computer --foreground click 1 2",
-    "omarchy agent computer --json borrow"])
+    "omarchy agent computer --json borrow", "omarchy agent computer windows", "omarchy agent computer windows --own",
+    'omarchy agent computer press "OK"', "omarchy agent computer launch --app-id=x.desktop firefox",
+    "omarchy agent computer screenshot", "omarchy agent computer screenshot --own", "omarchy agent computer windows --fore",
+    "python -m omarchy_computer windows", "omarchy agent browser tabs && omarchy-agent-computer read --own"])
     assert.ok(omarchyScreenVerb(call(command)), command);
-  for (const command of ["omarchy agent computer windows", 'omarchy agent computer ask "show me the hide button"',
-    "omarchy agent browser open https://example.com", "echo borrow --foreground"])
+  for (const command of ['omarchy agent computer ask "show me the hide button"', "omarchy agent browser open https://example.com",
+    "echo borrow --foreground", "omarchy agent browser read", 'omarchy agent browser press "OK"', "omarchy agent browser type x",
+    "omarchy agent browser key Return", "omarchy agent browser screenshot --full", "omarchy agent browser open x",
+    "omarchy-agent-browser screenshot", "python -m omarchy_computer.browser read", "omarchy agent computer --json ask x"])
     assert.ok(!omarchyScreenVerb(call(command)), command);
   assert.equal(omarchyVerb(call("omarchy agent browser open https://example.com")), "open");
   assert.equal(omarchyVerb(call("omarchy-agent-computer --json windows")), "windows");
@@ -196,8 +237,11 @@ test("every Omarchy invocation in a command is checked for screen verbs (#249 di
 test("abbreviations of --foreground count, as the launcher's argparse accepts them (#249 diff review F2)", () => {
   for (const flag of ["--f", "--fo", "--fore", "--foregr", "--foreground"])
     assert.ok(omarchyScreenVerb(call(`omarchy agent computer windows ${flag}`)), flag);
-  for (const command of ["omarchy agent computer controls --find x", "omarchy agent browser screenshot --full",
-    "omarchy agent computer windows --own", "omarchy agent computer windows --forex"])
+  // #251: the computer launcher's verbs now count on their own; --forex is not --foreground on the browser.
+  for (const command of ["omarchy agent computer controls --find x", "omarchy agent computer windows --own",
+    "omarchy agent computer windows --forex"])
+    assert.ok(omarchyScreenVerb(call(command)), command);
+  for (const command of ["omarchy agent browser screenshot --full", "omarchy agent browser open --forex"])
     assert.ok(!omarchyScreenVerb(call(command)), command);
 });
 
@@ -208,14 +252,9 @@ test("--foreground and its abbreviations count next to shell separators and quot
     "omarchy agent computer windows\t--foreground", "omarchy agent computer windows --foreground=1;"])
     assert.ok(omarchyScreenVerb(call(command)), command);
   for (const command of ["omarchy agent computer windows --own;echo", "omarchy agent computer controls --find x|cat"])
+    assert.ok(omarchyScreenVerb(call(command)), command);   // #251: computer verbs count on their own
+  for (const command of ["omarchy agent browser read;echo", "omarchy agent browser open x|cat"])
     assert.ok(!omarchyScreenVerb(call(command)), command);
-});
-
-test("adb, wrapped phone actions and shell spellings need a click", () => {
-  for (const command of ["adb shell input tap 1 1", "/opt/bin/adb devices", ["adb", "version"],
-    "/bin/omarchy phone tap 1 2", "env /bin/omarchy-phone press ok", 'om""archy phone tap',
-    "om${X}archy-phone press", "om${X:-archy} phone type hi"])
-    assert.ok(isClickOnly(call(command)), JSON.stringify(command));
 });
 
 test("an omarchy-phone-<verb> command called directly follows the same phone rule", () => {
@@ -238,3 +277,16 @@ test("an expansion or interpreter that builds the phone command fails closed; fl
   for (const command of ["omarchy theme set nord", "omarchy-theme-set nord", "ls ~/phone-backups", "omarchy phone open Maps", "omarchy phone scroll down list"])
     assert.ok(!isClickOnly(call(command)), command);
 });
+
+// Review F2: a launcher name the parse cannot read as a browser call or `ask` fails closed: refused, no card.
+const F2_SLIPS = ["x=computer; omarchy agent $x windows --foreground", "omarchy agent computer\\\nwindows",
+  "omarchy agent c* windows", "omarchy-agent-c* windows", "omarchy agent comp?ter windows", "omarchy agent {computer,} windows",
+  "omarchy $(echo agent) computer windows", "omarchy agent browser open x; omarchy agent c* windows"];
+test("review F2: an Omarchy launcher the parse cannot read is refused, not carded", () => {
+  for (const command of F2_SLIPS) assert.ok(omarchyScreenVerb(call(command)), JSON.stringify(command));
+  for (const command of ["omarchy agent browser open https://example.com", "omarchy-agent-browser screenshot",
+    "python -m omarchy_computer.browser read", "omarchy agent computer ask x", "omarchy agent computer --json ask x",
+    'omarchy agent browser open "$URL"', "omarchy theme set \"$t\"", "echo omarchy agent-free"])
+    assert.ok(!omarchyScreenVerb(call(command)), command);
+});
+

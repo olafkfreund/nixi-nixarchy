@@ -8,7 +8,8 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { makeFakeOmarchy, STDERR_SENTINEL } from "./testing/fake-omarchy.js";
-import { childTimeoutMs } from "./omarchy-mcp.js";
+import { childTimeoutMs, scopeOf } from "./omarchy-mcp.js";
+import { createServer } from "node:net";
 
 const adapter = join(dirname(fileURLToPath(import.meta.url)), "omarchy-mcp.js");
 
@@ -45,11 +46,13 @@ function start({ desktopAgents = ["omarchy"], absentKey = false, settings = true
     child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
   });
   const notify = (method, params) => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n");
-  const call = (name, args = {}) => request("tools/call", { name, arguments: args });
-  const runs = () => existsSync(log)
+  const call = (name, args = {}, meta) => request("tools/call", { name, arguments: args, ...(meta ? { _meta: meta } : {}) });
+  const lines = () => existsSync(log)
     ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
+  // Run lines; the fake's event lines (#251: ready, start, sigint, released, ...) carry "event".
+  const runs = () => lines().filter(line => !line.event);
   const stop = () => { child.kill(); rmSync(home, { recursive: true, force: true }); };
-  return { child, home, runtime, path, settingsFile, request, notify, call, runs, stop, next: () => next };
+  return { child, home, runtime, path, settingsFile, request, notify, call, runs, lines, stop, next: () => next };
 }
 
 const text = result => result.result.content.filter(c => c.type === "text").map(c => c.text).join("\n");
@@ -88,11 +91,28 @@ test("initialize names both desktop agents' roles; tools/list is exactly the opt
       agent_browser_screenshot: { required: [], props: ["full", "jpeg"] },
       agent_browser_dialog: { required: ["action"], props: ["action", "text", "confirm"] },
       agent_browser_download: { required: ["target"], props: ["target", "confirm"] },
+      // #251: the desktop tools, behind Nixi's grants.
+      agent_desktop_windows: { required: [], props: ["foreground"] },
+      agent_desktop_controls: { required: [], props: ["window", "find", "role", "limit", "foreground"] },
+      agent_desktop_read: { required: [], props: ["window", "limit", "foreground"] },
+      agent_desktop_press: { required: ["control"], props: ["control", "window", "role", "text", "enter", "confirm", "foreground"] },
+      agent_desktop_type: { required: ["text"], props: ["text", "window", "foreground"] },
+      agent_desktop_key: { required: ["keys"], props: ["keys", "window", "confirm", "foreground"] },
+      agent_desktop_screenshot: { required: [], props: ["window", "jpeg", "foreground"] },
+      agent_desktop_launch: { required: ["app_id"], props: ["app_id", "foreground"] },
+      agent_desktop_borrow: { required: ["reason"], props: ["reason", "timeout"] },
+      agent_desktop_show: { required: [], props: [] },
+      agent_desktop_hide: { required: [], props: [] },
+      agent_desktop_click: { required: ["x", "y"], props: ["x", "y", "button", "double", "foreground"] },
+      agent_desktop_move: { required: ["x", "y"], props: ["x", "y", "foreground"] },
+      agent_desktop_scroll: { required: ["notches"], props: ["notches", "x", "y", "horizontal", "foreground"] },
+      agent_desktop_drag: { required: ["x1", "y1", "x2", "y2"], props: ["x1", "y1", "x2", "y2", "button", "steps", "foreground"] },
     });
     for (const tool of tools) {
       assert.equal(tool.inputSchema.type, "object", tool.name);
       assert.equal(tool.inputSchema.additionalProperties, false, `${tool.name} is closed`);
-      assert.ok(!("foreground" in (tool.inputSchema.properties ?? {})), `${tool.name} has no foreground`);
+      if (tool.name === "agent_desktop_ask" || tool.name.startsWith("agent_browser_"))
+        assert.ok(!("foreground" in (tool.inputSchema.properties ?? {})), `${tool.name} has no foreground`);
       assert.ok(tool.description, tool.name);
     }
     const byName = Object.fromEntries(tools.map(t => [t.name, t.inputSchema.properties]));
@@ -100,10 +120,11 @@ test("initialize names both desktop agents' roles; tools/list is exactly the opt
     assert.deepEqual(byName.agent_browser_scroll.notches.minimum, -100);
     assert.deepEqual(byName.agent_browser_dialog.action.enum, ["accept", "dismiss"]);
     assert.equal(byName.agent_browser_key.keys.maxItems, 16);
-    // Only ask on the desktop until A4.
-    assert.deepEqual(tools.map(t => t.name).filter(n => n.startsWith("agent_desktop_")), ["agent_desktop_ask"]);
-    for (const verb of ["borrow", "show", "hide", "watch", "sequence", "click_at", "click-at"])
+    // Never exposed (#251): watch, sequence, click-at, and no caller --out or crop anywhere.
+    for (const verb of ["watch", "sequence", "click_at", "click-at"])
       assert.ok(!tools.some(t => t.name.includes(verb)), verb);
+    for (const tool of tools) for (const prop of ["out", "crop", "region", "monitor", "command"])
+      assert.ok(!(prop in (tool.inputSchema.properties ?? {})), `${tool.name} has no ${prop}`);
 
     for (const [name, args] of [
       ["agent_browser_controls", { limit: 2.5 }], ["agent_browser_controls", { limit: "3" }],
@@ -151,7 +172,8 @@ test("successful calls run the exact launcher, argv, stdin and OMARCHY_PATH", as
       assert.deepEqual(JSON.parse(text(response)), { ok: true, verb: argv[0] }, name);
       const runs = a.runs();
       assert.equal(runs.length, before + 1, name);
-      assert.deepEqual(runs.at(-1), { exe, argv, stdin, OMARCHY_PATH: a.path, pid: runs.at(-1).pid }, name);
+      const { exe: ranExe, argv: ranArgv, stdin: ranStdin, OMARCHY_PATH } = runs.at(-1);
+      assert.deepEqual({ exe: ranExe, argv: ranArgv, stdin: ranStdin, OMARCHY_PATH }, { exe, argv, stdin, OMARCHY_PATH: a.path }, name);
     }
 
     // Screenshots: --out= inside the 0700 dir, an image block back, the file gone afterwards.
@@ -174,11 +196,20 @@ test("successful calls run the exact launcher, argv, stdin and OMARCHY_PATH", as
   } finally { a.stop(); }
 });
 
-test("O5: no foreground, no desktop verb but ask, no caller dashes, no unsafe URLs; the launcher never runs", async () => {
+test("no socket: every scoped desktop tool is refused; no foreground on ask or the browser; the launcher never runs", async () => {
   const a = start();
   try {
     const { tools } = (await a.request("tools/list")).result;
-    for (const tool of tools) {
+    // #251: with no grant socket, the desktop tools behind a grant are refused before any launcher runs.
+    for (const [name, args] of [["agent_desktop_windows", {}], ["agent_desktop_read", { window: "w" }],
+      ["agent_desktop_press", { control: "OK", window: "w" }], ["agent_desktop_launch", { app_id: "a.desktop" }],
+      ["agent_desktop_move", { x: 1, y: 1 }], ["agent_desktop_borrow", { reason: "x" }], ["agent_desktop_show", {}]]) {
+      const response = await a.call(name, args);
+      assert.equal(response.result.isError, true, name);
+      assert.match(text(response), /grant/i, name);
+    }
+    assert.deepEqual(a.runs(), [], "no scoped call ran the launcher");
+    for (const tool of tools.filter(t => t.name === "agent_desktop_ask" || t.name.startsWith("agent_browser_"))) {
       const args = Object.fromEntries((tool.inputSchema.required ?? []).map(key => [key,
         { message: "hi", url: "example.com", target: "x", text: "x", keys: ["a"], notches: 1, n: 1, action: "accept" }[key]]));
       for (const extra of [{ foreground: true }, { bogus: 1 }]) {
@@ -190,8 +221,7 @@ test("O5: no foreground, no desktop verb but ask, no caller dashes, no unsafe UR
       ["agent_desktop_ask", { message: "--foreground" }], ["agent_browser_press", { target: "-x" }],
       ["agent_browser_key", { keys: ["--foreground"] }], ["agent_browser_download", { target: "--folder=/tmp" }],
     ]) assert.equal((await a.call(name, args)).result.isError, true, `${name} ${JSON.stringify(args)}`);
-    for (const verb of ["windows", "launch", "controls", "read", "press", "type", "key", "screenshot", "click",
-      "move", "scroll", "drag", "borrow", "show", "hide", "watch", "sequence"]) {
+    for (const verb of ["watch", "sequence", "click_at", "click-at"]) {
       const response = await a.call(`agent_desktop_${verb}`, {});
       assert.equal(response.error?.code, -32602, verb);
       assert.match(response.error.message, /unknown tool/i, verb);
@@ -334,4 +364,149 @@ test("imported from a stdin module, the adapter neither serves nor throws (r2 F4
   assert.equal(run.stderr, "");
   assert.equal(run.stdout.trim(), "60000");
   assert.equal(run.status, 0);
+});
+
+// ---- #251: scopes and the proxy to the bridge's grant socket.
+test("scopeOf: null for ask and the browser; foreground for foreground and the pointer tools; agent-desktop otherwise", async () => {
+  const a = start();
+  try {
+    const { tools } = (await a.request("tools/list")).result;
+    const pointer = ["borrow", "show", "hide", "click", "move", "scroll", "drag"].map(v => `agent_desktop_${v}`);
+    for (const { name, inputSchema } of tools) {
+      const expected = name === "agent_desktop_ask" || name.startsWith("agent_browser_") ? null
+        : pointer.includes(name) ? "foreground" : "agent-desktop";
+      assert.equal(scopeOf(name, {}), expected, name);
+      if ("foreground" in (inputSchema.properties ?? {})) assert.equal(scopeOf(name, { foreground: true }), "foreground", name);
+      assert.equal(scopeOf(name, { foreground: false }), expected, `${name} foreground false`);
+    }
+  } finally { a.stop(); }
+});
+
+// A test grant socket: records lines, answers run with a canned result unless told to hold.
+async function grantServer(home, { hold = false } = {}) {
+  const path = join(home, "g.sock");
+  const lines = [];
+  const sockets = new Set();
+  const server = createServer(socket => {
+    sockets.add(socket);
+    createInterface({ input: socket }).on("line", line => {
+      const message = JSON.parse(line);
+      lines.push(message);
+      if (message.op === "hello") socket.write(JSON.stringify({ op: "welcome" }) + "\n");
+      if (message.op === "run" && !hold)
+        socket.write(JSON.stringify({ op: "result", call: message.call, content: [{ type: "text", text: "from the bridge" }] }) + "\n");
+    });
+    socket.on("error", () => {});
+  });
+  await new Promise(resolve => server.listen(path, resolve));
+  const until = async (predicate, label) => {
+    for (let i = 0; i < 200; i++) { if (predicate()) return; await new Promise(r => setTimeout(r, 20)); }
+    throw new Error(`timed out waiting for ${label}`);
+  };
+  return { path, lines, until, close: () => { for (const s of sockets) s.destroy(); server.close(); } };
+}
+const socketEnv = path => ({ NIXI_GRANT_SOCKET: path, NIXI_GRANT_TOKEN: "tok-251" });
+const meta = id => ({ "claudecode/toolUseId": id });
+
+test("socket mode: hello is sent at startup, with no call made", async () => {
+  const home = mkdtempSync(join(tmpdir(), "nixi-omarchy-sock-"));
+  const g = await grantServer(home);
+  const a = start({ env: socketEnv(g.path) });
+  try {
+    await g.until(() => g.lines.some(l => l.op === "hello"), "hello");
+    assert.deepEqual(g.lines[0], { op: "hello", token: "tok-251" });
+  } finally { a.stop(); g.close(); rmSync(home, { recursive: true, force: true }); }
+});
+
+test("socket mode: every call is sent as run with its toolUseId, and the adapter never runs a launcher", async () => {
+  const home = mkdtempSync(join(tmpdir(), "nixi-omarchy-sock-"));
+  const g = await grantServer(home);
+  const a = start({ env: socketEnv(g.path) });
+  try {
+    await g.until(() => g.lines.some(l => l.op === "hello"), "hello");
+    for (const [name, args] of [["agent_browser_back", {}], ["agent_desktop_ask", { message: "hi" }],
+      ["agent_desktop_windows", { foreground: true }]]) {
+      const response = await a.call(name, args, meta(`toolu_${name}`));
+      assert.equal(response.result.isError, undefined, name);
+      assert.equal(text(response), "from the bridge");
+      const run = g.lines.filter(l => l.op === "run").at(-1);
+      assert.deepEqual({ ...run, call: undefined }, { op: "run", call: undefined, toolUseId: `toolu_${name}`, tool: name, args });
+    }
+    assert.deepEqual(a.runs(), [], "the adapter spawned nothing");
+  } finally { a.stop(); g.close(); rmSync(home, { recursive: true, force: true }); }
+});
+
+test("socket mode: refused without a toolUseId, with no bridge listening, and with only one grant variable", async () => {
+  const home = mkdtempSync(join(tmpdir(), "nixi-omarchy-sock-"));
+  const g = await grantServer(home);
+  const a = start({ env: socketEnv(g.path) });
+  try {
+    await g.until(() => g.lines.some(l => l.op === "hello"), "hello");
+    for (const m of [undefined, {}, { "claudecode/toolUseId": 7 }]) {
+      const response = await a.call("agent_browser_back", {}, m);
+      assert.equal(response.result.isError, true, JSON.stringify(m));
+      assert.match(text(response), /toolUseId|tie/i);
+    }
+    assert.equal(g.lines.filter(l => l.op === "run").length, 0);
+  } finally { a.stop(); g.close(); }
+  const missing = start({ env: socketEnv(join(home, "nobody.sock")) });
+  try {
+    const response = await missing.call("agent_browser_back", {}, meta("t1"));
+    assert.equal(response.result.isError, true);
+    assert.match(text(response), /bridge/i);
+    assert.deepEqual(missing.runs(), []);
+  } finally { missing.stop(); }
+  for (const env of [{ NIXI_GRANT_SOCKET: join(home, "g.sock") }, { NIXI_GRANT_TOKEN: "tok" }]) {
+    const half = start({ env });
+    try {
+      const response = await half.call("agent_browser_back", {}, meta("t1"));
+      assert.equal(response.result.isError, true, JSON.stringify(env));
+      assert.deepEqual(half.runs(), [], JSON.stringify(env));
+    } finally { half.stop(); }
+  }
+  rmSync(home, { recursive: true, force: true });
+});
+
+test("socket mode: notifications/cancelled sends cancel; a closed socket finishes pending calls; stdin close exits", async () => {
+  const home = mkdtempSync(join(tmpdir(), "nixi-omarchy-sock-"));
+  const g = await grantServer(home, { hold: true });
+  const a = start({ env: socketEnv(g.path) });
+  try {
+    await g.until(() => g.lines.some(l => l.op === "hello"), "hello");
+    const id = a.next();
+    const pending = a.call("agent_browser_read", {}, meta("t1"));
+    await g.until(() => g.lines.some(l => l.op === "run"), "run");
+    a.notify("notifications/cancelled", { requestId: id, reason: "test" });
+    await g.until(() => g.lines.some(l => l.op === "cancel"), "cancel");
+    assert.equal(g.lines.find(l => l.op === "cancel").call, g.lines.find(l => l.op === "run").call);
+    const second = a.call("agent_browser_read", {}, meta("t2"));
+    await g.until(() => g.lines.filter(l => l.op === "run").length === 2, "second run");
+    g.close();
+    const response = await second;
+    assert.equal(response.result.isError, true);
+    assert.match(text(response), /bridge went away/);
+    pending.catch(() => {});
+    const exited = new Promise(resolve => a.child.on("exit", resolve));
+    a.child.stdin.end();
+    assert.equal(await Promise.race([exited.then(() => "exited"), new Promise(r => setTimeout(() => r("hung"), 3000))]), "exited");
+  } finally { a.stop(); rmSync(home, { recursive: true, force: true }); }
+});
+
+test("no socket: a cancelled browser child gets one SIGINT, then is released, even when stdin close follows", async () => {
+  const a = start({ env: { NIXI_FAKE_OMARCHY_SLEEP_MS: "30000", NIXI_FAKE_OMARCHY_SLOW_INT_MS: "200" } });
+  try {
+    const id = a.next();
+    a.call("agent_browser_read", {}).catch(() => {});
+    let run;
+    for (let i = 0; i < 100 && !(run = a.runs()[0]); i++) await new Promise(r => setTimeout(r, 50));
+    for (let i = 0; i < 100 && !a.lines().some(l => l.event === "ready"); i++) await new Promise(r => setTimeout(r, 20));
+    a.notify("notifications/cancelled", { requestId: id, reason: "test" });
+    a.child.stdin.end();
+    await new Promise(resolve => a.child.on("exit", resolve));
+    for (let i = 0; i < 50 && !a.lines().some(l => l.event === "released"); i++) await new Promise(r => setTimeout(r, 20));
+    const events = a.lines().filter(l => l.pid === run.pid && l.event).map(l => l.event);
+    assert.deepEqual(events.filter(e => e === "sigint"), ["sigint"]);
+    assert.ok(events.includes("released"));
+    assert.ok(!events.includes("landed"));
+  } finally { a.stop(); }
 });

@@ -116,9 +116,15 @@ function readings(toolCall) {
   const defaults = plain.replace(/\$\{[^}:]*:?[-=+?]([^}]*)\}/g, "$1");
   return [command, defaults, plain.replace(/\$\{[^}]*\}/g, "").replace(/\$/g, "")].map((text) => text.replace(/\s+/g, " "));
 }
-const OMARCHY_AGENT = /omarchy agent (?:computer|browser)|omarchy-agent-|omarchy_computer/i;
-// The launcher, any options before the verb, then the verb.
-const OMARCHY_VERB = /(?:omarchy agent (?:computer|browser)|omarchy-agent-(?:computer|browser)|omarchy_computer)(?: --?[^\s]+)* ([\w-]+)/i;
+// Any spelling that may name a launcher (review F2): `omarchy agent <anything>`, `omarchy-agent-…`, the Python module,
+// or a bare `omarchy` whose first argument is computed (`omarchy $(echo agent) computer`).
+const OMARCHY_MENTION = /omarchy agent (?=\S)|omarchy-agent-|omarchy_computer|(?<![\w.-])omarchy (?=\S*[$`{}*?\[\\(])/gi;
+const OMARCHY_AGENT = new RegExp(OMARCHY_MENTION.source, "i");
+// What a mention may safely be: a browser launcher (any verb), or the computer launcher's `ask`.
+const OMARCHY_SAFE = /(?:omarchy agent browser|omarchy-agent-browser|omarchy_computer\.browser)(?![\w-])|(?:omarchy agent computer|omarchy-agent-computer|omarchy_computer(?!\.))(?: --?[^\s]+)* ask(?![\w-])/iy;
+// The launcher (group 1, which names its kind), any options before the verb, then the verb (group 2).
+// omarchy_computer.browser is the browser launcher's module, not the computer launcher.
+const OMARCHY_VERB = /(omarchy agent (?:computer|browser)|omarchy-agent-(?:computer|browser)|omarchy_computer(?!\.browser))(?: --?[^\s]+)* ([\w-]+)/i;
 const OMARCHY_VERBS = new Set(["ask", "windows", "launch", "controls", "read", "press", "type", "key", "screenshot",
   "click", "move", "scroll", "drag", "borrow", "show", "hide", "watch", "sequence", "click-at", "open", "back",
   "forward", "reload", "tabs", "quit", "tab", "close", "dialog", "download"]);
@@ -129,25 +135,29 @@ export const isOmarchyAgent = (toolCall) => readings(toolCall).some((text) => OM
 // For the audit line only: the launcher verb, or "other".
 export function omarchyVerb(toolCall) {
   for (const text of readings(toolCall)) {
-    const verb = OMARCHY_VERB.exec(text)?.[1]?.toLowerCase();
+    const verb = OMARCHY_VERB.exec(text)?.[2]?.toLowerCase();
     if (OMARCHY_VERBS.has(verb)) return verb;
   }
   return "other";
 }
 
-// The person's own screen: refused with no card until A4's grant (#251). Every invocation in the command
-// counts, and so does any abbreviation of --foreground, which the launcher's argparse accepts (diff review F1, F2).
-const SCREEN_VERBS = new Set(["borrow", "show", "hide"]);
-const OMARCHY_VERBS_ALL = new RegExp(OMARCHY_VERB.source, "gi");
+// Omarchy's desktop only through Nixi's tools (#251): from the shell, every computer launcher verb but ask is refused
+// with no card, a live grant included. Every invocation in the command counts, and so does any abbreviation of
+// --foreground, which the launcher's argparse accepts (diff review F1, F2). Browser verbs never match.
+// Fail closed (review F2): in every reading, each mention must parse as a browser call or `ask`, or it is refused.
+const unaccounted = (text) => [...text.matchAll(OMARCHY_MENTION)].some((m) => {
+  OMARCHY_SAFE.lastIndex = m.index;
+  return !OMARCHY_SAFE.test(text);
+});
 const foregroundFlag = (word) => /^--[a-z]/i.test(word) && "foreground".startsWith(word.slice(2).split("=")[0].toLowerCase());
 // Words split at whitespace, shell punctuation and quotes, so `--fore;` and `"--fore"` count too (r2).
 export const omarchyScreenVerb = (toolCall) => isOmarchyAgent(toolCall) && readings(toolCall).some((text) =>
-  text.split(/[\s;&|()<>`'"$]+/).some(foregroundFlag) || [...text.matchAll(OMARCHY_VERBS_ALL)].some((m) => SCREEN_VERBS.has(m[1].toLowerCase())));
+  text.split(/[\s;&|()<>`'"$]+/).some(foregroundFlag) || unaccounted(text));
 
 export const isNixiSettings = (toolCall) => readings(toolCall).some((text) => NIXI_SETTINGS.test(text));
 
 export const isClickOnly = (toolCall) => isHerdrWrite(toolCall) || isGogSend(toolCall) || isFlux(toolCall) || isWhatsapp(toolCall)
-  || isPhoneAct(toolCall) || isOmarchyAgent(toolCall) || isNixiSettings(toolCall);
+  || isOmarchyAgent(toolCall) || isNixiSettings(toolCall) || isPhoneAct(toolCall);
 
 const GOG_COMMANDS = [
   "chat messages create", "chat messages post", "chat messages send", "gmail drafts post",

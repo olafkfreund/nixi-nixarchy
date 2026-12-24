@@ -112,6 +112,37 @@ new AgentSideConnection((conn) => ({
     log({ method: "prompt", text, blocks: (params.prompt || []).map((block) => block.type),
       images: images.map((block) => ({ mimeType: block.mimeType,
         sha256: createHash("sha256").update(Buffer.from(block.data, "base64")).digest("hex") })) });
+    // #251 PLEASE_EXIT: the agent dies during the turn, with code 0.
+    if (text.includes("PLEASE_EXIT")) { log({ method: "exit" }); process.exit(0); }
+    // #251 PLEASE_REPORT <json>: tool_call updates only, as given, then the turn ends.
+    if (text.startsWith("PLEASE_REPORT ")) {
+      for (const call of [].concat(JSON.parse(text.slice("PLEASE_REPORT ".length))))
+        await conn.sessionUpdate({ sessionId: params.sessionId, update: { sessionUpdate: "tool_call", status: "pending", ...call } });
+      return { stopReason: "end_turn" };
+    }
+    // #251 PLEASE_TOOL_THEN_HOLD <json>: as PLEASE_TOOL, then the turn stays open until ACP cancel.
+    // PLEASE_TOOL_CANCELLABLE <json>: the permission requests race the cancel; on cancel they stay open.
+    const held = /^PLEASE_TOOL_(THEN_HOLD|CANCELLABLE) (.*)$/s.exec(text);
+    if (held) {
+      const cancelled = new Promise((resolve) => { stopTurn = resolve; });
+      const asked = Promise.all([].concat(JSON.parse(held[2])).map(async (call) => {
+        const { outcome } = await conn.requestPermission({ sessionId: params.sessionId, toolCall: call, options: permissionOptions() });
+        log({ method: "permissionOutcome", toolCallId: call.toolCallId, outcome });
+      }));
+      if (held[1] === "CANCELLABLE") {
+        if (await Promise.race([asked.then(() => false), cancelled.then(() => true)])) {
+          log({ method: "cancelled-tool" });
+          stopTurn = () => {};
+          return { stopReason: "cancelled" };
+        }
+        stopTurn = () => {};
+        return { stopReason: "end_turn" };
+      }
+      await asked;
+      await cancelled;
+      stopTurn = () => {};
+      return { stopReason: "cancelled" };
+    }
     if (text.includes("HOLD_TURN") || text.includes("SETTLED_TURN")) {
       steeringTurnRunning = !text.includes("SETTLED_TURN");
       const cancelled = new Promise((resolve) => { stopTurn = resolve; });

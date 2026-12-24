@@ -356,6 +356,29 @@ function pinnedCases() {
   add("WhatsApp read", "locations", true, { name: "read", locations: [{ path: "~/Downloads/WhatsApp/x" }] });
   add("WhatsApp read", "kind alone", true, { kind: "read", rawInput: { path: "~/Downloads/WhatsApp/x" } });
   for (const [name, command] of senders) add("click only", name, true, command);
+  // #251: admission refuses (pinned "admitted: false"). Inputs: the env grantCard reads, then the state that differs
+  // from an otherwise admitting one, the scope and the call's turn.
+  for (const [name, card] of [["card absent", undefined], ["card 0", "0"], ["card space 1", " 1"], ["card true", "true"]])
+    add("admitDecision", name, false, card === undefined ? {} : { NIXI_GRANT_CARD: card }, {}, "agent-desktop", 1);
+  const on = { NIXI_GRANT_CARD: "1" };
+  for (const [name, state, scope, callTurn] of [
+    ["Guide", { trust: "guide" }, "agent-desktop", 1],
+    ["Omarchy off in memory", { omarchyOn: false }, "agent-desktop", 1],
+    ["Omarchy off on disk", { omarchyOnDisk: false }, "agent-desktop", 1],
+    ["no session", { session: false }, null, 1],
+    ["stale turn", { stoppedThrough: 1 }, null, 1],
+    ["foreground from an ended turn", { turnRunning: false }, "foreground", 1],
+  ]) add("admitDecision", name, false, on, state, scope, callTurn);
+  // #251: the shell's screen verbs stay refused: every computer verb but ask.
+  for (const [name, command] of [["windows --own", "omarchy agent computer windows --own"], ["press", 'omarchy agent computer press "OK"'],
+    ["launch", "omarchy agent computer launch --app-id=x.desktop firefox"], ["borrow", 'omarchy agent computer borrow "x"']])
+    add("omarchyScreenVerb", name, true, command);
+  // Review F2: launcher spellings the verb parse cannot read fail closed.
+  for (const [name, command] of [["variable launcher", "x=computer; omarchy agent $x windows --foreground"],
+    ["line continuation", "omarchy agent computer\\\nwindows"], ["glob", "omarchy agent c* windows"],
+    ["hyphen glob", "omarchy-agent-c* windows"], ["single-char glob", "omarchy agent comp?ter windows"],
+    ["brace list", "omarchy agent {computer,} windows"]])
+    add("omarchyScreenVerb", name, true, command);
   return rows;
 }
 
@@ -546,6 +569,11 @@ export const INVENTORY = [
   "click only / whatsapp mixed case",
   "click only / whatsapp line continuation",
   "click only / whatsapp argv",
+  // #251
+  ...["card absent", "card 0", "card space 1", "card true", "Guide", "Omarchy off in memory", "Omarchy off on disk",
+    "no session", "stale turn", "foreground from an ended turn"].map(name => `admitDecision / ${name}`),
+  ...["windows --own", "press", "launch", "borrow", "variable launcher", "line continuation", "glob", "hyphen glob",
+    "single-char glob", "brace list"].map(name => `omarchyScreenVerb / ${name}`),
   "OpenCode sample / external_directory",
   "OpenCode sample / read",
   "OpenCode sample / edit",

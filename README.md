@@ -119,7 +119,7 @@ when Hyprland starts and binds its keys. It never writes your own `bindings.lua`
 | `keys.toggle` | `SUPER + ALT + H` | Show or hide |
 | `keys.listen` | `SUPER + ALT + SHIFT + S` | Start listening |
 | `keys.pushToTalk` | `CTRL + ALT + SPACE` | Talk while held, send on release |
-| `keys.cancel` | ai-mirror's `killSwitch` when ai-mirror is on, else `SUPER + SHIFT + ESCAPE` | Stop the current turn (never the server). It does not stop an Omarchy call in flight yet (A4, B1). |
+| `keys.cancel` | ai-mirror's `killSwitch` when ai-mirror is on, else `SUPER + SHIFT + ESCAPE` | Stop (never the server). Once the companion supports it, the key runs Nixi's Stop: it turns ai-mirror off, ends Omarchy calls and grants, closes the agent browser and cancels the turn. Until then it stops the turn only. |
 | `keys.sizeUp` / `keys.sizeDown` / `keys.sizeReset` | `SUPER + CTRL + ALT + code:21` / `:20` / `:19` | Companion size |
 | `keys.textUp` / `keys.textDown` / `keys.textReset` | `SUPER + CTRL + ALT + SHIFT + code:21` / `:20` / `:19` | Text size |
 
@@ -302,7 +302,7 @@ staying stuck.
 
 **Desktop agent.** The `desktopAgents` key in `~/.config/omarchy/nixi.json` is a list of enabled desktop agent names (`"ai-mirror"`, `"omarchy"`). A missing key means `ai-mirror` stays on when installed, and a malformed value means off. Only the bridge writes it, and changes apply from the next conversation.
 
-`"omarchy"` is off by default. It is offered only on an Omarchy that ships the agent tools (nixarchy edge today; on main it is inert). Until A4 it gives the agent its own browser and `ask`, nothing that reads or acts on your windows. Switching it off stops it at once, in the running conversation too. If that switch-off could not be saved, the conversation it came from keeps Omarchy off: only the Settings switch or a Nixi restart turns it back on there, not a hand edit of `nixi.json`. The file still says on, though, so other conversations, and a call Claude Code allows without asking, are not stopped until a later save succeeds.
+`"omarchy"` is off by default. It is offered only on an Omarchy that ships the agent tools (nixarchy edge today; on main it is inert). It gives the agent its own browser and `ask`, which need no grant. Reading or acting on your windows needs one of two grants, and only your click on Nixi's card grants one: `agent-desktop` (the agent's own desktop tools) lasts the conversation, and `foreground` (acting on your windows: `--foreground`, the pointer, borrow, show, hide) lasts one turn. Both end after 10 minutes unused, on Stop, on switch-off and at Guide. Until the companion supports the card, nothing is granted, so only the browser and `ask` work. While no grant is held, no agent is controlling your screen through Nixi's tools. Switching it off stops it at once, in the running conversation too. If that switch-off could not be saved, the conversation it came from keeps Omarchy off: only the Settings switch or a Nixi restart turns it back on there, not a hand edit of `nixi.json`. The file still says on, though, so other conversations, and a call Claude Code allows without asking, are not stopped until a later save succeeds.
 
 At Mechanic a shell can still act as you; Stop is guaranteed only for brokered tools.
 

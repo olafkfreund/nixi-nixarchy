@@ -365,6 +365,9 @@ export function trustPolicy(agent, trust, permissionMode, aiMirror = null, enabl
     : [];
   if (omarchy && MCP_CAPABLE_AGENTS.includes(agent) && omarchyEnabled(enabled))
     mcpServers.push({ name: "omarchy", command: omarchy.command, args: omarchy.args,
-      env: [{ name: "NIXI_OMARCHY_AGENT_PATH", value: omarchy.path }] });
+      env: [{ name: "NIXI_OMARCHY_AGENT_PATH", value: omarchy.path },
+        // #251: the grant socket and its session token, only when the bridge serves one.
+        ...(omarchy.grantSocket ? [{ name: "NIXI_GRANT_SOCKET", value: omarchy.grantSocket },
+          { name: "NIXI_GRANT_TOKEN", value: omarchy.grantToken }] : [])] });
   return { modeId, permission: permissionMode === "yolo" ? "yolo" : "ask", mcpServers };
 }
