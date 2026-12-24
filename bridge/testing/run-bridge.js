@@ -84,7 +84,8 @@ exit 0
     XDG_RUNTIME_DIR: runtime,
   };
   if (!env.XDG_RUNTIME_DIR.startsWith(home + "/")) throw new Error("runBridge: XDG_RUNTIME_DIR is not under the temp HOME");
-  const child = spawn(process.execPath, [bridge], { env, stdio: ["pipe", "pipe", "pipe"] });
+  // options.script (#195): a copy of bridge.js built by copyWith for a red; the real one otherwise.
+  const child = spawn(process.execPath, [options.script ?? bridge], { env, stdio: ["pipe", "pipe", "pipe"] });
   // options.early: [{ after: ms, message }] written that long after spawn, before ready.
   for (const { after, message } of options.early || [])
     setTimeout(() => child.stdin.write(JSON.stringify(message) + "\n"), after);

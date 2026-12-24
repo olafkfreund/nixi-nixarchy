@@ -249,7 +249,8 @@ export function createSignin({ runner, desk, broker, emit, admit, bindTurn, capa
   // show, and only on exit 0 for this same sign-in enters lent and emits signin_lent.
   function go(id) {
     const mine = record;
-    if (!mine || state !== "waiting" || typeof id !== "string" || id !== mine.id) return { ok: false, message: "No sign-in is waiting for that" }; // guard:signin-id
+    const named = typeof id === "string" && id === mine?.id; // guard:signin-id: only this sign-in's own id
+    if (!mine || state !== "waiting" || !named) return { ok: false, message: "No sign-in is waiting for that" };
     if (mine.lease) return { ok: false, message: "Already showing" };
     mine.lease = true;
     const gen = mine.gen;

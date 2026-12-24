@@ -1263,3 +1263,40 @@ test("red: a classifier that says 'signed in' for any non-empty read fails the t
     assert.equal(await (await handBack(t, { ...options, mod: copy })).outcome(), "signed in", `${name}: red`);
   }
 });
+
+// ---- Step 12: signin_go only with the waiting sign-in's own id.
+// bad: the ids to try, in order (a copy that takes one mints the lease, so each red tries one).
+async function goWith(t, mod, bad = ["unknown", "old", "grant request id", "number", "missing"]) {
+  const s = setup(t, mod ? { mod } : {});
+  const a = await openSignin(s, "cA");
+  s.runner.cancel(conn(), "cA");
+  await a.result;
+  s.out("windows", [listing(FIREFOX)]);
+  const b = signinCall(s, "cB");
+  await waitFor(() => requests(s).length === 2, "B's card");
+  const bId = requests(s)[1].id;
+  const tries = {};
+  const ids = { unknown: "s99", old: a.id, "grant request id": "1f0e9c2a-grant", number: 2, missing: undefined };
+  for (const name of bad) tries[name] = s.signin.go(ids[name]).ok;
+  const shows = () => s.runs().filter(r => r.argv[0] === "show").length;
+  await sleep(300);
+  tries.showsAfterBad = shows();
+  if (!Object.values(tries).includes(true)) {
+    tries.own = s.signin.go(bId).ok;
+    tries.used = s.signin.go(bId).ok;
+  }
+  s.runner.cancel(conn(), "cB");
+  await b;
+  return tries;
+}
+
+test("signin_go with an unknown, old, foreign (a grant request's) or already-used id is refused and shows nothing (red: guard:signin-id to true)", async t => {
+  assert.deepEqual(await goWith(t), { unknown: false, old: false, "grant request id": false, number: false, missing: false, showsAfterBad: 0,
+    own: true, used: false });
+  const copy = await copyWith(t, "signin.js", "// guard:signin-id", 'typeof id === "string" && id === mine?.id', "true");
+  for (const name of ["old", "grant request id"]) {
+    const red = await goWith(t, copy, [name]);
+    assert.equal(red[name], true, `red: the ${name} is taken`);
+    assert.ok(red.showsAfterBad > 0, `red: ${name}: a show runs`);
+  }
+});

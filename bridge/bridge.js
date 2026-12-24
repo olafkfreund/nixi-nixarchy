@@ -974,7 +974,7 @@ async function startGrantSocket() {
   try {
     grantServer = await serveBroker(process.env.XDG_RUNTIME_DIR, {
       token,
-      onRun: (conn, message) => runner.run(conn, message),
+      onRun: (conn, message) => runner.run(conn, message), // guard:socket-run: only ever the model's tool under scopeOf
       onCancel: (conn, call) => runner.cancel(conn, call),
       onClose: conn => runner.closeConn(conn),
     });

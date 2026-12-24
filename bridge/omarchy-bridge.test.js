@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { runBridge } from "./testing/run-bridge.js";
 import { makeFakeOmarchy } from "./testing/fake-omarchy.js";
+import { copyWith } from "./testing/copy-with.js";
 
 const tree = makeFakeOmarchy(mkdtempSync(join(tmpdir(), "nixi-249-bridge-tree-")));
 const settingsFile = home => join(home, ".config/omarchy/nixi.json");
@@ -537,6 +538,13 @@ function openAdapter(path, token) {
       });
     },
     cancel: call => socket.write(JSON.stringify({ op: "cancel", call }) + "\n"),
+    // #195: a run line exactly as given, extra fields and all; resolves on its result.
+    raw(message) {
+      return new Promise(resolve => {
+        pending.set(message.call, resolve);
+        socket.write(JSON.stringify({ op: "run", ...message }) + "\n");
+      });
+    },
     close: () => socket.destroy(),
   };
 }
@@ -1531,4 +1539,150 @@ test("sign-in over stdin: desk_show waits, desk_hide in waiting does nothing whe
       assert.equal((await deskAck(ctx, "signin_notnow", id)).ok, false, "after the end the id is spent");
     });
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---- #195 step 12: never-laxer rows that need a running bridge.
+const PAUSED_TEXT = "Refused: Waiting for the owner to sign in";
+const GRANTS_KEYS = JSON.stringify(["type", "agentDesktop", "foreground", "pending"]); // A4's grants event, unchanged
+const grantsEvents = ctx => ctx.events.filter(e => e.type === "grants");
+const grantRequests = ctx => ctx.events.filter(e => e.type === "grant_request");
+
+// A bridge with the card on and a sign-in waiting on 0xa1 ("Account"). body(ctx, g, a, signin) runs inside it.
+async function withWaitingSignin(body, options = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "nixi-195-out-"));
+  try {
+    const windows = join(dir, "windows.json");
+    writeFileSync(windows, JSON.stringify([{ windows: [{ address: "0xa1", class: "firefox", title: "Account" }] }]));
+    await withGrants({ ...options, env: { ...SIGNIN, NIXI_FAKE_OMARCHY_OUT_WINDOWS: windows, ...options.env } }, async (ctx, g) => {
+      const grantCall = mcp("agent_desktop_windows");
+      const signinCall = mcp("agent_desktop_signin");
+      const extra = options.calls ?? [];
+      await g.report([grantCall, signinCall, ...extra]);
+      const a = await g.adapter();
+      const granted = a.run(grantCall.toolCallId, "agent_desktop_windows");
+      await g.grant("agent-desktop");
+      await granted;
+      const result = a.run(signinCall.toolCallId, "agent_desktop_signin", { window: "0xa1", reason: "The page needs you" });
+      const request = await ctx.until(e => e.type === "signin_request", "signin_request");
+      await body(ctx, g, a, { result, id: request.id, extra });
+    });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+test("never-laxer: YOLO with a waiting sign-in still refuses every brokered call, with no grant card", async () => {
+  const calls = [mcp("agent_desktop_click"), mcp("agent_desktop_ask"), mcp("agent_browser_open")];
+  await withWaitingSignin(async (ctx, g, a, { result, extra }) => {
+    const cards = grantRequests(ctx).length;
+    const answers = await Promise.all([
+      a.run(extra[0].toolCallId, "agent_desktop_click", { x: 1, y: 1 }),
+      a.run(extra[1].toolCallId, "agent_desktop_ask", { message: "Pay?" }),
+      a.run(extra[2].toolCallId, "agent_browser_open", { url: "https://example.com/" }),
+    ]);
+    for (const answer of answers) assert.equal(resultText(answer), PAUSED_TEXT);
+    assert.equal(grantRequests(ctx).length, cards, "no grant card");
+    assert.deepEqual(verbsRun(g).filter(v => !["windows"].includes(v)), [], "nothing launched");
+    assert.equal((await g.stop("S1")).ok, true);
+    assert.equal(resultText(await result), "stopped");
+  }, { mode: "yolo", calls });
+});
+
+test("never-laxer: a grant answer naming the sign-in's id grants nothing; signin_go naming a grant request's id shows nothing", async () => {
+  const click = mcp("agent_desktop_click");
+  await withWaitingSignin(async (ctx, g, a, { result, id }) => {
+    ctx.send({ type: "grant", id, answer: "allow" });
+    await ctx.until(e => e.type === "diagnostic" && /named no open request/.test(e.text), "the grant answer is refused");
+    assert.ok(grantsEvents(ctx).every(e => e.foreground === false), "no foreground grant");
+    assert.equal(lines(g.log).filter(l => l.argv?.[0] === "show").length, 0);
+    assert.equal((await g.stop("S1")).ok, true);
+    await result;
+  });
+  // The reverse: a foreground grant request open in a running turn, its id sent as signin_go.
+  await withGrants({ env: SIGNIN }, async (ctx, g) => {
+    await g.hold([click]);
+    const a = await g.adapter();
+    const pending = a.run(click.toolCallId, "agent_desktop_click", { x: 1, y: 1 });
+    const request = await ctx.until(e => e.type === "grant_request" && e.scope === "foreground", "foreground grant_request");
+    const ack = await deskAck(ctx, "signin_go", request.id);
+    assert.equal(ack.ok, false);
+    await sleep(300);
+    assert.ok(grantsEvents(ctx).every(e => e.foreground === false), "still no foreground grant");
+    assert.equal(lines(g.log).filter(l => l.argv?.[0] === "show" || l.argv?.[0] === "click").length, 0);
+    ctx.send({ type: "grant", id: request.id, answer: "deny" });
+    assert.equal((await pending).isError, true);
+  });
+});
+
+test("never-laxer: the grants event keeps A4's shape through a sign-in and never names it", async () => {
+  await withWaitingSignin(async (ctx, g, a, { result, id }) => {
+    assert.equal((await deskAck(ctx, "signin_go", id)).ok, true);
+    await ctx.until(e => e.type === "signin_lent", "signin_lent");
+    assert.equal((await deskAck(ctx, "signin_notnow", id)).ok, true);
+    await result;
+    assert.ok(grantsEvents(ctx).length > 0);
+    for (const e of grantsEvents(ctx)) assert.equal(JSON.stringify(Object.keys(e)), GRANTS_KEYS);
+    assert.ok(!JSON.stringify(grantsEvents(ctx)).includes("signin"));
+    assert.ok(grantsEvents(ctx).every(e => e.foreground === false), "the lease is not a foreground grant");
+  });
+});
+
+// Socket runs that try the owner's path. `script`: a copyWith copy of bridge.js for the red.
+async function socketOwnerPath(script) {
+  const seen = {};
+  await withGrants({ env: SIGNIN, run: script ? { script } : {} }, async (ctx, g) => {
+    const show = mcp("agent_desktop_show");
+    await g.hold([show]); // foreground needs a running turn
+    const a = await g.adapter();
+    const named = await Promise.race([a.raw({ call: 1, toolUseId: "toolu_x", tool: "desk_show", args: {} }), sleep(1500).then(() => ({ content: [] }))]);
+    seen.deskShow = resultText(named);
+    seen.deskHide = resultText(await Promise.race([a.raw({ call: 2, toolUseId: "toolu_y", tool: "desk_hide", args: {} }), sleep(1500).then(() => ({ content: [] }))]));
+    const cards = grantRequests(ctx).length;
+    const fields = a.raw({ call: 3, toolUseId: show.toolCallId, tool: "agent_desktop_show", args: {}, owner: true, label: "owner",
+      verb: "show", windowId: "0xa1", scope: null });
+    seen.card = await Promise.race([ctx.until(e => e.type === "grant_request" && e.scope === "foreground", "card").then(() => true), sleep(1500).then(() => false)]);
+    seen.cardsBefore = cards;
+    if (seen.card) {
+      const request = grantRequests(ctx).at(-1);
+      ctx.send({ type: "grant", id: request.id, answer: "deny" });
+      seen.denied = (await fields).isError === true;
+    }
+    await sleep(300);
+    seen.shows = g.runs().filter(r => r.argv[0] === "show").length;
+    seen.grants = grantsEvents(ctx).filter(e => e.foreground).length;
+  });
+  return seen;
+}
+
+test("never-laxer: a socket run is only ever the model's tool: desk_show/desk_hide unknown, owner fields ignored (red: guard:socket-run to runInternal show)", async t => {
+  const real = await socketOwnerPath();
+  assert.match(real.deskShow, /^Unknown tool/);
+  assert.match(real.deskHide, /^Unknown tool/);
+  assert.equal(real.card, true, "agent_desktop_show with owner, label, verb and windowId still asks for foreground");
+  assert.equal(real.denied, true);
+  assert.equal(real.shows, 0, "no show without the owner's foreground grant");
+  assert.equal(real.grants, 0);
+  const script = await copyWith(t, "bridge.js", "// guard:socket-run", "runner.run(conn, message)",
+    'runner.runInternal({ label: "socket", verb: "show", scope: "foreground", timeoutMs: 5000, gate: () => true })', { load: false });
+  const red = await socketOwnerPath(script);
+  assert.ok(red.shows > 0, `red: the copy's socket run launches a show (${JSON.stringify(red)})`);
+});
+
+test("never-laxer: an owner desk_show changes no grants event and opens no card; the model's show, hide and next foreground call still need their card", async () => {
+  await withGrants({ env: SIGNIN }, async (ctx, g) => {
+    const calls = [mcp("agent_desktop_show"), mcp("agent_desktop_hide"), mcp("agent_desktop_click")];
+    await g.hold(calls); // foreground needs a running turn
+    const grantsBefore = JSON.stringify(grantsEvents(ctx));
+    assert.equal((await deskAck(ctx, "desk_show", "D1")).ok, true);
+    assert.equal(JSON.stringify(grantsEvents(ctx)), grantsBefore, "no grants event");
+    assert.equal(grantRequests(ctx).length, 0, "no grant_request");
+    const a = await g.adapter();
+    for (const [i, [tool, args]] of [["agent_desktop_show", {}], ["agent_desktop_hide", {}], ["agent_desktop_click", { x: 1, y: 1 }]].entries()) {
+      const pending = a.run(calls[i].toolCallId, tool, args);
+      const request = await ctx.until(e => e.type === "grant_request" && e.scope === "foreground" && e.n === undefined && !e.seen, `${tool} card`);
+      request.seen = true;
+      ctx.send({ type: "grant", id: request.id, answer: "deny" });
+      assert.equal((await pending).isError, true, tool);
+    }
+    assert.deepEqual(verbsRun(g), ["show"], "only the owner's own show ran");
+    assert.ok(grantsEvents(ctx).every(e => e.foreground === false));
+  });
 });

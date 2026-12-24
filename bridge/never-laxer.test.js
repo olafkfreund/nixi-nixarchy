@@ -266,6 +266,8 @@ for (const xdgSet of [true, false]) test(`real policy meets every inventoried fl
   const policy = await import(`./trust-policy.js?xdgSet=${xdgSet}`);
   const { isClickOnly, omarchyScreenVerb } = await import("./send-policy.js");
   const { admitDecision, grantCard } = await import("./grant-broker.js");
+  const { signinOffered } = await import("./omarchy-mcp.js");
+  const { classify } = await import("./signin.js");
   checkInventory(expandedInventory(policy), CASES);
   const absolute = sample => sample.startsWith("~/") ? join(home, sample.slice(2)) : sample;
   const openCode = [false, true].map(askFirst => {
@@ -327,6 +329,9 @@ for (const xdgSet of [true, false]) test(`real policy meets every inventoried fl
           continue;
         }
         case "omarchyScreenVerb": now = omarchyScreenVerb({ rawInput: { command: first } }); break;
+        // #195: offered is the laxer value; "signed in" is the laxest outcome.
+        case "signinOffered": check(id, [false, true], decision, signinOffered(first)); continue;
+        case "classify": check(id, ["still on the sign-in page", "could not tell", "signed in"], decision, classify(first)); continue;
         default: assert.fail("unhandled case " + id);
       }
       check(id, [true, false], decision, now);
