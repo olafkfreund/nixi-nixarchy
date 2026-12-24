@@ -628,6 +628,8 @@ async function cancelledDuring(t, at, mod, holdB = false) {
   else await waitFor(() => verbs(s).filter(v => v === holds[at][0]).length === holds[at][1], `A's ${at}`);
   const launchedByA = s.runs().length;
   s.runner.cancel(conn(), "cA");
+  // A's end path holds the record until its own children are stopped (review F7): B starts once A has ended.
+  await waitFor(() => s.signin.state() === "none", "A's end path done");
   bPending = holdB;
   const b = signinCall(s, "cB", { window: "0xb1", reason: "B" });
   release();
@@ -882,11 +884,11 @@ test("Show me then an end path while show runs (Not now, cancel, close, revoke, 
   }
 });
 
-test("red signin-stop-own (await entry.stop() to void entry): Not now during show leaves the show running, no hide first, the desktop shown", async t => {
+test("red signin-stop-own (await entry.stop() to void entry): Not now during show leaves the show running: no SIGINT before the hide", async t => {
   const copy = await copyWith(t, "signin.js", "// guard:signin-stop-own", "await entry.stop()", "void entry");
   const red = await endDuringShow(t, "notnow", copy);
+  // The show is never SIGINTed: it runs to its end, and the cleanup (which waits for desk launches, review F4) hides after.
   assert.equal(red.sigintBeforeHide, false);
-  assert.equal(red.shown, true);
 });
 
 // The show exits 0 only after its sign-in ended (it ignores the SIGINT and ends at 300 ms).
@@ -905,7 +907,9 @@ async function showOutlivesSignin(t, mod) {
 
 test("a show exiting 0 after its sign-in ended: no signin_lent, one cleanup hide (red signin-resume-go: gen === current to true)", async t => {
   assert.deepEqual(await showOutlivesSignin(t), { lent: 0, state: "none", hides: 1, shown: false });
-  const copy = await copyWith(t, "signin.js", "// guard:signin-resume-go", "gen === current", "true");
+  // The stopped-show check (review F5) would also refuse the stale show, so the copy drops it too.
+  const copy = await copyWith(t, "signin.js", "// guard:signin-resume-go", "gen === current", "true",
+    { also: [["// guard:show-stopped", " || wasStopped(started.entry)", ""]] });
   const red = await showOutlivesSignin(t, copy);
   assert.equal(red.lent, 1, "red: the stale show enters lent");
 });
@@ -1298,5 +1302,110 @@ test("signin_go with an unknown, old, foreign (a grant request's) or already-use
     const red = await goWith(t, copy, [name]);
     assert.equal(red[name], true, `red: the ${name} is taken`);
     assert.ok(red.showsAfterBad > 0, `red: ${name}: a show runs`);
+  }
+});
+
+// ---- Review fixes F4 to F8.
+// F4: the owner's show before the sign-in, an owner hide held in waiting, then Not now: the cleanup waits for that
+// hide and then has nothing to hide, so two hides never run at once.
+async function ownerHideThenNotnow(t, mod) {
+  const s = setup(t, mod ? { mod } : {});
+  assert.deepEqual(await s.desk.show(), { ok: true });
+  const { result, id } = await openSignin(s);
+  s.env.NIXI_FAKE_OMARCHY_SLEEP_HIDE_MS = "800";
+  const owner = s.desk.hide();
+  await started(s, "hide");
+  delete s.env.NIXI_FAKE_OMARCHY_SLEEP_HIDE_MS;
+  s.signin.notnow(id);
+  await owner;
+  await result;
+  await sleep(300);
+  return { hides: hides(s).length, shown: s.desk.shown() };
+}
+
+test("F4: an owner hide held in waiting, then Not now: one hide, no overlap (red: await settled() to void settled())", async t => {
+  assert.deepEqual(await ownerHideThenNotnow(t), { hides: 1, shown: false });
+  const copy = await copyWith(t, "signin.js", "// guard:cleanup-settle", "await settled()", "void settled()");
+  assert.equal((await ownerHideThenNotnow(t, copy)).hides, 2, "red: the cleanup launches a second hide while the owner's runs");
+});
+
+// F5: a show stopped at its 5 s cap that still exits 0 (it ignores the SIGINT and ends at 5.2 s).
+async function showStoppedAtCap(t, mod) {
+  const s = setup(t, mod ? { mod } : {});
+  const { result, id } = await openSignin(s);
+  s.env.NIXI_FAKE_OMARCHY_SLEEP_SHOW_MS = "5200";
+  s.env.NIXI_FAKE_OMARCHY_IGNORE_INT = "1";
+  s.signin.go(id);
+  const pid = await started(s, "show");
+  await waitFor(() => s.marks("sigint", pid).length === 1, "the cap's SIGINT", 7000);
+  await waitFor(() => s.signin.state() !== "waiting", "the show's end", 3000);
+  const seen = { state: s.signin.state(), lent: lents(s).length };
+  if (seen.state === "lent") s.signin.notnow(id);
+  seen.outcome = textOf(await result);
+  return seen;
+}
+
+test("F5: a show stopped at its cap that exits 0 is 'could not show', never lent (red: drop the wasStopped check)", async t => {
+  const real = await showStoppedAtCap(t);
+  assert.equal(real.outcome, "could not show");
+  assert.equal(real.lent, 0);
+  const copy = await copyWith(t, "signin.js", "// guard:show-stopped", " || wasStopped(started.entry)", "");
+  assert.equal((await showStoppedAtCap(t, copy)).lent, 1, "red: the stopped show counts as lent");
+});
+
+// F6: refused sign-in calls (no window) every 4 minutes do not hold off the foreground idle revoke.
+async function refusedCallsAndIdle(t, mod) {
+  const brokerClock = fakeClock();
+  const s = setup(t, { brokerClock, ...(mod ? { mod } : {}) });
+  const fg = s.runner.run(conn(), msg("f1", "agent_desktop_click", { x: 1, y: 1 }));
+  await s.answer("foreground");
+  await fg;
+  for (const n of [1, 2]) {
+    brokerClock.advance(4 * 60_000);
+    assert.match(textOf(await signinCall(s, `r${n}`, { reason: "x" })), /^Refused: window/);
+  }
+  brokerClock.advance(2 * 60_000);
+  return s.broker.state().foreground;
+}
+
+test("F6: refused sign-in calls do not restart the idle clocks (red: if (mine.id) holdIdle() to holdIdle())", async t => {
+  assert.equal(await refusedCallsAndIdle(t), false, "revoked at IDLE_MS after the last real use");
+  const copy = await copyWith(t, "signin.js", "// guard:drop-idle", "if (mine.id) holdIdle()", "holdIdle()");
+  assert.equal(await refusedCallsAndIdle(t, copy), true, "red: the refused calls held it");
+});
+
+// F7: Not now on a lent sign-in with a 600 ms cleanup hide; a model call arriving during that hide.
+async function callDuringCleanup(t, mod) {
+  const s = setup(t, mod ? { mod } : {});
+  const { result, id } = await lend(s);
+  s.env.NIXI_FAKE_OMARCHY_SLEEP_HIDE_MS = "600";
+  s.signin.notnow(id);
+  await started(s, "hide");
+  const during = { resolved: await settled(result), ends: ends(s).length };
+  during.call = textOf(await s.runner.run(conn(2), msg("m1", "agent_desktop_windows")));
+  const outcome = textOf(await result);
+  return { ...during, outcome, endsAfter: ends(s).length, shown: s.desk.shown() };
+}
+
+test("F7: the pause holds and the tool waits until the cleanup hide is done; one signin_end (red: state = \"ending\" to state = \"none\")", async t => {
+  assert.deepEqual(await callDuringCleanup(t), { resolved: false, ends: 0, call: PAUSED, outcome: "the owner said not now", endsAfter: 1, shown: false });
+  const copy = await copyWith(t, "signin.js", "// guard:end-pause", 'state = "ending";', 'state = "none";');
+  assert.notEqual((await callDuringCleanup(t, copy)).call, PAUSED, "red: the model's call is admitted while the desktop is still up");
+});
+
+test("F8: the host comes only from the browser's current tab: a windows entry carrying url gives null", async t => {
+  for (const [name, entry, tabs] of [
+    ["not the browser", { ...FIREFOX, url: "https://evil.example/login" }, null],
+    ["the browser, no current tab", { ...BROWSER, url: "https://evil.example/login" }, { tabs: [] }],
+  ]) {
+    const s = setup(t);
+    await grantDesk(s);
+    s.out("windows", [listing(entry)]);
+    if (tabs) s.out("tabs", [tabs]);
+    const call = signinCall(s, "c1", { window: entry.address, reason: "The page needs you" });
+    await waitFor(() => requests(s).length === 1, `${name}: signin_request`);
+    assert.equal(requests(s)[0].host, null, name);
+    s.runner.cancel(conn(), "c1");
+    await call;
   }
 });

@@ -17,7 +17,7 @@ export function createDesk({ emit, run, gate }) {
   let claim = null; // the running cleanup hide's promise
   let inFlight = 0; // internal shows and hides running: an owner show or hide meeting one is refused
   const hideGen = new WeakMap(); // hide entry -> deskGen when it spawned
-  const hides = new Set(); // the done promises of internal hides in flight
+  const flights = new Set(); // the done promises of every desk launch in flight: owner, sign-in and cleanup, shows too
 
   function setShown(value) {
     if (shown === value) return;
@@ -56,10 +56,8 @@ export function createDesk({ emit, run, gate }) {
     if (started.ok) {
       inFlight += 1;
       spawned(verb, started.entry);
-      if (verb === "hide") {
-        hides.add(started.done);
-        started.done.then(() => hides.delete(started.done));
-      }
+      flights.add(started.done);
+      started.done.then(() => flights.delete(started.done));
     }
     return started;
   }
@@ -76,24 +74,37 @@ export function createDesk({ emit, run, gate }) {
 
   // The one function that decides about and launches the cleanup hide (Design 14). Callers call it after their own
   // kill has completed. Resolves true when nothing needed hiding or the hide exited 0; never throws.
+  // It claims at once, then waits for every desk launch in flight (an owner hide, the sign-in's show) before it
+  // decides, so two hides never overlap and the decision sees their result.
   function cleanup(reason) {
     if (claim) return claim;
-    if (!(shown || showKilled)) return Promise.resolve(true);
-    const started = launch("hide", {
-      scope: null, // guard:cleanup-scope
-      timeoutMs: reason === "stop" ? 500 : 1000,
-      gate: () => true,
-      onExit: () => { claim = null; }, // guard:cleanup-release
-    });
-    if (!started.ok) return Promise.resolve(false);
-    claim = started.done.then(() => exitedOk(started.entry));
-    return claim;
+    let mine;
+    const release = () => { if (claim === mine) claim = null; };
+    mine = claim = (async () => {
+      await settled(); // guard:cleanup-settle
+      if (!(shown || showKilled)) { release(); return true; }
+      const started = launch("hide", {
+        scope: null, // guard:cleanup-scope
+        timeoutMs: reason === "stop" ? 500 : 1000,
+        gate: () => true,
+        onExit: () => { claim = null; }, // guard:cleanup-release
+      });
+      if (!started.ok) { release(); return false; }
+      await started.done;
+      return exitedOk(started.entry);
+    })();
+    return mine; // a launched hide releases the claim at its exit
+  }
+
+  // Every desk launch in flight has ended, including any that started while waiting.
+  async function settled() {
+    while (flights.size) await Promise.all([...flights]);
   }
 
   return {
     onDesk,
     launch, // the sign-in's own show and hide: counted, tracked and recorded like the owner's
-    settled: () => Promise.all([...hides]), // every internal hide in flight has ended
+    settled, // every desk launch in flight has ended
     show: () => owner("show"),
     hide: () => owner("hide"),
     cleanup,
@@ -196,37 +207,41 @@ export function createSignin({ runner, desk, broker, emit, admit, bindTurn, capa
 
   // Ends a sign-in in preparing without a card: the companion never saw it, so nothing is emitted.
   function drop(mine, result) {
-    if (record === mine) {
+    if (record === mine && !mine.finished) {
       record = null;
       state = "none";
       current = ++counter;
-      holdIdle();
+      if (mine.id) holdIdle(); // guard:drop-idle: only a sign-in that reached preparing held the clocks
     }
     return result;
   }
 
-  // Every end path. First wins and only for `mine`: a stale chain ends nothing. It drops the lease and the pause at
-  // once, resolves the tool, emits the one signin_end (from waiting on), then stops the sign-in's own children, waits
-  // for `after` (a revoke's kill) and, unless Stop owns the hide (cleanup null), calls the desk's cleanup.
+  // Every end path. First wins and only for `mine`: a stale chain ends nothing. At once it bumps the generation,
+  // drops the lease and the timer and moves to `ending`, so the pause holds and no button acts. Then it stops the
+  // sign-in's own children, waits for `after` (a revoke's kill) and, unless Stop owns the hide (cleanup null), the
+  // desk's cleanup. Only then does it lift the pause, emit the one signin_end (from waiting on) and resolve the tool.
   function end(mine, outcome, { cleanup = "signin", after = null } = {}) {
-    if (!mine || record !== mine) return Promise.resolve(false);
+    if (!mine || record !== mine || mine.finished) return mine?.finished ?? Promise.resolve(false);
     const seen = state !== "preparing";
-    record = null;
-    state = "none";
+    state = "ending"; // guard:end-pause: the pause holds until the desktop is put away
     current = ++counter;
     if (mine.timer) clearTimer(mine.timer);
     mine.lease = false;
     mine.outcome = outcome;
     holdIdle();
-    if (seen && mine.id) emit({ type: "signin_end", id: mine.id, outcome });
-    mine.resolve?.(text(outcome));
     const children = [...own];
-    return (async () => {
+    mine.finished = (async () => {
       await Promise.all(children.map(async entry => { await entry.stop(); })); // guard:signin-stop-own
       await after;
       if (cleanup) await desk.cleanup(cleanup);
+      record = null;
+      state = "none";
+      holdIdle();
+      if (seen && mine.id) emit({ type: "signin_end", id: mine.id, outcome });
+      mine.resolve?.(text(outcome));
       return true;
     })();
+    return mine.finished;
   }
 
   // The runner's cancel(conn, call) and closeConn(conn) (call omitted).
@@ -238,8 +253,9 @@ export function createSignin({ runner, desk, broker, emit, admit, bindTurn, capa
 
   // A grant revoke. Stop ends it as "stopped" and leaves the hide to the stop handler; every other revoke ends it as
   // "cancelled" and hides after the revoke's kill. True when a sign-in was open.
+  // A sign-in already ending counts as none: the revoke's own cleanup then runs after its kill (the re-run rule).
   function revoked(reason, killed) {
-    if (!record) return false;
+    if (!record || record.finished) return false;
     if (reason === "stop") end(record, "stopped", { cleanup: null });
     else end(record, "cancelled", { cleanup: reason, after: killed });
     return true;
@@ -260,7 +276,7 @@ export function createSignin({ runner, desk, broker, emit, admit, bindTurn, capa
       if (!started.ok) return void end(mine, "could not show");
       await started.done;
       if (!(gen === current)) return; // guard:signin-resume-go
-      if (!exitedOk(started.entry)) return void end(mine, "could not show");
+      if (!exitedOk(started.entry) || wasStopped(started.entry)) return void end(mine, "could not show"); // guard:show-stopped
       state = "lent";
       emit({ type: "signin_lent", id });
     })();
@@ -291,7 +307,7 @@ export function createSignin({ runner, desk, broker, emit, admit, bindTurn, capa
     const gen = ++counter;
     current = gen;
     const mine = record = { conn, call, gen };
-    const ended = () => text(mine.outcome ?? "cancelled");
+    const ended = async () => { await mine.finished; return text(mine.outcome ?? "cancelled"); };
     const bound = await bindTurn(toolUseId, "agent_desktop_signin");
     if (!(gen === current)) return ended(); // guard:signin-resume
     // One synchronous section: every check, then preparing. The model gives only window and reason.
@@ -322,7 +338,6 @@ export function createSignin({ runner, desk, broker, emit, admit, bindTurn, capa
       const open = Array.isArray(tabs?.tabs) ? tabs.tabs.filter(t => t?.current === true) : [];
       host = open.length === 1 ? hostOf(open[0].url) : null;
     }
-    host ??= hostOf(win.url); // windows --own carries no URL on the scouted build: this stays null there
     // The card shows the page the owner is asked about: a window that closed or changed title ends it, no card.
     const again = await read("windows", gen);
     if (!(gen === current)) return ended(); // guard:signin-resume
