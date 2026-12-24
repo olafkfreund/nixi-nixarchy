@@ -107,6 +107,26 @@ export function createDesk({ emit, run, gate }) {
 export const SIGNIN_TIMEOUT_MS = 300000;
 const READ_MS = 3000; // each of the bridge's own reads (windows --own, tabs): a failure or timeout is no answer
 const BROWSER_CLASS = "omarchy-browser"; // the agent browser's fixed window class (step 8a)
+const CHECK_MS = 5000; // the hand-back's one read of the window
+
+// #195 step 11: the hand-back rules, in one place. English, case-insensitive, whole words: a letter, digit or
+// underscore on either side breaks a match ("unicode" is not "code"), a hyphen or space does not. Phrases need single
+// spaces. Where the rules cannot decide, the answer is "could not tell", never "signed in".
+const SIGNIN_WORDS = ["sign in", "log in", "password", "verification", "verify", "code", "one-time", "two-factor", "2FA",
+  "authenticator", "continue with", "forgot",
+  // Added by the owner's decision (step 11 review): they can only move an outcome toward "still on the sign-in page".
+  "sign-in", "login", "log-in", "sign on", "sign-on", "passcode"];
+const SIGNIN_WORDING = new RegExp(`(?<![\\p{L}\\p{N}_])(?:${SIGNIN_WORDS.join("|")})(?![\\p{L}\\p{N}_])`, "iu");
+export const MIN_SIGNED_IN_CHARS = 40;
+
+// ok: the read succeeded within its cap. text: the read's text, used here only and never kept. titleNow: the window's
+// title from the post-hide windows --own (null when that failed or the window is gone), titleThen: the request's.
+export function classify({ ok, text, titleNow, titleThen }) { // guard:classify
+  const page = ok && typeof text === "string" ? text.trim() : "";
+  if (SIGNIN_WORDING.test(page) || (typeof titleNow === "string" && SIGNIN_WORDING.test(titleNow))) return "still on the sign-in page";
+  if (!ok || page.length < MIN_SIGNED_IN_CHARS || typeof titleNow !== "string" || titleNow === titleThen) return "could not tell";
+  return "signed in";
+}
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
 const clean = (value, cap) => String(value ?? "").replace(CONTROL, "").trim().slice(0, cap);
 const text = (value, isError = false) => ({ content: [{ type: "text", text: value }], ...(isError ? { isError: true } : {}) });
@@ -163,10 +183,11 @@ export function createSignin({ runner, desk, broker, emit, admit, bindTurn, capa
     return states.includes(state) && (!lease || record?.lease === true) && broker.state().agentDesktop === true;
   };
 
-  // One of the bridge's own reads in preparing, capped at 3 s: the parsed JSON, or null for any failure.
-  async function read(verb, gen) {
-    const started = keep(runner.runInternal({ verb, scope: "foreground", timeoutMs: READ_MS,
-      gate: gateFor(gen, ["preparing"]), onExit: untrack }));
+  // One of the bridge's own reads, capped (3 s; the check read 5 s): the parsed JSON, or null for any failure. In
+  // preparing it is unleased; in the hand-back (ending) it needs the lease. The output is parsed here and never logged.
+  async function read(verb, gen, { states = ["preparing"], lease = false, windowId, timeoutMs = READ_MS } = {}) {
+    const started = keep(runner.runInternal({ verb, windowId, scope: "foreground", timeoutMs,
+      gate: gateFor(gen, states, lease), onExit: untrack }));
     if (!started.ok) return null;
     const { error, stdout } = await started.done;
     if (error) return null;
@@ -245,16 +266,6 @@ export function createSignin({ runner, desk, broker, emit, admit, bindTurn, capa
     return { ok: true };
   }
 
-  // The hand-back: hide, then (step 11) the one check read. Every continuation rechecks the generation.
-  async function handBack(mine) {
-    const gen = mine.gen;
-    state = "ending";
-    const started = keep(desk.launch("hide", { scope: "foreground", timeoutMs: SHOW_MS, gate: gateFor(gen, ["ending"], true), onExit: untrack }));
-    if (started.ok) await started.done;
-    if (!(gen === current)) return; // guard:signin-handback
-    end(mine, "could not tell"); // fail closed until step 11's check read classifies it
-  }
-
   // signin_done {id}: valid only while lent.
   function done(id) {
     const mine = record;
@@ -316,6 +327,8 @@ export function createSignin({ runner, desk, broker, emit, admit, bindTurn, capa
     if (!(gen === current)) return ended(); // guard:signin-resume
     const now = again && findWindow(again, win.address);
     if (!now || now.title !== win.title) return drop(mine, text("cancelled"));
+    mine.address = win.address;
+    mine.title = clean(win.title, 60); // the classifier compares the post-hide title with this one
     // No Super+U poll: no deployed output says shown or hidden (step 8a), so lent ends at Done, Not now, the timer or
     // Stop (and the other end paths).
     state = "waiting";
@@ -323,6 +336,26 @@ export function createSignin({ runner, desk, broker, emit, admit, bindTurn, capa
     emit({ type: "signin_request", id: mine.id, app: clean(win.class, 60), title: clean(win.title, 60), host, reason,
       timeoutMs: SIGNIN_TIMEOUT_MS });
     return new Promise(resolve => { mine.resolve = resolve; });
+  }
+
+  // The hand-back after Done: hide (skipped when nothing is on screen), then exactly one windows --own for the title
+  // now and exactly one read --limit 2000 of the window, both under the lease; then classify. Every await rechecks the
+  // generation, so a cancel, the timer or Stop mid-chain stops it before the next launch and before any outcome.
+  async function handBack(mine) {
+    const gen = mine.gen;
+    state = "ending";
+    if (desk.shown() || desk.showKilled()) {
+      const hidden = keep(desk.launch("hide", { scope: "foreground", timeoutMs: SHOW_MS, gate: gateFor(gen, ["ending"], true), onExit: untrack }));
+      if (hidden.ok) await hidden.done;
+      if (!(gen === current)) return; // guard:signin-resume
+    }
+    const listed = await read("windows", gen, { states: ["ending"], lease: true });
+    if (!(gen === current)) return; // guard:signin-resume
+    const now = listed && findWindow(listed, mine.address);
+    const page = await read("read", gen, { states: ["ending"], lease: true, windowId: mine.address, timeoutMs: CHECK_MS });
+    if (!(gen === current)) return; // guard:signin-resume
+    end(mine, classify({ ok: typeof page?.text === "string", text: page?.text, titleNow: typeof now?.title === "string" ? clean(now.title, 60) : null,
+      titleThen: mine.title }));
   }
 
   return {

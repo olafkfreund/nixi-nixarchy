@@ -11,7 +11,7 @@ import { copyWith } from "./testing/copy-with.js";
 import { createBroker } from "./grant-broker.js";
 import { createRunner, launcherEnv, INTERNAL } from "./omarchy-runner.js";
 import { instructionsFor, prepareCall, scopeOf, signinOffered } from "./omarchy-mcp.js";
-import { createDesk, createSignin, findWindow, hostOf } from "./signin.js";
+import { classify, createDesk, createSignin, findWindow, hostOf } from "./signin.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -1119,4 +1119,147 @@ test("after a sign-in ends, a later call runs under its own grant: a foreground 
   await waitFor(() => grantCards(s).length === cards + 1, "its own grant card");
   s.runner.cancel(conn(), "after");
   assert.equal(textOf(await call), "Refused: The call was withdrawn");
+});
+
+// ---- Step 11: the hand-back check.
+const ACCOUNT = win("0xa1", "firefox", "Account");
+const page = text => ({ window: { address: "0xa1", class: "firefox", title: "ignored: the title never comes from the read" }, text });
+const LONG = "Welcome back. Your messages and settings are here."; // 50 characters, no sign-in wording
+
+// A lent sign-in on `at` (the request's window), then Done. `after`: the post-hide windows --own answer, `read`: the
+// check read's answer (or a knob in env). Returns the outcome and the launches after Done.
+async function handBack(t, { at = ACCOUNT, after = listing(win("0xa1", "firefox", "Inbox")), read = page(LONG), env = {}, mod, before } = {}) {
+  const s = setup(t, mod ? { mod } : {});
+  await grantDesk(s);
+  s.out("windows", [listing(at), listing(at), after]);
+  if (read !== undefined) s.out("read", [read]);
+  const result = signinCall(s, "c1", { window: "0xa1", reason: "The page needs you" });
+  await waitFor(() => requests(s).length === 1, "signin_request");
+  const { id } = requests(s)[0];
+  s.signin.go(id);
+  await waitFor(() => lents(s).length === 1, "signin_lent");
+  const mark = s.runs().length;
+  Object.assign(s.env, env);
+  before?.(s);
+  assert.deepEqual(s.signin.done(id), { ok: true });
+  return { s, id, result, mark, outcome: async () => textOf(await result), after: () => s.runs().slice(mark) };
+}
+
+test("hand-back: hide, one windows --own, one read --limit 2000 of the window, then 'signed in' for a changed title and plain text", async t => {
+  const h = await handBack(t);
+  assert.equal(await h.outcome(), "signed in");
+  assert.deepEqual(h.after().map(r => r.argv), [["hide", "--json"], ["windows", "--own", "--json"],
+    ["read", "--own", "--window", "0xa1", "--limit", "2000", "--json"]]);
+  assert.deepEqual(ends(h.s).map(e => [e.id, e.outcome]), [[h.id, "signed in"]]);
+  assert.equal(h.s.signin.pausedReason(), null);
+  assert.equal(h.s.desk.shown(), false);
+});
+
+test("classifier boundaries: 39 characters 'could not tell', 40 'signed in'; whitespace only 'could not tell'", async t => {
+  for (const [text, outcome] of [["x".repeat(39), "could not tell"], ["x".repeat(40), "signed in"], ["  " + "x".repeat(40) + "\n ", "signed in"],
+    ["  " + "x".repeat(39) + "\n ", "could not tell"], [" \n\t ".repeat(30), "could not tell"]]) {
+    assert.equal(await (await handBack(t, { read: page(text) })).outcome(), outcome, JSON.stringify(text.slice(0, 12)) + ` (${text.length})`);
+  }
+});
+
+test("classifier words: whole words, case-insensitive; 'unicode' and 'decoded' are not 'code'; 'continue with' needs single spaces", () => {
+  const T = { ok: true, titleNow: "Inbox", titleThen: "Account" };
+  const of = text => classify({ ...T, text: LONG + " " + text });
+  for (const text of ["unicode", "decoded", "Continue  with Google", "verifying", "codes", "passwords", "code_x", "2FAs", "forgotten"])
+    assert.equal(of(text), "signed in", text);
+  for (const text of ["Enter the CODE", "continue with Google", "Sign in", "LOG IN", "Password", "Verification", "verify", "one-time",
+    "two-factor", "2fa", "Authenticator", "Forgot?", "verification-code", "(code)"])
+    assert.equal(of(text), "still on the sign-in page", text);
+  assert.equal(classify({ ok: true, text: LONG, titleNow: "Sign in - Accounts", titleThen: "Account" }), "still on the sign-in page", "a sign-in title");
+  assert.equal(classify({ ok: false, text: undefined, titleNow: "Two-factor check", titleThen: "Account" }), "still on the sign-in page");
+});
+
+test("hand-back outcomes: a sign-in form, a two-factor page with a changed title, a sign-in title: 'still on the sign-in page'", async t => {
+  assert.equal(await (await handBack(t, { read: page(LONG + " Email Password Forgot your password?") })).outcome(), "still on the sign-in page");
+  assert.equal(await (await handBack(t, { read: page("Enter the code we sent to your phone to finish signing in to your account.") })).outcome(),
+    "still on the sign-in page");
+  assert.equal(await (await handBack(t, { after: listing(win("0xa1", "firefox", "Sign in - Accounts")) })).outcome(), "still on the sign-in page");
+});
+
+test("hand-back 'could not tell': an error, an empty read, a timeout, an unchanged title, a short read, a failed windows, a closed window", async t => {
+  const cases = {
+    error: { read: undefined, env: { NIXI_FAKE_OMARCHY_FAIL_READ: "1" } },
+    empty: { read: page("") },
+    "no text field": { read: { window: {}, hint: "This window publishes no text to read" } },
+    "not JSON": { read: "not json at all, but long enough to pass forty characters easily" },
+    timeout: { env: { NIXI_FAKE_OMARCHY_SLEEP_READ_MS: "6500" } },
+    "unchanged title": { after: listing(ACCOUNT) },
+    short: { read: page("Inbox") },
+    "failed windows": { env: { NIXI_FAKE_OMARCHY_FAIL_WINDOWS: "1" } },
+    "window gone": { after: listing(win("0xa2", "foot", "shell")) },
+  };
+  for (const [name, options] of Object.entries(cases)) assert.equal(await (await handBack(t, options)).outcome(), "could not tell", name);
+});
+
+test("the title comes from the post-hide windows --own, never from the read", async t => {
+  // The read reports a changed title of its own; the post-hide windows says unchanged: not signed in.
+  const read = { window: { address: "0xa1", class: "firefox", title: "Inbox (3)" }, text: LONG };
+  assert.equal(await (await handBack(t, { after: listing(ACCOUNT), read })).outcome(), "could not tell");
+});
+
+test("no check read after Not now, the timer or Stop", async t => {
+  for (const how of ["notnow", "timer", "stop"]) {
+    const s = setup(t);
+    const { result, id } = await lend(s);
+    const mark = s.runs().length;
+    if (how === "notnow") s.signin.notnow(id); else if (how === "timer") s.clock.advance(300000); else await s.stop();
+    await result;
+    await sleep(300);
+    assert.deepEqual(s.runs().slice(mark).map(r => r.argv[0]), ["hide"], how);
+  }
+});
+
+test("a cancel, the timer or Stop between the hide and the check read, or during the read: nothing further, one signin_end, its outcome", async t => {
+  const enders = { cancel: s => s.runner.cancel(conn(), "c1"), timer: s => s.clock.advance(300000), stop: s => s.stop() };
+  const outcome = { cancel: "cancelled", timer: "the owner did not sign in", stop: "stopped" };
+  for (const during of ["windows", "read"]) {
+    for (const [how, act] of Object.entries(enders)) {
+      const h = await handBack(t, { env: { [`NIXI_FAKE_OMARCHY_SLEEP_${during.toUpperCase()}_MS`]: "800" } });
+      await waitFor(() => h.after().some(r => r.argv[0] === during), `${during} started`);
+      assert.notEqual(h.s.signin.pausedReason(), null, "the pause holds until the outcome");
+      await act(h.s);
+      assert.equal(await h.outcome(), outcome[how], `${during} ${how}`);
+      await sleep(1200);
+      assert.deepEqual(h.after().map(r => r.argv[0]), during === "windows" ? ["hide", "windows"] : ["hide", "windows", "read"], `${during} ${how}: launches`);
+      assert.deepEqual(ends(h.s).map(e => e.outcome), [outcome[how]], `${during} ${how}: one signin_end`);
+    }
+  }
+});
+
+test("the read text is never kept or passed on: a unique marker is in no event, tool result, launcher log or diagnostic", async t => {
+  const marker = "MARKER-195-7f3a9c";
+  const h = await handBack(t, { read: page(`${LONG} ${marker}`) });
+  const outcome = await h.outcome();
+  assert.equal(outcome, "signed in");
+  const seen = JSON.stringify([h.s.events, outcome, readFileSync(h.s.log, "utf8")]);
+  assert.ok(!seen.includes(marker));
+  assert.ok(!seen.includes("Welcome back"));
+});
+
+test("added words (step 11 review): one page per word, 40+ characters, a changed title, that word only: 'still on the sign-in page'", async t => {
+  for (const word of ["sign-in", "Login", "log-in", "log in", "Sign on", "sign-on", "passcode"]) {
+    const text = `${LONG} ${word}`;
+    assert.ok(text.trim().length >= 40);
+    assert.equal(await (await handBack(t, { read: page(text) })).outcome(), "still on the sign-in page", word);
+  }
+  assert.equal(classify({ ok: true, text: `${LONG} logins passcodes`, titleNow: "Inbox", titleThen: "Account" }), "signed in", "whole words only");
+});
+
+test("red: a classifier that says 'signed in' for any non-empty read fails the two-factor, unchanged-title and 39-character cases", async t => {
+  const copy = await copyWith(t, "signin.js", "// guard:classify", "{ ok, text, titleNow, titleThen }) {",
+    '{ ok, text, titleNow, titleThen }) { if (ok && String(text).trim()) return "signed in";');
+  const reds = {
+    "two-factor": { read: page("Enter the code we sent to your phone to finish signing in to your account.") },
+    "unchanged title": { after: listing(ACCOUNT) },
+    "39 characters": { read: page("x".repeat(39)) },
+  };
+  for (const [name, options] of Object.entries(reds)) {
+    assert.notEqual(await (await handBack(t, options)).outcome(), "signed in", `${name}: real`);
+    assert.equal(await (await handBack(t, { ...options, mod: copy })).outcome(), "signed in", `${name}: red`);
+  }
 });

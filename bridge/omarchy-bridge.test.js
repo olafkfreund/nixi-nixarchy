@@ -619,7 +619,7 @@ async function withGrants({ mode = "yolo", env = {}, settings = {}, card = true,
     });
   } finally {
     for (const a of adapters) a.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); // a fake child may still be writing
   }
 }
 
