@@ -48,7 +48,15 @@ if (holdMs) require("node:child_process").spawn(process.execPath, ["-e", "setTim
   { stdio: ["ignore", "inherit", "ignore"] }).unref();
 const out = argv.find((a) => a.startsWith("--out="));
 if (out) fs.writeFileSync(out.slice("--out=".length), Buffer.from(${JSON.stringify(TINY_PNG)}, "base64"));
-const finish = () => { process.stdout.write(JSON.stringify({ ok: true, verb: argv[0] ?? null }) + "\\n"); };
+// #195: NIXI_FAKE_OMARCHY_OUT_<VERB> names a file holding a JSON list of outputs: each run prints the first and keeps
+// the rest (the last one repeats), so a test can change a window's title between two reads.
+const outFile = process.env["NIXI_FAKE_OMARCHY_OUT_" + VERB];
+const canned = () => {
+  const list = JSON.parse(fs.readFileSync(outFile, "utf8"));
+  if (list.length > 1) fs.writeFileSync(outFile, JSON.stringify(list.slice(1)));
+  return typeof list[0] === "string" ? list[0] : JSON.stringify(list[0]);
+};
+const finish = () => { process.stdout.write((outFile ? canned() : JSON.stringify({ ok: true, verb: argv[0] ?? null })) + "\\n"); };
 if (path.basename(exe) === "omarchy-agent-browser" && argv[0] === "quit") {
   note("quit");
   const mode = process.env.NIXI_FAKE_OMARCHY_QUIT;

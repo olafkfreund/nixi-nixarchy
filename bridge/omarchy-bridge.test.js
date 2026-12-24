@@ -1383,7 +1383,8 @@ test("an owner show killed by a turn-end revoke acks false, counts as showKilled
 });
 
 test("a second stop while the first's cleanup hide runs SIGINTs it and runs it again: the desktop ends hidden", async () => {
-  await withGrants({ env: { ...SIGNIN, NIXI_FAKE_OMARCHY_SLEEP_HIDE_MS: "450" } }, async (ctx, g) => {
+  // 250 ms: well under the 500 ms cap even with the fake's start-up time under a loaded test run.
+  await withGrants({ env: { ...SIGNIN, NIXI_FAKE_OMARCHY_SLEEP_HIDE_MS: "250" } }, async (ctx, g) => {
     assert.equal((await deskAck(ctx, "desk_show", "D1")).ok, true);
     ctx.send({ type: "stop", id: "S1" });
     const first = await g.started(null, 2);
@@ -1458,4 +1459,43 @@ test("contract: ready, desk_state and the desk and stop acks equal the shared fi
     ctx.send({ ...inn.desk_show, id: out.ack_refused.id });
     assert.deepEqual(await ctx.until(e => e.type === "ack" && e.id === out.ack_refused.id, "busy ack"), out.ack_refused);
   });
+});
+
+// #195 step 9: the sign-in through the real grant socket.
+test("sign-in: the adapter env carries NIXI_SIGNIN_CARD only with the card; a call over the socket emits one card, host on it only", async () => {
+  await withGrants({}, async ctx => {
+    const session = lines(join(ctx.home, "agent.log")).find(e => e.method === "newSession");
+    const names = session.mcpServers.find(m => m.name === "omarchy").env.map(e => e.name);
+    assert.ok(!names.includes("NIXI_SIGNIN_CARD"));
+  });
+  const dir = mkdtempSync(join(tmpdir(), "nixi-195-out-"));
+  try {
+    const windows = join(dir, "windows.json");
+    const tabs = join(dir, "tabs.json");
+    writeFileSync(windows, JSON.stringify([{ windows: [{ address: "0xb1", class: "omarchy-browser", title: "Sign in - Accounts" }] }]));
+    writeFileSync(tabs, JSON.stringify([{ tabs: [{ url: "https://accounts.example.com/login?next=x", current: true }] }]));
+    await withGrants({ env: { ...SIGNIN, NIXI_FAKE_OMARCHY_OUT_WINDOWS: windows, NIXI_FAKE_OMARCHY_OUT_TABS: tabs } }, async (ctx, g) => {
+      const session = lines(join(ctx.home, "agent.log")).find(e => e.method === "newSession");
+      const env = Object.fromEntries(session.mcpServers.find(m => m.name === "omarchy").env.map(e => [e.name, e.value]));
+      assert.equal(env.NIXI_SIGNIN_CARD, "1");
+      const grantCall = mcp("agent_desktop_windows");
+      const signinCall = mcp("agent_desktop_signin");
+      await g.report([grantCall, signinCall]);
+      const a = await g.adapter();
+      const granted = a.run(grantCall.toolCallId, "agent_desktop_windows");
+      await g.grant("agent-desktop");
+      await granted;
+      const result = a.run(signinCall.toolCallId, "agent_desktop_signin", { window: "0xb1", reason: "The site needs you", site: "evil.example" });
+      const request = await ctx.until(e => e.type === "signin_request", "signin_request");
+      assert.deepEqual({ ...request, id: typeof request.id }, { type: "signin_request", id: "string", app: "omarchy-browser",
+        title: "Sign in - Accounts", host: "accounts.example.com", reason: "The site needs you", timeoutMs: 300000 });
+      a.cancel(2); // the adapter numbers its calls from 1: the grant call was 1, the sign-in is 2
+      const done = await result;
+      assert.equal(resultText(done), "cancelled");
+      const end = await ctx.until(e => e.type === "signin_end", "signin_end");
+      assert.deepEqual(end, { type: "signin_end", id: request.id, outcome: "cancelled" });
+      const others = JSON.stringify([ctx.events.filter(e => e.type !== "signin_request"), done, lines(g.log)]);
+      assert.ok(!others.includes("accounts.example.com"), "the host is on the card only");
+    });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

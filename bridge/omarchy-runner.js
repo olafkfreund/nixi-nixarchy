@@ -42,13 +42,15 @@ const WINDOW_ID = /^[^-\s]\S{0,199}$/;
 // #195: the model's tools that change what the owner sees; the desk records them (Design 2 and 14).
 const DESK_TOOLS = new Set(["agent_desktop_show", "agent_desktop_hide", "agent_desktop_borrow"]);
 
-export function createRunner({ broker, admit, bindTurn, env, pause = async () => {}, timeoutOf, onDesk = () => {} }) {
+export function createRunner({ broker, admit, bindTurn, env, pause = async () => {}, timeoutOf, onDesk = () => {}, signin = null }) {
   const waiting = new Map(); // key -> { conn, call }
   const running = new Map(); // key -> { entry, scope, conn }
   // Keyed by the connection and the call: a replacement adapter reuses JSON-RPC ids (r5 H3).
   const keyOf = (conn, call) => `${conn.connId}\0${typeof call}:${call}`;
 
   async function run(conn, { call, toolUseId, tool, args }) {
+    // #195: the sign-in is not a launcher tool: TOOLS and prepareCall do not know it.
+    if (tool === "agent_desktop_signin" && signin) return signin.start(conn, { call, toolUseId, args });
     const prepared = prepareCall(tool, args ?? {}, env);
     if (prepared.refused) return prepared.refused;
     if (timeoutOf) prepared.timeoutMs = Math.min(prepared.timeoutMs, timeoutOf(tool, args));
@@ -112,18 +114,26 @@ export function createRunner({ broker, admit, bindTurn, env, pause = async () =>
     const key = keyOf(conn, call);
     if (waiting.delete(key)) broker.withdraw(conn.connId, call);
     running.get(key)?.entry.stop();
+    signin?.cancelFor(conn, call);
   }
 
   function closeConn(conn) {
     for (const [key, item] of waiting) if (item.conn.connId === conn.connId) waiting.delete(key);
     broker.withdrawAll(conn.connId);
     for (const item of running.values()) if (item.conn.connId === conn.connId) item.entry.stop();
+    signin?.cancelFor(conn);
   }
 
   // Stops the children in those scopes, or every child with all. Resolves with each child's forced flag.
   function stopScopes(scopes, all) {
     const targets = [...running.values()].filter(item => all || (item.scope && scopes.includes(item.scope)));
     return Promise.all(targets.map(item => item.entry.stop()));
+  }
+
+  // #195: stops every running child the adapter started, scoped or not (stopScopes never selects scope-null
+  // children: the browser and ask). Resolves when they are all dead.
+  function stopExternal() {
+    return Promise.all([...running.values()].filter(item => item.conn !== INTERNAL).map(item => item.entry.stop()));
   }
 
   // forced counts only the children this stop waited on that ended by SIGKILL, whoever sent it.
@@ -157,5 +167,5 @@ export function createRunner({ broker, admit, bindTurn, env, pause = async () =>
     for (const { entry } of held) { try { entry.child.kill("SIGKILL"); } catch {} }
   }
 
-  return { run, runInternal, cancel, closeConn, stopScopes, stop, quit, killAllSync };
+  return { run, runInternal, cancel, closeConn, stopScopes, stopExternal, stop, quit, killAllSync };
 }

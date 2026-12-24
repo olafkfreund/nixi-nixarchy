@@ -368,6 +368,8 @@ export function trustPolicy(agent, trust, permissionMode, aiMirror = null, enabl
       env: [{ name: "NIXI_OMARCHY_AGENT_PATH", value: omarchy.path },
         // #251: the grant socket and its session token, only when the bridge serves one.
         ...(omarchy.grantSocket ? [{ name: "NIXI_GRANT_SOCKET", value: omarchy.grantSocket },
-          { name: "NIXI_GRANT_TOKEN", value: omarchy.grantToken }] : [])] });
+          { name: "NIXI_GRANT_TOKEN", value: omarchy.grantToken },
+          // #195: the sign-in tool, only with the grant socket and the companion's sign-in card.
+          ...(omarchy.signin ? [{ name: "NIXI_SIGNIN_CARD", value: "1" }] : [])] : [])] });
   return { modeId, permission: permissionMode === "yolo" ? "yolo" : "ask", mcpServers };
 }

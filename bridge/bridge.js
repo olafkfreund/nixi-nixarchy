@@ -22,7 +22,7 @@ import { isClickOnly, isGogSend, isWhatsapp, herdrWriteDetail, gogSendDetail, is
 import { desktopAgentOf } from "./desktop-tool.js";
 import { admitDecision, createBroker, grantCard, serveBroker } from "./grant-broker.js";
 import { createRunner, launcherEnv } from "./omarchy-runner.js";
-import { createDesk } from "./signin.js";
+import { createDesk, createSignin } from "./signin.js";
 import { createAlways, isChained, keyOf, rememberable, storePath } from "./always.js";
 import { permissionDetail } from "./permission-detail.js";
 import { createChanges } from "./changes.js";
@@ -875,8 +875,11 @@ function startBroker() {
   });
   desk = createDesk({ emit, run: options => runner.runInternal(options),
     gate: () => desktopAgents.includes("omarchy") && omarchyOnDisk() });
+  // #195: the sign-in is offered only with the card (NIXI_SIGNIN_CARD=1) and the grant socket.
+  const signin = createSignin({ runner: { runInternal: o => runner.runInternal(o), stopExternal: () => runner.stopExternal() },
+    broker, emit, admit, bindTurn, capable: () => Boolean(signinReady().signin && grantServer), newId: randomUUID });
   runner = createRunner({ broker, admit, bindTurn, env: launcherEnv(process.env, omarchyAgent?.path ?? ""),
-    pause: name => (pausePoints.size ? pauseAt(name) : undefined), onDesk: event => desk.onDesk(event) });
+    pause: name => (pausePoints.size ? pauseAt(name) : undefined), onDesk: event => desk.onDesk(event), signin });
 }
 
 const revokeAll = reason => broker?.revoke("all", reason);
@@ -969,6 +972,7 @@ async function startGrantSocket() {
   }
   omarchyAgent.grantSocket = grantServer.path;
   omarchyAgent.grantToken = token;
+  omarchyAgent.signin = signinReady().signin === true; // the adapter lists agent_desktop_signin only then (#195)
 }
 
 async function start() {

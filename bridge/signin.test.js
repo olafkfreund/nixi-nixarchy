@@ -9,8 +9,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { makeFakeOmarchy } from "./testing/fake-omarchy.js";
 import { createBroker } from "./grant-broker.js";
 import { createRunner, launcherEnv, INTERNAL } from "./omarchy-runner.js";
-import { prepareCall, scopeOf } from "./omarchy-mcp.js";
-import { createDesk } from "./signin.js";
+import { instructionsFor, prepareCall, scopeOf, signinOffered } from "./omarchy-mcp.js";
+import { createDesk, createSignin, findWindow, hostOf } from "./signin.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -45,13 +45,26 @@ function setup(t, { extra = {}, create = createRunner } = {}) {
   const env = launcherEnv({ PATH: process.env.PATH, HOME: home, XDG_RUNTIME_DIR: runtime, NIXI_FAKE_OMARCHY_LOG: log,
     ...extra }, tree);
   const events = [];
-  const state = { on: true };
+  // admit: true or a refusal text (Guide, switched off). bind: a function standing in for bindTurn.
+  const state = { on: true, admit: true, capable: true, bind: null };
+  const admit = () => state.admit;
+  const bindTurn = async (id, tool) => (state.bind ? state.bind(id, tool) : { ok: true, turn: 1 });
   const broker = createBroker({ now: Date.now, setTimer: (f, ms) => setTimeout(f, ms).unref(), clearTimer: clearTimeout,
     emit: e => events.push(e), admit: () => true, onRevoke: () => {} });
   let runner;
+  let ids = 0;
   const desk = createDesk({ emit: e => events.push(e), run: o => runner.runInternal(o), gate: () => state.on });
-  runner = create({ broker, admit: () => true, env, bindTurn: async () => ({ ok: true, turn: 1 }),
-    onDesk: e => desk.onDesk(e) });
+  // state.slow(verb, n): a sleep in ms for the n-th internal launch of that verb, set for that one spawn only.
+  const counts = {};
+  const runInternal = o => {
+    counts[o.verb] = (counts[o.verb] ?? 0) + 1;
+    const slow = state.slow?.(o.verb, counts[o.verb]);
+    if (slow) env.NIXI_FAKE_OMARCHY_SLEEP_MS = String(slow);
+    try { return runner.runInternal(o); } finally { if (slow) delete env.NIXI_FAKE_OMARCHY_SLEEP_MS; }
+  };
+  const signin = createSignin({ runner: { runInternal, stopExternal: () => runner.stopExternal() },
+    broker, emit: e => events.push(e), admit, bindTurn, capable: () => state.capable, newId: () => `s${++ids}` });
+  runner = create({ broker, admit: () => true, env, bindTurn, onDesk: e => desk.onDesk(e), signin });
   t.after(() => runner.killAllSync());
   const lines = () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(l => JSON.parse(l)) : [];
   const runs = () => lines().filter(l => !l.event);
@@ -63,11 +76,18 @@ function setup(t, { extra = {}, create = createRunner } = {}) {
     request.answered = true;
     broker.answer(request.id, allow);
   };
-  return { home, tree, log, env, events, state, broker, runner, desk, lines, runs, marks, deskStates, answer };
+  // Canned output for a verb's runs, consumed in order (the last repeats).
+  const out = (verb, list) => {
+    const file = join(home, `out-${verb}.json`);
+    writeFileSync(file, JSON.stringify(list));
+    env[`NIXI_FAKE_OMARCHY_OUT_${verb.toUpperCase()}`] = file;
+  };
+  return { home, tree, log, env, events, state, broker, runner, desk, signin, lines, runs, marks, deskStates, answer, out };
 }
 
 const conn = (connId = 1) => ({ connId });
 const msg = (call, tool, args = {}) => ({ call, toolUseId: `toolu_${call}`, tool, args });
+const textOf = result => result.content.filter(c => c.type === "text").map(c => c.text).join("\n");
 
 async function started(s, verb) {
   await waitFor(() => s.runs().some(r => r.argv[0] === verb), `${verb} started`);
@@ -356,4 +376,280 @@ test("late-show rule: a model show spawned while a cleanup hide runs stays shown
   assert.equal(await s.desk.cleanup("stop"), true);
   assert.equal(s.desk.shown(), false);
   assert.deepEqual(s.runs().map(r => r.argv[0]), ["show", "hide", "show", "hide"]);
+});
+
+// ---- Step 9: the sign-in tool and the host.
+const win = (address, cls, title) => ({ address, class: cls, title, workspace: "special:agent" });
+const FIREFOX = win("0xa1", "firefox", "Sign in to your account");
+const BROWSER = win("0xb1", "omarchy-browser", "Sign in - Google Accounts");
+const listing = (...windows) => ({ monitors: [], windows, cursor: { x: 0, y: 0 } });
+const requests = s => s.events.filter(e => e.type === "signin_request");
+const ends = s => s.events.filter(e => e.type === "signin_end");
+const signinCall = (s, call, args = { window: "0xa1", reason: "The page needs you to sign in." }) =>
+  s.runner.run(conn(), msg(call, "agent_desktop_signin", args));
+
+// A live agent-desktop grant, taken before any canned windows output is set.
+async function grantDesk(s) {
+  const call = s.runner.run(conn(), msg("g1", "agent_desktop_windows"));
+  await s.answer("agent-desktop");
+  await call;
+  writeFileSync(s.log, ""); // the tests below count only the sign-in's launches
+}
+const verbs = s => s.runs().map(r => r.argv[0]);
+const settled = async promise => Promise.race([promise.then(() => true), sleep(50).then(() => false)]);
+
+test("sign-in: one signin_request with app and title from windows --own, then it blocks; a cancel ends it with one signin_end", async t => {
+  const s = setup(t);
+  await grantDesk(s);
+  s.out("windows", [listing(FIREFOX, win("0xa2", "foot", "shell"))]);
+  const call = signinCall(s, "c1", { window: "0xa1", reason: "  The page\u0007 needs you\n to sign in.  ".padEnd(200, "x") });
+  await waitFor(() => requests(s).length === 1, "signin_request");
+  const request = requests(s)[0];
+  assert.deepEqual({ ...request, reason: undefined }, { type: "signin_request", id: "s1", app: "firefox",
+    title: "Sign in to your account", host: null, reason: undefined, timeoutMs: 300000 });
+  assert.equal(request.reason.length, 120);
+  assert.ok(!/[\u0000-\u001f]/.test(request.reason));
+  assert.equal(s.signin.state(), "waiting");
+  assert.equal(await settled(call), false, "the tool blocks while the card waits");
+  assert.deepEqual(verbs(s), ["windows", "windows"], "the first read and the re-read; no tabs for a non-browser window");
+  s.runner.cancel(conn(), "c1");
+  assert.equal(textOf(await call), "cancelled");
+  assert.deepEqual(ends(s).map(e => [e.id, e.outcome]), [["s1", "cancelled"]]);
+  assert.equal(s.signin.state(), "none");
+});
+
+test("sign-in: prepareCall and TOOLS do not know it; it runs only through the runner's branch", () => {
+  assert.match(prepareCall("agent_desktop_signin", { window: "x", reason: "y" }, {}).refused.content[0].text, /^Unknown tool/);
+});
+
+test("sign-in: a second call while A waits is refused, and A's gen, record and card are untouched", async t => {
+  const s = setup(t);
+  await grantDesk(s);
+  s.out("windows", [listing(FIREFOX)]);
+  const a = signinCall(s, "c1");
+  await waitFor(() => requests(s).length === 1, "A's card");
+  const b = await signinCall(s, "c2");
+  assert.deepEqual(b, { content: [{ type: "text", text: "Refused: A sign-in is already waiting" }], isError: true });
+  assert.equal(requests(s).length, 1);
+  assert.equal(s.signin.state(), "waiting");
+  s.runner.cancel(conn(), "c2"); // the refused call's id cancels nothing
+  assert.equal(s.signin.state(), "waiting");
+  s.runner.cancel(conn(), "c1");
+  assert.equal(textOf(await a), "cancelled");
+  assert.deepEqual(ends(s).map(e => e.id), ["s1"], "A ends as A, once");
+});
+
+test("sign-in: refused with no emit and no launch without the grant, at Guide, without the capability, or with bad arguments", async t => {
+  const s = setup(t);
+  s.out("windows", [listing(FIREFOX)]);
+  const refusedWith = async (pattern, args) => {
+    const result = await signinCall(s, `r${Math.random()}`, args);
+    assert.equal(result.isError, true);
+    assert.match(textOf(result), pattern);
+    assert.equal(s.signin.state(), "none");
+  };
+  await refusedWith(/agent desktop grant/);
+  s.state.admit = "Omarchy's tools need Mechanic trust";
+  await refusedWith(/Mechanic trust/);
+  s.state.admit = true;
+  s.state.capable = false;
+  await refusedWith(/cannot show a sign-in card/);
+  s.state.capable = true;
+  delete s.env.NIXI_FAKE_OMARCHY_OUT_WINDOWS;
+  await grantDesk(s);
+  s.out("windows", [listing(FIREFOX)]);
+  await refusedWith(/reason/, { window: "0xa1" });
+  await refusedWith(/window/, { reason: "sign in" });
+  assert.equal(s.runs().length, 0);
+  await refusedWith(/no single window/, { window: "no such window", reason: "sign in" });
+  assert.deepEqual(requests(s), []);
+  assert.deepEqual(ends(s), []);
+});
+
+test("sign-in host: the one omarchy-browser window, named, gives only the current tab's hostname", async t => {
+  const s = setup(t);
+  await grantDesk(s);
+  s.out("windows", [listing(BROWSER, FIREFOX)]);
+  s.out("tabs", [{ tabs: [{ n: 1, title: "x", url: "https://example.org/", current: false },
+    { n: 2, title: "Sign in", url: "https://accounts.google.com/signin?x=1", current: true }] }]);
+  const call = signinCall(s, "c1", { window: "omarchy-browser", reason: "Sign in to Google, see https://evil.example",
+    host: "evil.example", url: "https://evil.example/", site: "evil.example" });
+  await waitFor(() => requests(s).length === 1, "the card");
+  assert.equal(requests(s)[0].host, "accounts.google.com");
+  assert.deepEqual(verbs(s), ["windows", "tabs", "windows"]);
+  assert.deepEqual(s.runs()[1].argv, ["tabs", "--json"]);
+  s.runner.cancel(conn(), "c1");
+  const result = await call;
+  // The host goes on the card only: no other event, no tool result, no launcher argv carries it.
+  const elsewhere = JSON.stringify([s.events.filter(e => e.type !== "signin_request"), result, s.lines()]);
+  assert.ok(!elsewhere.includes("accounts.google.com"));
+});
+
+test("sign-in host: null for empty tabs, file:, javascript:, a parse failure, no current tab, a timeout, a non-browser or second browser window", async t => {
+  const cases = [
+    ["empty tabs", { tabs: [] }, [BROWSER]],
+    ["file:", { tabs: [{ url: "file:///etc/passwd", current: true }] }, [BROWSER]],
+    ["javascript:", { tabs: [{ url: "javascript:alert(1)", current: true }] }, [BROWSER]],
+    ["parse failure", { tabs: [{ url: "not a url", current: true }] }, [BROWSER]],
+    ["two current tabs", { tabs: [{ url: "https://a.example/", current: true }, { url: "https://b.example/", current: true }] }, [BROWSER]],
+    ["not json", "Traceback: no browser", [BROWSER]],
+    ["timeout", { tabs: [{ url: "https://slow.example/", current: true }] }, [BROWSER], { NIXI_FAKE_OMARCHY_SLEEP_TABS_MS: "5000" }],
+    ["two browser windows", { tabs: [{ url: "https://other.example/", current: true }] }, [BROWSER, win("0xb2", "omarchy-browser", "Other")]],
+  ];
+  for (const [label, tabs, windows, extra = {}] of cases) {
+    const s = setup(t, { extra });
+    await grantDesk(s);
+    s.out("windows", [listing(...windows)]);
+    s.out("tabs", [tabs]);
+    const call = signinCall(s, "c1", { window: "0xb1", reason: "sign in" });
+    await waitFor(() => requests(s).length === 1, `${label}: the card`, 8000);
+    assert.equal(requests(s)[0].host, null, label);
+    if (label === "two browser windows") assert.ok(!verbs(s).includes("tabs"), "an untied tabs URL is not even read");
+    s.runner.cancel(conn(), "c1");
+    await call;
+  }
+  assert.equal(hostOf("https://" + "a".repeat(81) + ".example/"), null);
+  assert.equal(hostOf("http://Accounts.Example.COM:8443/x"), "accounts.example.com");
+  assert.equal(hostOf("https://[::1]/"), null);
+});
+
+test("sign-in: preparing is set in start's synchronous section, before any read; no await between the grant check and it", async t => {
+  const s = setup(t, { extra: { NIXI_FAKE_OMARCHY_SLEEP_WINDOWS_MS: "400" } });
+  await grantDesk(s);
+  s.out("windows", [listing(FIREFOX)]);
+  let accepted;
+  s.state.bind = async () => { await sleep(0); accepted = true; return { ok: true, turn: 1 }; };
+  const call = signinCall(s, "c1");
+  await waitFor(() => accepted, "bound");
+  await Promise.resolve();
+  assert.equal(s.signin.state(), "preparing", "right after the call is accepted");
+  assert.equal(s.runs().length, 0, "and before the first read starts");
+  await waitFor(() => requests(s).length === 1, "the card");
+  s.runner.cancel(conn(), "c1");
+  await call;
+  const source = readFileSync(join(here, "signin.js"), "utf8");
+  const section = source.slice(source.indexOf('if (!why && broker.state().agentDesktop !== true)'), source.indexOf('state = "preparing";'));
+  assert.ok(section.length > 0 && !section.includes("await"));
+});
+
+test("sign-in: a window that closed or changed title before the emit ends it with no card", async t => {
+  for (const second of [listing(win("0xa1", "firefox", "Inbox")), listing()]) {
+    const s = setup(t);
+    await grantDesk(s);
+    s.out("windows", [listing(FIREFOX), second]);
+    assert.equal(textOf(await signinCall(s, "c1")), "cancelled");
+    assert.deepEqual(requests(s), []);
+    assert.deepEqual(ends(s), []);
+    assert.equal(s.signin.state(), "none");
+  }
+});
+
+test("sign-in: running browser and ask calls are stopped (SIGINT) before the first windows --own", async t => {
+  const s = setup(t, { extra: { NIXI_FAKE_OMARCHY_SLEEP_MS: "5000" } });
+  await grantDesk(s);
+  const browser = s.runner.run(conn(), msg("b1", "agent_browser_open", { url: "https://example.org" }));
+  const ask = s.runner.run(conn(), msg("a1", "agent_desktop_ask", { message: "hello" }));
+  await waitFor(() => s.runs().length === 2 && s.runs().every(r => s.marks("ready", r.pid).length), "both running");
+  const [bpid, apid] = s.runs().map(r => r.pid);
+  await s.runner.stopScopes(["agent-desktop", "foreground"], false);
+  assert.equal(s.marks("sigint").length, 0, "stopScopes alone never selects scope-null children");
+  delete s.env.NIXI_FAKE_OMARCHY_SLEEP_MS;
+  s.out("windows", [listing(FIREFOX)]);
+  const call = signinCall(s, "c1");
+  await waitFor(() => requests(s).length === 1, "the card");
+  await Promise.all([browser, ask]);
+  const order = s.lines().map(l => l.event ? `${l.event}:${l.pid}` : `run:${l.argv[0]}`);
+  const firstWindows = order.indexOf("run:windows");
+  assert.ok(order.indexOf(`sigint:${bpid}`) < firstWindows && order.indexOf(`sigint:${apid}`) >= 0 && order.indexOf(`sigint:${apid}`) < firstWindows, order.join(" "));
+  s.runner.cancel(conn(), "c1");
+  await call;
+});
+
+test("sign-in: A cancelled during each await (bindTurn, windows, tabs, the re-read), B starts, A resumes: A emits and launches nothing", async t => {
+  // Which internal launch of A to hold: [verb, n].
+  const holds = { windows: ["windows", 1], tabs: ["tabs", 1], reread: ["windows", 2] };
+  for (const at of ["bindTurn", "windows", "tabs", "reread"]) {
+    const s = setup(t);
+    await grantDesk(s);
+    s.out("windows", [listing(win("0xb1", "omarchy-browser", "A page"))]);
+    s.out("tabs", [{ tabs: [{ url: "https://first.example/", current: true }] }, { tabs: [{ url: "https://second.example/", current: true }] }]);
+    let release = () => {};
+    if (at === "bindTurn") {
+      let first = true;
+      s.state.bind = async () => {
+        if (first) { first = false; await new Promise(r => { release = r; }); }
+        return { ok: true, turn: 1 };
+      };
+    } else {
+      const [verb, n] = holds[at];
+      s.state.slow = (v, count) => (v === verb && count === n ? 1500 : 0);
+    }
+    const a = signinCall(s, "cA", { window: "0xb1", reason: "A" });
+    if (at === "bindTurn") await sleep(20);
+    else await waitFor(() => verbs(s).filter(v => v === holds[at][0]).length === holds[at][1], `A's ${at}`);
+    const launchedByA = s.runs().length;
+    s.runner.cancel(conn(), "cA");
+    const b = signinCall(s, "cB", { window: "0xb1", reason: "B" });
+    await waitFor(() => requests(s).length === 1, `${at}: B's card`, 8000);
+    release();
+    assert.equal(textOf(await a), "cancelled", at);
+    await sleep(100);
+    assert.equal(requests(s).length, 1, `${at}: A emitted nothing`);
+    assert.equal(requests(s)[0].reason, "B");
+    // B's card carries the tabs answer B read: the second one only when A's tabs read had finished (the fake takes its
+    // answer at exit, so A's held tabs read answers after B's).
+    const aReadTabs = at === "reread";
+    assert.equal(requests(s)[0].host, aReadTabs ? "second.example" : "first.example", `${at}: B's host`);
+    assert.deepEqual(ends(s), [], `${at}: A was never seen, so no signin_end`);
+    assert.equal(s.runs().length, launchedByA + 3, `${at}: only B's three reads after A's`);
+    s.runner.cancel(conn(), "cB");
+    await b;
+  }
+});
+
+test("sign-in: a cancel or a closed connection in bindTurn or preparing ends it with no signin_request and no signin_end", async t => {
+  for (const [where, how] of [["bindTurn", "cancel"], ["preparing", "cancel"], ["bindTurn", "close"], ["preparing", "close"]]) {
+    const s = setup(t, { extra: { NIXI_FAKE_OMARCHY_SLEEP_WINDOWS_MS: "600" } });
+    await grantDesk(s);
+    s.out("windows", [listing(FIREFOX)]);
+    let release;
+    if (where === "bindTurn") s.state.bind = () => new Promise(r => { release = () => r({ ok: true, turn: 1 }); });
+    const call = signinCall(s, "c1");
+    if (where === "bindTurn") await waitFor(() => release, "in bindTurn");
+    else await waitFor(() => s.signin.state() === "preparing", "preparing");
+    if (how === "cancel") s.runner.cancel(conn(), "c1"); else s.runner.closeConn(conn());
+    release?.();
+    assert.equal(textOf(await call), "cancelled", `${where} ${how}`);
+    await sleep(700);
+    assert.deepEqual(requests(s), [], `${where} ${how}`);
+    assert.deepEqual(ends(s), [], `${where} ${how}`);
+    assert.equal(s.signin.state(), "none");
+  }
+  // Another connection, or the same call id on another connection, cancels nothing.
+  const s = setup(t);
+  await grantDesk(s);
+  s.out("windows", [listing(FIREFOX)]);
+  const call = signinCall(s, "c1");
+  await waitFor(() => requests(s).length === 1, "the card");
+  s.runner.cancel(conn(2), "c1");
+  s.runner.closeConn(conn(2));
+  s.runner.cancel(conn(1), "c9");
+  assert.equal(s.signin.state(), "waiting");
+  s.runner.closeConn(conn(1));
+  assert.equal(textOf(await call), "cancelled");
+  assert.equal(ends(s).length, 1);
+});
+
+test("sign-in tool: listed and named in the instructions only with the card and the grant socket", () => {
+  const on = { NIXI_SIGNIN_CARD: "1", NIXI_GRANT_SOCKET: "/run/x.sock", NIXI_GRANT_TOKEN: "t" };
+  assert.equal(signinOffered(on), true);
+  for (const env of [{ ...on, NIXI_SIGNIN_CARD: "0" }, { ...on, NIXI_SIGNIN_CARD: undefined }, { ...on, NIXI_GRANT_SOCKET: undefined },
+    { NIXI_SIGNIN_CARD: "1" }]) {
+    assert.equal(signinOffered(env), false);
+    assert.ok(!instructionsFor(env).includes("agent_desktop_signin"));
+    assert.match(instructionsFor(env), /For a sign-in, payment or upload, call agent_desktop_ask with wait: true/);
+  }
+  assert.match(instructionsFor(on), /For a sign-in, call agent_desktop_signin and let the person do it, and never use agent_desktop_ask for a sign-in\. For a payment or upload, call agent_desktop_ask with `?wait: true`?\./);
+  assert.equal(findWindow(listing(FIREFOX, win("0xa3", "firefox", "Other")), "firefox"), null, "two matches name no window");
+  assert.equal(findWindow(listing(FIREFOX), "address:0xA1")?.address, "0xa1");
 });
