@@ -1081,7 +1081,9 @@ for (const variant of ["permission", "yolo", "card answered allow after Stop N+1
       else card = await ctx.until(e => e.type === "permission" && e.toolCallId === call.toolCallId, "card");
       const cardsBefore = ctx.events.filter(e => e.type === "permission").length;
       await g.stop("N");
-      await poll(() => lines(join(ctx.home, "agent.log")).some(e => e.method === "cancelled-tool"), "cancelled-tool");
+      // Held at the decision point, the request cannot answer before the cancel, so the agent sees the cancel. A card
+      // is refused by Stop itself, and that refusal and the cancel race to the agent: either may end turn N (CI flake).
+      if (points.length) await poll(() => lines(join(ctx.home, "agent.log")).some(e => e.method === "cancelled-tool"), "cancelled-tool");
       await ctx.until(isEnd, "turn N end");
       ctx.send({ type: "prompt", text: "HOLD_TURN" });
       await poll(() => lines(join(ctx.home, "agent.log")).filter(e => e.method === "prompt").length >= 2, "turn N+1 prompt");
