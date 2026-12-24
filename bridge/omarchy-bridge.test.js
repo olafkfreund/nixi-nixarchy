@@ -1499,3 +1499,36 @@ test("sign-in: the adapter env carries NIXI_SIGNIN_CARD only with the card; a ca
     });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("sign-in over stdin: desk_show waits, desk_hide in waiting does nothing when hidden, go/done/notnow acks, desk_hide while lent is Not now", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "nixi-195-out-"));
+  try {
+    const windows = join(dir, "windows.json");
+    writeFileSync(windows, JSON.stringify([{ windows: [{ address: "0xa1", class: "firefox", title: "Sign in" }] }]));
+    await withGrants({ env: { ...SIGNIN, NIXI_FAKE_OMARCHY_OUT_WINDOWS: windows } }, async (ctx, g) => {
+      const grantCall = mcp("agent_desktop_windows");
+      const signinCall = mcp("agent_desktop_signin");
+      await g.report([grantCall, signinCall]);
+      const a = await g.adapter();
+      const granted = a.run(grantCall.toolCallId, "agent_desktop_windows");
+      await g.grant("agent-desktop");
+      await granted;
+      const result = a.run(signinCall.toolCallId, "agent_desktop_signin", { window: "0xa1", reason: "The page needs you" });
+      const { id } = await ctx.until(e => e.type === "signin_request", "signin_request");
+      const launches = () => verbsRun(g).filter(v => v === "show" || v === "hide").length;
+      assert.deepEqual((({ ok, message }) => ({ ok, message }))(await deskAck(ctx, "desk_show", "D1")), { ok: false, message: "A sign-in is waiting" });
+      assert.equal((await deskAck(ctx, "desk_hide", "D2")).ok, true, "desk_hide in waiting with nothing shown: ok");
+      assert.equal(launches(), 0, "and no launch");
+      assert.deepEqual((({ ok, message }) => ({ ok, message }))(await deskAck(ctx, "signin_done", id)), { ok: false, message: "not shown yet" });
+      assert.equal((await deskAck(ctx, "signin_go", "s-other")).ok, false);
+      assert.equal((await deskAck(ctx, "signin_go", id)).ok, true);
+      assert.deepEqual(await ctx.until(e => e.type === "signin_lent", "signin_lent"), { type: "signin_lent", id });
+      assert.equal((await deskAck(ctx, "desk_hide", "D3")).ok, true, "desk_hide while lent");
+      assert.equal(resultText(await result), "the owner said not now");
+      assert.deepEqual(await ctx.until(e => e.type === "signin_end", "signin_end"), { type: "signin_end", id, outcome: "the owner said not now" });
+      await ctx.until(() => deskStates(ctx).at(-1) === false && verbsRun(g).includes("hide"), "hidden");
+      assert.deepEqual(verbsRun(g).filter(v => v === "show" || v === "hide"), ["show", "hide"]);
+      assert.equal((await deskAck(ctx, "signin_notnow", id)).ok, false, "after the end the id is spent");
+    });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

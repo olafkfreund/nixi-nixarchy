@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { makeFakeOmarchy } from "./testing/fake-omarchy.js";
+import { copyWith } from "./testing/copy-with.js";
 import { createBroker } from "./grant-broker.js";
 import { createRunner, launcherEnv, INTERNAL } from "./omarchy-runner.js";
 import { instructionsFor, prepareCall, scopeOf, signinOffered } from "./omarchy-mcp.js";
@@ -19,21 +20,31 @@ async function waitFor(predicate, label, ms = 5000) {
   throw new Error(`timed out waiting for ${label}`);
 }
 
-// A copy of a bridge module with one substitution, its relative imports pointed back at the real files. Reds are
-// built this way, never by editing the worktree.
-export async function copyWith(t, file, from, to) {
-  const source = readFileSync(join(here, file), "utf8");
-  assert.equal(source.split(from).length, 2, `${file}: "${from}" must occur exactly once`);
-  const dir = mkdtempSync(join(tmpdir(), "nixi-copy-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const copy = source.replace(from, to)
-    .replace(/from "\.\/([^"]+)"/g, (_, name) => `from "${pathToFileURL(join(here, name)).href}"`);
-  const path = join(dir, file.replace(/\.js$/, ".mjs"));
-  writeFileSync(path, copy);
-  return import(pathToFileURL(path).href);
+// A fake clock for the broker's idle timers and the sign-in's 5-minute timer: advance() fires what is due.
+export function fakeClock() {
+  let now = 0;
+  const timers = new Set();
+  return {
+    now: () => now,
+    set: (fn, ms) => { const timer = { fn, at: now + ms }; timers.add(timer); return timer; },
+    clear: timer => timers.delete(timer),
+    advance(ms) {
+      const until = now + ms;
+      for (;;) {
+        const due = [...timers].filter(x => x.at <= until).sort((a, b) => a.at - b.at)[0];
+        if (!due) break;
+        timers.delete(due);
+        now = due.at;
+        due.fn();
+      }
+      now = until;
+    },
+  };
 }
 
-function setup(t, { extra = {}, create = createRunner } = {}) {
+// create: the runner factory, mod: the signin module (a copyWith copy for a red). clock: a fakeClock for the broker
+// and the sign-in timer (default: real broker timers, the sign-in timer on a clock the test can fire).
+function setup(t, { extra = {}, create = createRunner, mod = { createDesk, createSignin }, clock = fakeClock(), brokerClock = null } = {}) {
   const home = mkdtempSync(join(tmpdir(), "nixi-desk-"));
   t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const runtime = join(home, "run");
@@ -49,11 +60,21 @@ function setup(t, { extra = {}, create = createRunner } = {}) {
   const state = { on: true, admit: true, capable: true, bind: null };
   const admit = () => state.admit;
   const bindTurn = async (id, tool) => (state.bind ? state.bind(id, tool) : { ok: true, turn: 1 });
-  const broker = createBroker({ now: Date.now, setTimer: (f, ms) => setTimeout(f, ms).unref(), clearTimer: clearTimeout,
-    emit: e => events.push(e), admit: () => true, onRevoke: () => {} });
   let runner;
+  let signin;
+  let desk;
+  // The bridge's onRevoke, as bridge.js has it: the kill first, then the sign-in's end or the desk's cleanup.
+  const onRevoke = (scopes, all, reason) => {
+    const killed = runner.stopScopes(scopes, all);
+    if (signin.revoked(reason, killed)) return;
+    if (reason === "stop") return;
+    killed.then(() => { if (!["turn", "idle"].includes(reason) || desk.showKilled()) desk.cleanup(reason); });
+  };
+  const broker = createBroker({ now: brokerClock ? brokerClock.now : Date.now,
+    setTimer: brokerClock ? brokerClock.set : (f, ms) => setTimeout(f, ms).unref(),
+    clearTimer: brokerClock ? brokerClock.clear : clearTimeout, emit: e => events.push(e), admit: () => true, onRevoke });
   let ids = 0;
-  const desk = createDesk({ emit: e => events.push(e), run: o => runner.runInternal(o), gate: () => state.on });
+  desk = mod.createDesk({ emit: e => events.push(e), run: o => runner.runInternal(o), gate: () => state.on });
   // state.slow(verb, n): a sleep in ms for the n-th internal launch of that verb, set for that one spawn only.
   const counts = {};
   const runInternal = o => {
@@ -62,9 +83,13 @@ function setup(t, { extra = {}, create = createRunner } = {}) {
     if (slow) env.NIXI_FAKE_OMARCHY_SLEEP_MS = String(slow);
     try { return runner.runInternal(o); } finally { if (slow) delete env.NIXI_FAKE_OMARCHY_SLEEP_MS; }
   };
-  const signin = createSignin({ runner: { runInternal, stopExternal: () => runner.stopExternal() },
-    broker, emit: e => events.push(e), admit, bindTurn, capable: () => state.capable, newId: () => `s${++ids}` });
-  runner = create({ broker, admit: () => true, env, bindTurn, onDesk: e => desk.onDesk(e), signin });
+  signin = mod.createSignin({ runner: { runInternal, stopExternal: () => runner.stopExternal() }, desk,
+    broker, emit: e => events.push(e), admit, bindTurn, capable: () => state.capable, newId: () => `s${++ids}`,
+    setTimer: clock.set, clearTimer: clock.clear });
+  // hooks[point]: an async function the runner awaits at that pause point ("granted", "child-spawned").
+  const hooks = {};
+  runner = create({ broker, admit: () => true, env, bindTurn, onDesk: e => desk.onDesk(e), signin,
+    pause: async point => { if (hooks[point]) await hooks[point](); } });
   t.after(() => runner.killAllSync());
   const lines = () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(l => JSON.parse(l)) : [];
   const runs = () => lines().filter(l => !l.event);
@@ -82,7 +107,10 @@ function setup(t, { extra = {}, create = createRunner } = {}) {
     writeFileSync(file, JSON.stringify(list));
     env[`NIXI_FAKE_OMARCHY_OUT_${verb.toUpperCase()}`] = file;
   };
-  return { home, tree, log, env, events, state, broker, runner, desk, signin, lines, runs, marks, deskStates, answer, out };
+  // Stop as the bridge runs it: revoke(all), every child dead, then the desk's cleanup with Stop's cap.
+  const stop = async () => { broker.revoke("all", "stop"); await runner.stop(); return desk.cleanup("stop"); };
+  return { home, tree, log, env, events, state, broker, runner, desk, signin, hooks, clock, lines, runs, marks, deskStates,
+    answer, out, stop };
 }
 
 const conn = (connId = 1) => ({ connId });
@@ -185,8 +213,7 @@ test("guard lines: A4's guard:epoch and guard:register in run are unchanged; run
 });
 
 test("red by substitution: without guard:internal-register's running.set an internal show outlives runner.stop()", async t => {
-  const copy = await copyWith(t, "omarchy-runner.js", "running.set(key, { entry, scope, conn: INTERNAL });",
-    "new Map().set(key, { entry, scope, conn: INTERNAL });");
+  const copy = await copyWith(t, "omarchy-runner.js", "// guard:internal-register", "running.set(key,", "new Map().set(key,");
   const red = setup(t, { extra: { NIXI_FAKE_OMARCHY_SLEEP_MS: "3000" }, create: copy.createRunner });
   const r = red.runner.runInternal({ verb: "show", scope: "foreground", timeoutMs: 10000 });
   const pid = await started(red, "show");
@@ -565,46 +592,59 @@ test("sign-in: running browser and ask calls are stopped (SIGINT) before the fir
   await call;
 });
 
-test("sign-in: A cancelled during each await (bindTurn, windows, tabs, the re-read), B starts, A resumes: A emits and launches nothing", async t => {
-  // Which internal launch of A to hold: [verb, n].
+// A is cancelled during one of its awaits, B starts, A resumes. Returns what A did after resuming.
+const AWAITS = ["bindTurn", "windows", "tabs", "reread"];
+// What the real code gives: A ends "cancelled", no signin_end, launches nothing after the cancel, and B's card carries
+// the tabs answer B read (the second one only when A's tabs read had finished: the fake takes its answer at exit).
+const cleanResume = at => ({ aResult: "cancelled", requests: [{ reason: "B", host: at === "reread" ? "second.example" : "first.example" }],
+  ends: 0, extraLaunches: 0 });
+// holdB (for the reds): B's first windows read takes 2.5 s, so A resumes while B is in preparing.
+async function cancelledDuring(t, at, mod, holdB = false) {
   const holds = { windows: ["windows", 1], tabs: ["tabs", 1], reread: ["windows", 2] };
-  for (const at of ["bindTurn", "windows", "tabs", "reread"]) {
-    const s = setup(t);
-    await grantDesk(s);
-    s.out("windows", [listing(win("0xb1", "omarchy-browser", "A page"))]);
-    s.out("tabs", [{ tabs: [{ url: "https://first.example/", current: true }] }, { tabs: [{ url: "https://second.example/", current: true }] }]);
-    let release = () => {};
-    if (at === "bindTurn") {
-      let first = true;
-      s.state.bind = async () => {
-        if (first) { first = false; await new Promise(r => { release = r; }); }
-        return { ok: true, turn: 1 };
-      };
-    } else {
-      const [verb, n] = holds[at];
-      s.state.slow = (v, count) => (v === verb && count === n ? 1500 : 0);
-    }
-    const a = signinCall(s, "cA", { window: "0xb1", reason: "A" });
-    if (at === "bindTurn") await sleep(20);
-    else await waitFor(() => verbs(s).filter(v => v === holds[at][0]).length === holds[at][1], `A's ${at}`);
-    const launchedByA = s.runs().length;
-    s.runner.cancel(conn(), "cA");
-    const b = signinCall(s, "cB", { window: "0xb1", reason: "B" });
-    await waitFor(() => requests(s).length === 1, `${at}: B's card`, 8000);
-    release();
-    assert.equal(textOf(await a), "cancelled", at);
-    await sleep(100);
-    assert.equal(requests(s).length, 1, `${at}: A emitted nothing`);
-    assert.equal(requests(s)[0].reason, "B");
-    // B's card carries the tabs answer B read: the second one only when A's tabs read had finished (the fake takes its
-    // answer at exit, so A's held tabs read answers after B's).
-    const aReadTabs = at === "reread";
-    assert.equal(requests(s)[0].host, aReadTabs ? "second.example" : "first.example", `${at}: B's host`);
-    assert.deepEqual(ends(s), [], `${at}: A was never seen, so no signin_end`);
-    assert.equal(s.runs().length, launchedByA + 3, `${at}: only B's three reads after A's`);
-    s.runner.cancel(conn(), "cB");
-    await b;
+  const s = setup(t, mod ? { mod } : {});
+  await grantDesk(s);
+  s.out("windows", [listing(win("0xb1", "omarchy-browser", "A page"))]);
+  s.out("tabs", [{ tabs: [{ url: "https://first.example/", current: true }] }, { tabs: [{ url: "https://second.example/", current: true }] }]);
+  let release = () => {};
+  if (at === "bindTurn") {
+    // A holds in bindTurn until released; B's bind takes 50 ms, so A resumes while B is still binding.
+    let first = true;
+    s.state.bind = async () => {
+      if (first) { first = false; await new Promise(r => { release = r; }); } else await sleep(50);
+      return { ok: true, turn: 1 };
+    };
+  } else {
+    const [verb, n] = holds[at];
+    s.state.slow = (v, count) => (v === verb && count === n ? 1500 : 0);
   }
+  let bPending = false;
+  const slowA = s.state.slow;
+  s.state.slow = (v, count) => {
+    if (bPending && v === "windows") { bPending = false; return 2500; }
+    return slowA ? slowA(v, count) : 0;
+  };
+  const a = signinCall(s, "cA", { window: "0xb1", reason: "A" });
+  if (at === "bindTurn") await sleep(20);
+  else await waitFor(() => verbs(s).filter(v => v === holds[at][0]).length === holds[at][1], `A's ${at}`);
+  const launchedByA = s.runs().length;
+  s.runner.cancel(conn(), "cA");
+  bPending = holdB;
+  const b = signinCall(s, "cB", { window: "0xb1", reason: "B" });
+  release();
+  await waitFor(() => requests(s).length >= 1, `${at}: B's card`, 4000).catch(() => {});
+  if (at !== "bindTurn") await sleep(1600); // A's held read ends and A resumes
+  const aResult = textOf(await Promise.race([a, sleep(3000).then(() => ({ content: [{ type: "text", text: "(A still open)" }] }))]));
+  await sleep(300);
+  const seen = { aResult, requests: requests(s).map(r => ({ reason: r.reason, host: r.host })), ends: ends(s).length,
+    extraLaunches: s.runs().length - launchedByA - 3 };
+  s.runner.cancel(conn(), "cB");
+  s.runner.cancel(conn(), "cA");
+  await Promise.race([b, sleep(1000)]);
+  return seen;
+}
+
+test("sign-in: A cancelled during each await (bindTurn, windows, tabs, the re-read), B starts, A resumes: A emits and launches nothing", async t => {
+  for (const at of AWAITS) assert.deepEqual(await cancelledDuring(t, at), cleanResume(at), at);
 });
 
 test("sign-in: a cancel or a closed connection in bindTurn or preparing ends it with no signin_request and no signin_end", async t => {
@@ -652,4 +692,431 @@ test("sign-in tool: listed and named in the instructions only with the card and 
   assert.match(instructionsFor(on), /For a sign-in, call agent_desktop_signin and let the person do it, and never use agent_desktop_ask for a sign-in\. For a payment or upload, call agent_desktop_ask with `?wait: true`?\./);
   assert.equal(findWindow(listing(FIREFOX, win("0xa3", "firefox", "Other")), "firefox"), null, "two matches name no window");
   assert.equal(findWindow(listing(FIREFOX), "address:0xA1")?.address, "0xa1");
+});
+
+// ---- Step 10: the pause, the lend lease and the end paths.
+const PAUSED = "Refused: Waiting for the owner to sign in";
+const BROKERED = [["agent_desktop_read", { window: "0xa1" }], ["agent_desktop_screenshot", { window: "0xa1" }], ["agent_desktop_controls", { window: "0xa1" }],
+  ["agent_desktop_ask", { message: "Pay now?" }], ["agent_desktop_show", {}], ["agent_desktop_hide", {}], ["agent_desktop_click", { x: 1, y: 1 }],
+  ["agent_browser_open", { url: "https://example.com/" }]];
+const lents = s => s.events.filter(e => e.type === "signin_lent");
+const hides = s => s.runs().filter(r => r.argv[0] === "hide");
+const grantCards = s => s.events.filter(e => e.type === "grant_request");
+
+// A sign-in waiting on its card (window 0xa1, firefox).
+async function openSignin(s, call = "c1", { granted = false } = {}) {
+  if (!granted) await grantDesk(s);
+  s.out("windows", [listing(FIREFOX)]);
+  const result = signinCall(s, call);
+  await waitFor(() => requests(s).length >= 1, "signin_request");
+  return { result, id: requests(s).at(-1).id };
+}
+// The same, then Show me: show exits 0, signin_lent.
+async function lend(s, call, options) {
+  const open = await openSignin(s, call, options);
+  assert.deepEqual(s.signin.go(open.id), { ok: true });
+  await waitFor(() => lents(s).length === 1, "signin_lent");
+  return open;
+}
+
+test("pause: from signin_request every brokered call is refused before a turn or a grant card, a call racing the emit included", async t => {
+  const s = setup(t);
+  await grantDesk(s);
+  s.out("windows", [listing(FIREFOX)]);
+  let binds = 0;
+  s.state.bind = async () => { binds += 1; return { ok: true, turn: 1 }; };
+  const racing = [];
+  const push = s.events.push.bind(s.events);
+  s.events.push = e => { const n = push(e); if (e.type === "signin_request") racing.push(s.runner.run(conn(2), msg("race", "agent_desktop_read", { window: "0xa1" }))); return n; };
+  const call = signinCall(s, "c1");
+  await waitFor(() => requests(s).length === 1, "signin_request");
+  const bindsAtCard = binds;
+  const results = await Promise.all(BROKERED.map(([tool, args], i) => s.runner.run(conn(2), msg(`p${i}`, tool, args))));
+  for (const [i, result] of results.entries()) assert.equal(textOf(result), PAUSED, BROKERED[i][0]);
+  assert.equal(textOf(await racing[0]), PAUSED, "the call in the emit's own tick");
+  assert.equal(binds, bindsAtCard, "no refused call bound a turn");
+  assert.equal(grantCards(s).filter(e => !e.answered).length, 0, "no grant card");
+  assert.deepEqual(verbs(s), ["windows", "windows"], "nothing launched but the sign-in's own reads");
+  s.runner.cancel(conn(), "c1");
+  await call;
+  assert.equal(s.signin.pausedReason(), null, "the pause ends with the sign-in");
+});
+
+// A call arriving while the host is read (preparing): refused before bindTurn and broker.request. `mod` swaps the runner.
+async function arrivesInPreparing(t, create) {
+  const s = setup(t, create ? { create } : {});
+  await grantDesk(s);
+  s.out("windows", [listing(FIREFOX)]);
+  s.state.slow = (verb, n) => (verb === "windows" && n === 1 ? 800 : 0);
+  let binds = 0;
+  const cardsBefore = grantCards(s).length;
+  const sign = signinCall(s, "c1");
+  await waitFor(() => s.signin.state() === "preparing", "preparing");
+  s.state.bind = async () => { binds += 1; return { ok: true, turn: 1 }; };
+  const late = s.runner.run(conn(2), msg("fg", "agent_desktop_click", { x: 1, y: 1 })); // foreground, not held: a grant card if it asks
+  const lateText = await Promise.race([late.then(textOf), sleep(300).then(() => "(waiting on a grant card)")]);
+  const seen = { lateText, binds, cards: grantCards(s).length - cardsBefore };
+  s.runner.cancel(conn(2), "fg");
+  s.runner.cancel(conn(), "c1");
+  await Promise.all([late, sign]);
+  return seen;
+}
+
+test("pause-early: a call arriving in preparing is refused in the same tick, before bindTurn and broker.request (red: pausedReason to null)", async t => {
+  assert.deepEqual(await arrivesInPreparing(t), { lateText: PAUSED, binds: 0, cards: 0 });
+  const copy = await copyWith(t, "omarchy-runner.js", "// guard:pause-early", "signin.pausedReason()", "null");
+  const red = await arrivesInPreparing(t, copy.createRunner);
+  assert.equal(red.binds, 1, "red: the copy binds a turn");
+  assert.equal(red.cards, 1, "red: the copy opens a grant card");
+});
+
+// A foreground call that holds its lease and is parked at pause("granted") while a sign-in reaches `at`, then released.
+async function parkedAcross(t, at, create) {
+  const s = setup(t, create ? { create } : {});
+  await grantDesk(s);
+  s.out("windows", [listing(FIREFOX)]);
+  let release;
+  s.hooks.granted = () => new Promise(r => { release = r; s.hooks.granted = null; });
+  const parked = s.runner.run(conn(2), msg("fg", "agent_desktop_click", { x: 1, y: 1 }));
+  await s.answer("foreground");
+  await waitFor(() => release, "parked at granted");
+  if (at === "preparing") s.state.slow = (verb, n) => (verb === "windows" && n === 1 ? 800 : 0);
+  const sign = signinCall(s, "c1");
+  await waitFor(() => s.signin.state() === at, at);
+  release();
+  const text = textOf(await parked);
+  const clicks = s.runs().filter(r => r.argv[0] === "click").length;
+  s.runner.cancel(conn(), "c1");
+  await sign;
+  return { text, clicks };
+}
+
+test("pause: a call parked at pause(granted) across preparing and across signin_request is refused and spawns nothing (red: pausedReason to null)", async t => {
+  for (const at of ["preparing", "waiting"]) assert.deepEqual(await parkedAcross(t, at), { text: PAUSED, clicks: 0 }, at);
+  const copy = await copyWith(t, "omarchy-runner.js", "// guard:pause", "signin.pausedReason()", "null");
+  assert.equal((await parkedAcross(t, "waiting", copy.createRunner)).clicks, 1, "red: the parked call spawns");
+});
+
+test("lease: signin_go runs show, signin_lent once on exit 0; done before it is 'not shown yet'; another id or a second go is ignored", async t => {
+  const s = setup(t);
+  s.env.NIXI_FAKE_OMARCHY_SLEEP_SHOW_MS = "300";
+  const { result, id } = await openSignin(s);
+  assert.deepEqual(s.signin.go("s9"), { ok: false, message: "No sign-in is waiting for that" });
+  assert.deepEqual(s.signin.go(id), { ok: true });
+  assert.deepEqual(s.signin.done(id), { ok: false, message: "not shown yet" });
+  assert.equal(s.signin.go(id).ok, false, "a second go is ignored");
+  await waitFor(() => lents(s).length === 1, "signin_lent");
+  assert.deepEqual(lents(s), [{ type: "signin_lent", id }]);
+  assert.equal(s.desk.shown(), true);
+  assert.equal(s.signin.go(id).ok, false, "go while lent is ignored");
+  assert.deepEqual(verbs(s), ["windows", "windows", "show"]);
+  await sleep(200);
+  assert.equal(lents(s).length, 1);
+  assert.deepEqual(s.signin.notnow(id), { ok: true });
+  assert.equal(textOf(await result), "the owner said not now");
+  await waitFor(() => !s.desk.shown(), "hidden");
+  assert.deepEqual(verbs(s), ["windows", "windows", "show", "hide"], "no read, screenshot or controls between show and hide");
+});
+
+test("timer: at 300 s on the fake clock 'the owner did not sign in', one hide when shown (1000 ms cap), none when not; the pause is gone", async t => {
+  for (const shown of [true, false]) {
+    const s = setup(t);
+    const { result, id } = shown ? await lend(s) : await openSignin(s);
+    s.clock.advance(299999);
+    assert.equal(s.signin.state(), shown ? "lent" : "waiting");
+    s.clock.advance(1);
+    assert.equal(textOf(await result), "the owner did not sign in");
+    assert.deepEqual(ends(s).map(e => [e.id, e.outcome]), [[id, "the owner did not sign in"]]);
+    assert.equal(s.signin.pausedReason(), null);
+    await sleep(300);
+    assert.equal(hides(s).length, shown ? 1 : 0, `shown ${shown}`);
+    assert.equal(s.desk.shown(), false);
+  }
+});
+
+test("show failing or timing out ends with 'could not show' well before 300 s: no signin_lent, one signin_end; a timed-out show gets one hide", async t => {
+  for (const how of ["fail", "timeout"]) {
+    const s = setup(t);
+    if (how === "fail") s.env.NIXI_FAKE_OMARCHY_FAIL_SHOW = "1"; else s.env.NIXI_FAKE_OMARCHY_SLEEP_SHOW_MS = "8000";
+    const { result, id } = await openSignin(s);
+    s.signin.go(id);
+    assert.equal(textOf(await result), "could not show", how);
+    assert.equal(lents(s).length, 0);
+    assert.deepEqual(ends(s).map(e => e.outcome), ["could not show"]);
+    assert.equal(s.signin.pausedReason(), null);
+    await sleep(300);
+    assert.equal(hides(s).length, how === "timeout" ? 1 : 0, `${how}: a cleanup hide only for the killed show`);
+    if (how === "timeout") assert.equal(s.marks("sigint", s.runs().find(r => r.argv[0] === "show").pid).length, 1);
+  }
+});
+
+// Show me, then an end path while the show is still running: the show is SIGINTed and waited for, then one cleanup hide.
+const END_PATHS = {
+  notnow: (s, id) => s.signin.notnow(id),
+  cancel: s => s.runner.cancel(conn(), "c1"),
+  close: s => s.runner.closeConn(conn()),
+  revoke: s => s.broker.revoke(["agent-desktop"], "switch-off"),
+  turn: s => s.broker.endTurn(),
+  stop: s => s.stop(),
+};
+async function endDuringShow(t, how, mod) {
+  const s = setup(t, mod ? { mod } : {});
+  s.env.NIXI_FAKE_OMARCHY_SLEEP_SHOW_MS = "1500";
+  const { result, id } = await openSignin(s);
+  s.signin.go(id);
+  const showPid = await started(s, "show");
+  END_PATHS[how](s, id);
+  const text = await Promise.race([result.then(textOf), sleep(3000).then(() => "(open)")]);
+  await sleep(2000);
+  const log = s.lines();
+  const sigintAt = log.findIndex(l => l.event === "sigint" && l.pid === showPid);
+  const hideAt = log.findIndex(l => !l.event && l.argv[0] === "hide");
+  return { text, sigintBeforeHide: sigintAt >= 0 && hideAt > sigintAt, hides: hides(s).length, shown: s.desk.shown(), lent: lents(s).length };
+}
+
+test("Show me then an end path while show runs (Not now, cancel, close, revoke, turn end, Stop): SIGINT, then one hide, the desktop hidden", async t => {
+  const outcome = { notnow: "the owner said not now", stop: "stopped" };
+  for (const how of Object.keys(END_PATHS)) {
+    assert.deepEqual(await endDuringShow(t, how),
+      { text: outcome[how] ?? "cancelled", sigintBeforeHide: true, hides: 1, shown: false, lent: 0 }, how);
+  }
+});
+
+test("red signin-stop-own (await entry.stop() to void entry): Not now during show leaves the show running, no hide first, the desktop shown", async t => {
+  const copy = await copyWith(t, "signin.js", "// guard:signin-stop-own", "await entry.stop()", "void entry");
+  const red = await endDuringShow(t, "notnow", copy);
+  assert.equal(red.sigintBeforeHide, false);
+  assert.equal(red.shown, true);
+});
+
+// The show exits 0 only after its sign-in ended (it ignores the SIGINT and ends at 300 ms).
+async function showOutlivesSignin(t, mod) {
+  const s = setup(t, mod ? { mod } : {});
+  s.env.NIXI_FAKE_OMARCHY_SLEEP_SHOW_MS = "300";
+  s.env.NIXI_FAKE_OMARCHY_IGNORE_INT = "1";
+  const { result, id } = await openSignin(s);
+  s.signin.go(id);
+  await started(s, "show");
+  s.runner.cancel(conn(), "c1");
+  await result;
+  await sleep(1200);
+  return { lent: lents(s).length, state: s.signin.state(), hides: hides(s).length, shown: s.desk.shown() };
+}
+
+test("a show exiting 0 after its sign-in ended: no signin_lent, one cleanup hide (red signin-resume-go: gen === current to true)", async t => {
+  assert.deepEqual(await showOutlivesSignin(t), { lent: 0, state: "none", hides: 1, shown: false });
+  const copy = await copyWith(t, "signin.js", "// guard:signin-resume-go", "gen === current", "true");
+  const red = await showOutlivesSignin(t, copy);
+  assert.equal(red.lent, 1, "red: the stale show enters lent");
+});
+
+test("stop between signin_go and a show that exits 0 after revoke(all): exactly one hide; go and show refused after", async t => {
+  const s = setup(t);
+  s.env.NIXI_FAKE_OMARCHY_SLEEP_SHOW_MS = "300";
+  s.env.NIXI_FAKE_OMARCHY_IGNORE_INT = "1";
+  const { result, id } = await openSignin(s);
+  s.signin.go(id);
+  await started(s, "show");
+  const desk = await s.stop();
+  assert.equal(textOf(await result), "stopped");
+  assert.equal(desk, true, "parts.desk");
+  assert.equal(hides(s).length, 1);
+  assert.equal(s.desk.shown(), false);
+  assert.equal(s.signin.go(id).ok, false, "signin_go after Stop is refused");
+  assert.equal(s.runs().filter(r => r.argv[0] === "show").length, 1, "no show after Stop");
+});
+
+test("stop while waiting and while lent: 'stopped', one signin_end, one unleased hide only when shown, parts.desk true", async t => {
+  for (const lent of [false, true]) {
+    const s = setup(t);
+    const { result, id } = lent ? await lend(s) : await openSignin(s);
+    const desk = await s.stop();
+    assert.equal(textOf(await result), "stopped");
+    assert.deepEqual(ends(s).map(e => [e.id, e.outcome]), [[id, "stopped"]]);
+    assert.equal(desk, true);
+    await sleep(200);
+    assert.equal(hides(s).length, lent ? 1 : 0, `lent ${lent}`);
+    assert.equal(s.signin.go(id).ok, false);
+  }
+});
+
+test("revokes end it in every state: switch-off, Guide and turn end; preparing emits nothing; one hide when shown; a later launch of it is refused by its gate", async t => {
+  for (const at of ["preparing", "waiting", "lent"]) {
+    for (const [reason, act] of [["switch-off", s => s.broker.revoke(["foreground"], "switch-off")], ["guide", s => s.broker.revoke("all", "guide")], ["turn", s => s.broker.endTurn()]]) {
+      const s = setup(t);
+      let result;
+      if (at === "preparing") {
+        await grantDesk(s);
+        s.out("windows", [listing(FIREFOX)]);
+        s.state.slow = (verb, n) => (verb === "windows" && n === 1 ? 800 : 0);
+        result = signinCall(s, "c1");
+        await waitFor(() => s.signin.state() === "preparing", "preparing");
+      } else ({ result } = at === "lent" ? await lend(s) : await openSignin(s));
+      const gen = s.signin.gen();
+      act(s);
+      assert.equal(textOf(await result), "cancelled", `${at} ${reason}`);
+      assert.equal(ends(s).length, at === "preparing" ? 0 : 1, `${at} ${reason}: signin_end`);
+      assert.equal(requests(s).length, at === "preparing" ? 0 : 1);
+      await sleep(at === "preparing" ? 1000 : 300);
+      assert.equal(hides(s).length, at === "lent" ? 1 : 0, `${at} ${reason}: hides`);
+      assert.equal(s.desk.shown(), false);
+      assert.equal(s.signin.gateFor(gen, ["preparing", "waiting", "lent", "ending"])(), false, "the revoked sign-in's gate");
+    }
+  }
+});
+
+test("signin-gen: the gate with a stale gen while B is in preparing is false (red: gen === current to true)", async t => {
+  const check = async mod => {
+    const s = setup(t, mod ? { mod } : {});
+    const a = await openSignin(s);
+    const genA = s.signin.gen();
+    s.runner.cancel(conn(), "c1");
+    await a.result;
+    s.state.slow = (verb, n) => (verb === "windows" && n === 3 ? 800 : 0);
+    const b = signinCall(s, "c2");
+    await waitFor(() => s.signin.state() === "preparing", "B preparing");
+    const open = s.signin.gateFor(genA, ["preparing"])();
+    s.runner.cancel(conn(), "c2");
+    await b;
+    return open;
+  };
+  assert.equal(await check(), false);
+  assert.equal(await check(await copyWith(t, "signin.js", "// guard:signin-gen", "gen === current", "true")), true);
+});
+
+test("signin-resume reds: with each continuation's recheck (nth 1-4) set to true, the cancelled A emits or launches", async t => {
+  for (const [nth, at] of AWAITS.entries()) {
+    // Two other guards would hide a missing recheck, so the copy drops them too: the end path's stop of A's own read
+    // (it would fail the read) and the gate's gen check (it would refuse A's next launch). B is held in preparing so
+    // the gate's state check passes.
+    const copy = await copyWith(t, "signin.js", "// guard:signin-resume", "gen === current", "true", { nth: nth + 1,
+      also: [["// guard:signin-gen", "gen === current", "true"], ["// guard:signin-stop-own", "await entry.stop()", "void entry"]] });
+    assert.deepEqual(await cancelledDuring(t, at, undefined, true), cleanResume(at), `${at}: the real code with B held`);
+    const red = await cancelledDuring(t, at, copy, true);
+    t.diagnostic(`red ${at}: ${JSON.stringify(red)}`);
+    assert.notDeepEqual(red, cleanResume(at), `${at}: the copy passed`);
+  }
+});
+
+// Idle hold: the agent-desktop grant last used 9 min before the sign-in (and a held foreground grant). The broker runs
+// on its own fake clock; the sign-in timer on another, so passing IDLE_MS does not fire it.
+async function idleAcross(t, mod) {
+  const brokerClock = fakeClock();
+  const s = setup(t, { brokerClock, ...(mod ? { mod } : {}) });
+  const fg = s.runner.run(conn(), msg("f1", "agent_desktop_click", { x: 1, y: 1 }));
+  await s.answer("foreground");
+  await fg;
+  await grantDesk(s);
+  brokerClock.advance(9 * 60_000);
+  const { result, id } = await lend(s, "c1", { granted: true });
+  const grantsBefore = s.events.filter(e => e.type === "grants").length;
+  brokerClock.advance(5 * 60_000); // 14 min since the last use, within the sign-in's own 300 s bound
+
+  const during = { held: s.broker.state(), grantsEvents: s.events.filter(e => e.type === "grants").length - grantsBefore, state: s.signin.state() };
+  s.signin.notnow(id);
+  await result;
+  await sleep(300);
+  brokerClock.advance(10 * 60_000 - 1);
+  const justBefore = s.broker.state();
+  brokerClock.advance(1);
+  return { during, justBefore, after: s.broker.state() };
+}
+
+test("idle hold: IDLE_MS since the last use passes during a lent sign-in and nothing is revoked; afterwards the clock runs from its end (red: broker.used( to void ()", async t => {
+  const seen = await idleAcross(t);
+  assert.equal(seen.during.state, "lent");
+  assert.equal(seen.during.grantsEvents, 0, "no grants event during the sign-in");
+  assert.equal(seen.during.held.agentDesktop, true);
+  assert.equal(seen.during.held.foreground, true);
+  assert.equal(seen.justBefore.agentDesktop, true, "not revoked at IDLE_MS - 1 ms after the end");
+  assert.equal(seen.justBefore.foreground, true);
+  assert.equal(seen.after.agentDesktop, false, "revoked at IDLE_MS after the end");
+  assert.equal(seen.after.foreground, false);
+  const red = await idleAcross(t, await copyWith(t, "signin.js", "// guard:idle-hold", "broker.used(", "void ("));
+  assert.equal(red.during.held.agentDesktop, false, "red: the idle revoke fires during the sign-in");
+});
+
+// A non-Stop end (the call's cancel) of a lent sign-in; the turn ends while the cleanup hide runs.
+async function turnEndsDuringCleanup(t, mod) {
+  const s = setup(t, mod ? { mod } : {});
+  await lend(s);
+  s.env.NIXI_FAKE_OMARCHY_SLEEP_HIDE_MS = "400";
+  s.runner.cancel(conn(), "c1");
+  const pid = await started(s, "hide");
+  s.broker.endTurn();
+  await sleep(900);
+  return { sigints: s.marks("sigint", pid).length, shown: s.desk.shown(), hides: hides(s).length };
+}
+
+test("a non-Stop end with the turn ending during the cleanup hide: no SIGINT, hidden (red cleanup-scope: scope: null to scope: \"foreground\")", async t => {
+  assert.deepEqual(await turnEndsDuringCleanup(t), { sigints: 0, shown: false, hides: 1 });
+  const red = await turnEndsDuringCleanup(t, await copyWith(t, "signin.js", "// guard:cleanup-scope", "scope: null", 'scope: "foreground"'));
+  assert.equal(red.sigints, 1, "red: endTurn SIGINTs the hide");
+  assert.equal(red.shown, true, "red: the desktop is left shown");
+});
+
+// A model show spawned before a cleanup claimed, exiting 0 after the cleanup hide; then Stop.
+async function showBeforeClaimThenStop(t, mod) {
+  const s = setup(t, mod ? { mod } : {});
+  const first = await granted(s, "m1", "agent_desktop_show", "foreground");
+  assert.equal(first.isError, undefined);
+  s.env.NIXI_FAKE_OMARCHY_SLEEP_SHOW_MS = "600";
+  const late = s.runner.run(conn(), msg("m2", "agent_desktop_show"));
+  await started(s, "show");
+  const cleaned = await s.desk.cleanup("turn"); // hides the first show; the second is still running
+  await late;
+  const shownBeforeStop = s.desk.shown();
+  let acked = false;
+  const stop = s.stop().then(desk => { acked = true; return desk; });
+  const hidesAtAck = await stop.then(() => hides(s).length);
+  return { cleaned, shownBeforeStop, desk: await stop, acked, hides: hidesAtAck, shown: s.desk.shown() };
+}
+
+test("cleanup-release: a show spawned before the claim exits 0 after the cleanup hide; Stop launches one more hide, parts.desk true after it (red: claim = claim)", async t => {
+  assert.deepEqual(await showBeforeClaimThenStop(t), { cleaned: true, shownBeforeStop: true, desk: true, acked: true, hides: 2, shown: false });
+  const red = await showBeforeClaimThenStop(t, await copyWith(t, "signin.js", "// guard:cleanup-release", "claim = null", "claim = claim"));
+  assert.equal(red.hides, 1, "red: the kept claim launches no second hide");
+  assert.equal(red.shown, true, "red: the desktop is left shown");
+});
+
+test("re-run rule: a cancel's cleanup hide SIGINTed by a Guide (or switch-off) revoke(all) runs again from that revoke; a repeat after it launches none", async t => {
+  for (const reason of ["guide", "switch-off"]) {
+    const s = setup(t);
+    await lend(s);
+    s.env.NIXI_FAKE_OMARCHY_SLEEP_HIDE_MS = "400";
+    s.runner.cancel(conn(), "c1");
+    const pid = await started(s, "hide");
+    delete s.env.NIXI_FAKE_OMARCHY_SLEEP_HIDE_MS;
+    s.broker.revoke("all", reason);
+    await waitFor(() => hides(s).length === 2 && !s.desk.shown(), `${reason}: the second hide`);
+    assert.equal(s.marks("sigint", pid).length, 1, reason);
+    assert.equal(await s.desk.cleanup(reason), true);
+    await sleep(200);
+    assert.equal(hides(s).length, 2, `${reason}: a repeat after a completed cleanup launches none`);
+  }
+});
+
+test("two ends in one tick (the timer and Stop): one signin_end, one hide", async t => {
+  const s = setup(t);
+  const { result } = await lend(s);
+  s.clock.advance(300000);
+  const desk = await s.stop();
+  assert.equal(textOf(await result), "the owner did not sign in");
+  assert.equal(ends(s).length, 1);
+  assert.equal(desk, true);
+  await sleep(300);
+  assert.equal(hides(s).length, 1);
+  assert.equal(s.desk.shown(), false);
+});
+
+test("after a sign-in ends, a later call runs under its own grant: a foreground call opens its own card", async t => {
+  const s = setup(t);
+  const { result, id } = await lend(s);
+  s.signin.notnow(id);
+  await result;
+  const cards = grantCards(s).length;
+  const call = s.runner.run(conn(), msg("after", "agent_desktop_click", { x: 1, y: 1 }));
+  await waitFor(() => grantCards(s).length === cards + 1, "its own grant card");
+  s.runner.cancel(conn(), "after");
+  assert.equal(textOf(await call), "Refused: The call was withdrawn");
 });

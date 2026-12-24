@@ -53,6 +53,8 @@ export function createRunner({ broker, admit, bindTurn, env, pause = async () =>
     if (tool === "agent_desktop_signin" && signin) return signin.start(conn, { call, toolUseId, args });
     const prepared = prepareCall(tool, args ?? {}, env);
     if (prepared.refused) return prepared.refused;
+    // #195: while a sign-in is open no brokered call binds a turn or asks for a grant.
+    const early = signin && signin.pausedReason(); if (early) return refused(early); // guard:pause-early
     if (timeoutOf) prepared.timeoutMs = Math.min(prepared.timeoutMs, timeoutOf(tool, args));
     const scope = scopeOf(tool, args);
     const key = keyOf(conn, call);
@@ -75,6 +77,7 @@ export function createRunner({ broker, admit, bindTurn, env, pause = async () =>
       if (scope && broker.epochOf(scope) !== seen) return refused("the grant ended before the call could start"); // guard:epoch
       const admitted = admit(scope, bound.turn);
       if (admitted !== true) return refused(admitted);
+      const stopped = signin && signin.pausedReason(); if (stopped) return refused(stopped); // guard:pause
       entry = startChild(prepared, env, () => { running.delete(key); if (DESK_TOOLS.has(tool)) onDesk({ tool, phase: "exit", entry }); });
       running.set(key, { entry, scope, conn }); // guard:register
       if (DESK_TOOLS.has(tool)) onDesk({ tool, phase: "spawned", entry });

@@ -17,6 +17,7 @@ export function createDesk({ emit, run, gate }) {
   let claim = null; // the running cleanup hide's promise
   let inFlight = 0; // internal shows and hides running: an owner show or hide meeting one is refused
   const hideGen = new WeakMap(); // hide entry -> deskGen when it spawned
+  const hides = new Set(); // the done promises of internal hides in flight
 
   function setShown(value) {
     if (shown === value) return;
@@ -55,6 +56,10 @@ export function createDesk({ emit, run, gate }) {
     if (started.ok) {
       inFlight += 1;
       spawned(verb, started.entry);
+      if (verb === "hide") {
+        hides.add(started.done);
+        started.done.then(() => hides.delete(started.done));
+      }
     }
     return started;
   }
@@ -87,6 +92,8 @@ export function createDesk({ emit, run, gate }) {
 
   return {
     onDesk,
+    launch, // the sign-in's own show and hide: counted, tracked and recorded like the owner's
+    settled: () => Promise.all([...hides]), // every internal hide in flight has ended
     show: () => owner("show"),
     hide: () => owner("hide"),
     cleanup,
@@ -133,32 +140,40 @@ const browserOnly = (listing, win) => {
   return browsers.length === 1 && browsers[0].address === win.address;
 };
 
-// runner: { runInternal, stopExternal }. capable(): NIXI_SIGNIN_CARD=1 and the grant socket. admit(scope, turn) and
-// bindTurn are the runner's own.
-export function createSignin({ runner, broker, emit, admit, bindTurn, capable, newId }) {
-  let state = "none"; // none, preparing, waiting (later steps: lent, ending)
-  let record = null; // { conn, call, gen, id, resolve, outcome }
+// runner: { runInternal, stopExternal }; desk: createDesk's. capable(): NIXI_SIGNIN_CARD=1 and the grant socket.
+// admit(scope, turn) and bindTurn are the runner's own. setTimer/clearTimer run the 5-minute timer (a test's fake).
+// States: none -> preparing -> waiting -> lent -> ending -> none. The pause holds in every state but none.
+export function createSignin({ runner, desk, broker, emit, admit, bindTurn, capable, newId,
+  setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = timer => clearTimeout(timer) }) {
+  let state = "none";
+  let record = null; // { conn, call, gen, id, resolve, outcome, lease, timer }
   let counter = 0;
   let current = 0;
+  const own = new Set(); // the entries of the sign-in's own launches, removed at exit
   const sameCall = (a, b) => typeof a === typeof b && a === b;
-  const holdIdle = () => { broker.used("agent-desktop"); broker.used("foreground"); }; // guard:idle-hold
+  const holdIdle = () => ["agent-desktop", "foreground"].forEach(scope => broker.used(scope)); // guard:idle-hold
+  const exitedOk = entry => entry.child.exitCode === 0;
+  const keep = started => { if (started.ok) own.add(started.entry); return started; };
+  const untrack = entry => own.delete(entry);
 
-  // The gate of every sign-in launch through runInternal.
-  const gateFor = (gen, ...states) => () => {
-    if (gen !== current) return false; // guard:signin-gen
-    return states.includes(state) && broker.state().agentDesktop === true;
+  // The gate of every sign-in launch through runInternal: this sign-in, in one of `states`, with the agent-desktop
+  // grant live and, from signin_go on, its one-shot signin lease.
+  const gateFor = (gen, states, lease = false) => () => {
+    if (!(gen === current)) return false; // guard:signin-gen
+    return states.includes(state) && (!lease || record?.lease === true) && broker.state().agentDesktop === true;
   };
 
-  // One of the bridge's own reads, capped at 3 s: the parsed JSON, or null for any failure.
+  // One of the bridge's own reads in preparing, capped at 3 s: the parsed JSON, or null for any failure.
   async function read(verb, gen) {
-    const started = runner.runInternal({ verb, scope: "foreground", timeoutMs: READ_MS, gate: gateFor(gen, "preparing") });
+    const started = keep(runner.runInternal({ verb, scope: "foreground", timeoutMs: READ_MS,
+      gate: gateFor(gen, ["preparing"]), onExit: untrack }));
     if (!started.ok) return null;
     const { error, stdout } = await started.done;
     if (error) return null;
     try { return JSON.parse(stdout); } catch { return null; }
   }
 
-  // Ends this sign-in's record without a card: the companion never saw it, so nothing is emitted.
+  // Ends a sign-in in preparing without a card: the companion never saw it, so nothing is emitted.
   function drop(mine, result) {
     if (record === mine) {
       record = null;
@@ -169,27 +184,94 @@ export function createSignin({ runner, broker, emit, admit, bindTurn, capable, n
     return result;
   }
 
-  // First wins: ends the open sign-in with `outcome`. From `waiting` on the companion saw the card, so signin_end
-  // goes out once; before that the waiting start() returns "cancelled" at its next recheck.
-  function cancel(outcome) {
-    const mine = record;
-    if (!mine) return false;
+  // Every end path. First wins and only for `mine`: a stale chain ends nothing. It drops the lease and the pause at
+  // once, resolves the tool, emits the one signin_end (from waiting on), then stops the sign-in's own children, waits
+  // for `after` (a revoke's kill) and, unless Stop owns the hide (cleanup null), calls the desk's cleanup.
+  function end(mine, outcome, { cleanup = "signin", after = null } = {}) {
+    if (!mine || record !== mine) return Promise.resolve(false);
     const seen = state !== "preparing";
     record = null;
     state = "none";
     current = ++counter;
+    if (mine.timer) clearTimer(mine.timer);
+    mine.lease = false;
     mine.outcome = outcome;
     holdIdle();
     if (seen && mine.id) emit({ type: "signin_end", id: mine.id, outcome });
     mine.resolve?.(text(outcome));
-    return true;
+    const children = [...own];
+    return (async () => {
+      await Promise.all(children.map(async entry => { await entry.stop(); })); // guard:signin-stop-own
+      await after;
+      if (cleanup) await desk.cleanup(cleanup);
+      return true;
+    })();
   }
 
   // The runner's cancel(conn, call) and closeConn(conn) (call omitted).
   function cancelFor(conn, call) {
     if (!record || record.conn.connId !== conn.connId) return;
     if (arguments.length > 1 && !sameCall(record.call, call)) return;
-    cancel("cancelled");
+    end(record, "cancelled");
+  }
+
+  // A grant revoke. Stop ends it as "stopped" and leaves the hide to the stop handler; every other revoke ends it as
+  // "cancelled" and hides after the revoke's kill. True when a sign-in was open.
+  function revoked(reason, killed) {
+    if (!record) return false;
+    if (reason === "stop") end(record, "stopped", { cleanup: null });
+    else end(record, "cancelled", { cleanup: reason, after: killed });
+    return true;
+  }
+
+  // signin_go {id}: acked at once by the caller. Mints the one-shot lease, waits for any internal hide in flight, runs
+  // show, and only on exit 0 for this same sign-in enters lent and emits signin_lent.
+  function go(id) {
+    const mine = record;
+    if (!mine || state !== "waiting" || typeof id !== "string" || id !== mine.id) return { ok: false, message: "No sign-in is waiting for that" }; // guard:signin-id
+    if (mine.lease) return { ok: false, message: "Already showing" };
+    mine.lease = true;
+    const gen = mine.gen;
+    (async () => {
+      await desk.settled(); // an owner desk_hide in waiting, or a previous cleanup hide
+      const started = keep(desk.launch("show", { scope: "foreground", timeoutMs: SHOW_MS, gate: gateFor(gen, ["waiting"], true), onExit: untrack }));
+      if (!started.ok) return void end(mine, "could not show");
+      await started.done;
+      if (!(gen === current)) return; // guard:signin-resume-go
+      if (!exitedOk(started.entry)) return void end(mine, "could not show");
+      state = "lent";
+      emit({ type: "signin_lent", id });
+    })();
+    return { ok: true };
+  }
+
+  // The hand-back: hide, then (step 11) the one check read. Every continuation rechecks the generation.
+  async function handBack(mine) {
+    const gen = mine.gen;
+    state = "ending";
+    const started = keep(desk.launch("hide", { scope: "foreground", timeoutMs: SHOW_MS, gate: gateFor(gen, ["ending"], true), onExit: untrack }));
+    if (started.ok) await started.done;
+    if (!(gen === current)) return; // guard:signin-handback
+    end(mine, "could not tell"); // fail closed until step 11's check read classifies it
+  }
+
+  // signin_done {id}: valid only while lent.
+  function done(id) {
+    const mine = record;
+    if (!mine || typeof id !== "string" || id !== mine.id) return { ok: false, message: "No sign-in is waiting for that" };
+    if (state === "waiting") return { ok: false, message: "not shown yet" };
+    if (state !== "lent") return { ok: false, message: "The sign-in is already ending" };
+    handBack(mine);
+    return { ok: true };
+  }
+
+  // signin_notnow {id}, and desk_hide while lent: no check read, the desktop is only put away.
+  function notnow(id) {
+    const mine = record;
+    if (!mine || typeof id !== "string" || id !== mine.id || !["waiting", "lent"].includes(state))
+      return { ok: false, message: "No sign-in is waiting for that" };
+    end(mine, "the owner said not now");
+    return { ok: true };
   }
 
   async function start(conn, { call, toolUseId, args }) {
@@ -199,7 +281,7 @@ export function createSignin({ runner, broker, emit, admit, bindTurn, capable, n
     const mine = record = { conn, call, gen };
     const ended = () => text(mine.outcome ?? "cancelled");
     const bound = await bindTurn(toolUseId, "agent_desktop_signin");
-    if (gen !== current) return ended(); // guard:signin-resume
+    if (!(gen === current)) return ended(); // guard:signin-resume
     // One synchronous section: every check, then preparing. The model gives only window and reason.
     const reason = clean(args?.reason, 120);
     let why = null;
@@ -217,28 +299,38 @@ export function createSignin({ runner, broker, emit, admit, bindTurn, capable, n
     // Calls already running are stopped before the first read; nothing else can start during preparing.
     await runner.stopExternal();
     const first = await read("windows", gen);
-    if (gen !== current) return ended(); // guard:signin-resume
+    if (!(gen === current)) return ended(); // guard:signin-resume
     if (!first) return drop(mine, refused("Nixi could not list the agent desktop's windows"));
     const win = findWindow(first, args.window);
     if (!win) return drop(mine, refused("no single window on the agent desktop matches that name"));
     let host = null;
     if (browserOnly(first, win)) {
       const tabs = await read("tabs", gen);
-      if (gen !== current) return ended(); // guard:signin-resume
+      if (!(gen === current)) return ended(); // guard:signin-resume
       const open = Array.isArray(tabs?.tabs) ? tabs.tabs.filter(t => t?.current === true) : [];
       host = open.length === 1 ? hostOf(open[0].url) : null;
     }
     host ??= hostOf(win.url); // windows --own carries no URL on the scouted build: this stays null there
     // The card shows the page the owner is asked about: a window that closed or changed title ends it, no card.
     const again = await read("windows", gen);
-    if (gen !== current) return ended(); // guard:signin-resume
+    if (!(gen === current)) return ended(); // guard:signin-resume
     const now = again && findWindow(again, win.address);
     if (!now || now.title !== win.title) return drop(mine, text("cancelled"));
+    // No Super+U poll: no deployed output says shown or hidden (step 8a), so lent ends at Done, Not now, the timer or
+    // Stop (and the other end paths).
     state = "waiting";
+    mine.timer = setTimer(() => end(mine, "the owner did not sign in"), SIGNIN_TIMEOUT_MS);
     emit({ type: "signin_request", id: mine.id, app: clean(win.class, 60), title: clean(win.title, 60), host, reason,
       timeoutMs: SIGNIN_TIMEOUT_MS });
     return new Promise(resolve => { mine.resolve = resolve; });
   }
 
-  return { start, cancelFor, cancel, state: () => state, gateFor };
+  return {
+    start, go, done, notnow, cancelFor, revoked, gateFor,
+    cancel: outcome => end(record, outcome),
+    pausedReason: () => (state === "none" ? null : "Waiting for the owner to sign in"),
+    state: () => state,
+    openId: () => record?.id ?? null,
+    gen: () => current,
+  };
 }

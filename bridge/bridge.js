@@ -534,6 +534,7 @@ let broker = null;
 let grantServer = null;
 let runner = null;
 let desk = null;
+let signin = null;
 let turn = 0;                      // incremented at each prompt
 let stoppedThrough = 0;            // monotonic: every Stop raises it to the current turn
 let turnEnded = Promise.resolve(); // settles when the running prompt's finally has run
@@ -869,6 +870,7 @@ function startBroker() {
     // Stop calls it itself; a turn-end or idle revoke only for a killed show, never for one the owner showed.
     onRevoke: (scopes, all, reason) => {
       const killed = runner?.stopScopes(scopes, all) ?? Promise.resolve();
+      if (signin?.revoked(reason, killed)) return; // an open sign-in ends; it hides after the kill (Stop: the stop handler)
       if (reason === "stop") return;
       killed.then(() => { if (!["turn", "idle"].includes(reason) || desk.showKilled()) desk.cleanup(reason); });
     },
@@ -876,8 +878,8 @@ function startBroker() {
   desk = createDesk({ emit, run: options => runner.runInternal(options),
     gate: () => desktopAgents.includes("omarchy") && omarchyOnDisk() });
   // #195: the sign-in is offered only with the card (NIXI_SIGNIN_CARD=1) and the grant socket.
-  const signin = createSignin({ runner: { runInternal: o => runner.runInternal(o), stopExternal: () => runner.stopExternal() },
-    broker, emit, admit, bindTurn, capable: () => Boolean(signinReady().signin && grantServer), newId: randomUUID });
+  signin = createSignin({ runner: { runInternal: o => runner.runInternal(o), stopExternal: () => runner.stopExternal() },
+    desk, broker, emit, admit, bindTurn, capable: () => Boolean(signinReady().signin && grantServer), newId: randomUUID });
   runner = createRunner({ broker, admit, bindTurn, env: launcherEnv(process.env, omarchyAgent?.path ?? ""),
     pause: name => (pausePoints.size ? pauseAt(name) : undefined), onDesk: event => desk.onDesk(event), signin });
 }
@@ -901,9 +903,20 @@ async function deskCommand(message) {
   const id = stopId(message.id);
   if (!desk || !desktopAgents.includes("omarchy") || !omarchyOnDisk())
     return ack(of, false, { id, message: "Omarchy is switched off: turn it on in Nixi's Settings" });
+  // While a sign-in is open: desk_hide in waiting hides and leaves it waiting, in lent it is Not now; the rest waits.
+  const open = signin?.state() ?? "none";
+  if (open === "lent" && of === "desk_hide") return ack(of, signin.notnow(signin.openId()).ok, { id });
+  if (open !== "none" && !(open === "waiting" && of === "desk_hide")) return ack(of, false, { id, message: "A sign-in is waiting" });
   const result = await (of === "desk_show" ? desk.show() : desk.hide());
   ack(of, result.ok, { id, ...(result.message ? { message: result.message } : {}) });
   if (desk.showKilled()) desk.cleanup("owner"); // after the ack: a killed show may be on screen
+}
+
+// #195: the card's buttons. Acked at once, before any show or hide runs.
+function signinCommand(message) {
+  const of = message.type;
+  const result = signin ? signin[of.slice("signin_".length)](message.id) : { ok: false, message: "No sign-in is waiting for that" };
+  ack(of, result.ok, { id: stopId(message.id), ...(result.message ? { message: result.message } : {}) });
 }
 
 const stopId = id => (typeof id === "string" ? id.slice(0, 200) : Number.isFinite(id) ? id : null);
@@ -1393,6 +1406,7 @@ input.on("line", (line) => {
   if (message.type === "stop") return void stopEverything(message);
   // #195: the owner's show and hide. No grant, no card, between tasks too; Stop is the only other ungated message.
   if (message.type === "desk_show" || message.type === "desk_hide") return void deskCommand(message);
+  if (message.type === "signin_go" || message.type === "signin_done" || message.type === "signin_notnow") return void signinCommand(message);
   if (message.type === "grant") {
     if (typeof message.id !== "string" || !["allow", "deny"].includes(message.answer)) return;
     if (!broker?.answer(message.id, message.answer === "allow"))
