@@ -900,7 +900,7 @@ test("stop: the ack is matched by id, with all four parts true inside 2 s", asyn
     ctx.send({ type: "stop", id: "other" });
     const ack = await g.stop("mine");
     assert.equal(ack.id, "mine");
-    assert.deepEqual({ ok: ack.ok, parts: ack.parts, forced: ack.forced }, { ok: true, parts: { grants: true, calls: true, browser: true, turn: true }, forced: 0 });
+    assert.deepEqual({ ok: ack.ok, parts: ack.parts, forced: ack.forced }, { ok: true, parts: { grants: true, calls: true, browser: true, turn: true, desk: true }, forced: 0 });
     assert.ok(ack.ms < 2000, `${ack.ms} ms`);
     assert.equal(g.marks("released", pid).length, 1);
     assert.equal(g.marks("quit").length >= 1, true);
@@ -952,7 +952,7 @@ test("stop: an unknown message type is ignored, and stop still answers", async (
 test("stop: at Guide and with no session (Codex at Guide), stop runs and acks", async () => {
   await withGrants({ settings: { trust: "guide" } }, async (ctx, g) => {
     const ack = await g.stop("guide");
-    assert.deepEqual(ack.parts, { grants: true, calls: true, browser: true, turn: true });
+    assert.deepEqual(ack.parts, { grants: true, calls: true, browser: true, turn: true, desk: true });
   });
   await withGrants({ env: { NIXI_AGENT: "codex" }, settings: { trust: "guide" } }, async (ctx, g) => {
     const ack = await g.stop("codex");
@@ -1216,5 +1216,246 @@ test("review F5: Stop leaves no bind waker and no decision for a refused card", 
       const left = JSON.parse(readFileSync(join(g.pauseDir, "stop-acked.1.entered"), "utf8"));
       assert.deepEqual(left, { bindWaiters: 0, decisions: 0, turns: 0 });
     } finally { adapter.stop(); }
+  });
+});
+
+// ---- #195: the owner's show and hide (desk_show, desk_hide), the shown state and Stop's parts.desk.
+async function deskAck(ctx, of, id) {
+  const started = Date.now();
+  ctx.send({ type: of, id });
+  const ack = await ctx.until(e => e.type === "ack" && e.of === of && e.id === id, `${of} ack ${id}`);
+  return { ...ack, ms: Date.now() - started };
+}
+const deskStates = ctx => ctx.events.filter(e => e.type === "desk_state").map(e => e.shown);
+const verbsRun = g => g.runs().map(r => r.argv[0]);
+const pidsOf = (g, verb) => g.runs().filter(r => r.argv[0] === verb).map(r => r.pid);
+const SIGNIN = { NIXI_SIGNIN_CARD: "1" };
+
+test("desk_show with no grant and no turn: one show, no grant_request, no grants event; hide, show again, nothing to hide", async () => {
+  await withGrants({ env: SIGNIN }, async (ctx, g) => {
+    assert.equal(ctx.events.find(e => e.type === "ready").signin, true);
+    await ctx.until(e => e.type === "desk_state", "desk_state after ready");
+    assert.deepEqual(deskStates(ctx), [false], "desk_state follows ready");
+    const grantsBefore = ctx.events.filter(e => e.type === "grants" || e.type === "grant_request").length;
+    const shown = await deskAck(ctx, "desk_show", "D1");
+    assert.deepEqual({ ok: shown.ok, message: shown.message }, { ok: true, message: undefined });
+    assert.deepEqual(verbsRun(g), ["show"]);
+    assert.deepEqual(g.runs()[0].argv, ["show", "--json"]);
+    assert.deepEqual(deskStates(ctx), [false, true]);
+    assert.equal((await deskAck(ctx, "desk_show", "D2")).ok, true);
+    assert.deepEqual(verbsRun(g), ["show"], "shown already: no launch");
+    assert.deepEqual(deskStates(ctx), [false, true], "and no desk_state");
+    assert.equal((await deskAck(ctx, "desk_hide", "D3")).ok, true);
+    assert.equal((await deskAck(ctx, "desk_show", "D4")).ok, true);
+    assert.equal((await deskAck(ctx, "desk_hide", "D5")).ok, true);
+    assert.equal((await deskAck(ctx, "desk_hide", "D6")).ok, true);
+    assert.deepEqual(verbsRun(g), ["show", "hide", "show", "hide"], "nothing shown: the last hide ran nothing");
+    assert.deepEqual(deskStates(ctx), [false, true, false, true, false]);
+    assert.equal(ctx.events.filter(e => e.type === "grants" || e.type === "grant_request").length, grantsBefore);
+  });
+});
+
+test("without NIXI_SIGNIN_CARD=1 ready has no signin and no desk_state follows it", async () => {
+  await withGrants({}, async ctx => {
+    assert.equal("signin" in ctx.events.find(e => e.type === "ready"), false);
+    await sleep(200);
+    assert.deepEqual(deskStates(ctx), []);
+  });
+});
+
+test("desk_show and desk_hide work with a turn running", async () => {
+  await withGrants({ env: SIGNIN }, async (ctx, g) => {
+    await g.hold([]);
+    assert.equal((await deskAck(ctx, "desk_show", "D1")).ok, true);
+    assert.equal((await deskAck(ctx, "desk_hide", "D2")).ok, true);
+    assert.deepEqual(verbsRun(g), ["show", "hide"]);
+  });
+});
+
+test("a failing show acks false with shown unchanged; a timed-out show acks false and then one cleanup hide runs", async () => {
+  await withGrants({ env: { ...SIGNIN, NIXI_FAKE_OMARCHY_FAIL_SHOW: "1" } }, async (ctx, g) => {
+    const ack = await deskAck(ctx, "desk_show", "D1");
+    assert.deepEqual({ ok: ack.ok, message: ack.message }, { ok: false, message: "Could not show the agent desktop" });
+    await sleep(300);
+    assert.deepEqual(verbsRun(g), ["show"]);
+    assert.deepEqual(deskStates(ctx), [false]);
+  });
+  await withGrants({ env: { ...SIGNIN, NIXI_FAKE_OMARCHY_SLEEP_SHOW_MS: "8000" } }, async (ctx, g) => {
+    const ack = await deskAck(ctx, "desk_show", "D1");
+    assert.deepEqual({ ok: ack.ok, message: ack.message }, { ok: false, message: "Could not show the agent desktop" });
+    assert.ok(ack.ms >= 4900 && ack.ms < 7000, `the 5 s cap (${ack.ms})`);
+    await poll(() => verbsRun(g).length === 2, "the cleanup hide");
+    assert.deepEqual(verbsRun(g), ["show", "hide"]);
+    await poll(() => deskStates(ctx).length === 1 && g.marks("ready", pidsOf(g, "hide")[0]).length > 0, "hide ran");
+  });
+});
+
+test("busy: an owner show or hide meeting an internal show in flight is refused inside 100 ms and launches nothing", async () => {
+  await withGrants({ env: { ...SIGNIN, NIXI_FAKE_OMARCHY_SLEEP_SHOW_MS: "1000" } }, async (ctx, g) => {
+    ctx.send({ type: "desk_show", id: "D1" });
+    await poll(() => g.runs().length === 1 && g.marks("ready", g.runs()[0].pid).length > 0, "show ready");
+    for (const [of, id] of [["desk_show", "D2"], ["desk_hide", "D3"]]) {
+      const ack = await deskAck(ctx, of, id);
+      assert.deepEqual({ ok: ack.ok, message: ack.message }, { ok: false, message: "busy, try again" });
+      assert.ok(ack.ms < 100, `${of} answered in ${ack.ms} ms`);
+    }
+    assert.equal((await ctx.until(e => e.type === "ack" && e.id === "D1", "D1")).ok, true);
+    assert.deepEqual(verbsRun(g), ["show"]);
+  });
+});
+
+test("stop while an owner show is in flight: acked inside 2 s, the show SIGINTed, desk_show false, one 300 ms hide untouched", async () => {
+  await withGrants({ env: { ...SIGNIN, NIXI_FAKE_OMARCHY_SLEEP_SHOW_MS: "3000", NIXI_FAKE_OMARCHY_SLEEP_HIDE_MS: "300" } }, async (ctx, g) => {
+    ctx.send({ type: "desk_show", id: "D1" });
+    const pid = await g.started(null, 1);
+    const ack = await g.stop("S1");
+    assert.ok(ack.ms < 2000, `stop acked in ${ack.ms} ms`);
+    assert.equal((await ctx.until(e => e.type === "ack" && e.of === "desk_show" && e.id === "D1", "D1")).ok, false);
+    assert.equal(g.marks("sigint", pid).length, 1);
+    await sleep(200);
+    assert.equal(g.marks("landed", pid).length, 0, "no later output from the show");
+    assert.deepEqual(verbsRun(g), ["show", "hide"], "the killed show gets one cleanup hide");
+    const hide = pidsOf(g, "hide")[0];
+    assert.equal(g.marks("sigint", hide).length, 0, "Stop's own snapshot did not reach the hide");
+    assert.equal(g.marks("landed", hide).length, 1);
+    assert.equal(ack.parts.desk, true);
+    assert.ok(!deskStates(ctx).includes(true), "shown never became true");
+  });
+});
+
+test("stop with the owner's show on screen and no sign-in: one cleanup hide, parts.desk true; a second stop runs none", async () => {
+  await withGrants({ env: SIGNIN }, async (ctx, g) => {
+    assert.equal((await deskAck(ctx, "desk_show", "D1")).ok, true);
+    const first = await g.stop("S1");
+    assert.equal(first.parts.desk, true);
+    assert.equal(first.ok, true);
+    const second = await g.stop("S2");
+    assert.equal(second.parts.desk, true);
+    assert.deepEqual(verbsRun(g), ["show", "hide"]);
+    assert.deepEqual(deskStates(ctx), [false, true, false]);
+  });
+});
+
+test("stop with nothing shown and nothing in flight runs no hide", async () => {
+  await withGrants({ env: SIGNIN }, async (ctx, g) => {
+    const ack = await g.stop("S1");
+    assert.equal(ack.parts.desk, true);
+    assert.deepEqual(verbsRun(g), []);
+  });
+});
+
+test("stop whose cleanup hide outlasts the 500 ms cap: SIGINTed, parts.desk false, the other parts true", async () => {
+  await withGrants({ env: { ...SIGNIN, NIXI_FAKE_OMARCHY_SLEEP_HIDE_MS: "900" } }, async (ctx, g) => {
+    assert.equal((await deskAck(ctx, "desk_show", "D1")).ok, true);
+    const ack = await g.stop("S1");
+    assert.deepEqual(ack.parts, { grants: true, calls: true, browser: true, turn: true, desk: false });
+    assert.equal(ack.ok, false);
+    assert.equal(g.marks("sigint", pidsOf(g, "hide")[0]).length, 1);
+  });
+});
+
+test("stop with a turn running: the turn ends (endTurn revokes foreground) while the cleanup hide runs, and the hide completes", async () => {
+  await withGrants({ env: { ...SIGNIN, NIXI_FAKE_OMARCHY_SLEEP_HIDE_MS: "400" } }, async (ctx, g) => {
+    assert.equal((await deskAck(ctx, "desk_show", "D1")).ok, true);
+    await g.hold([]);
+    const ack = await g.stop("S1");
+    assert.deepEqual(ack.parts, { grants: true, calls: true, browser: true, turn: true, desk: true });
+    const hide = pidsOf(g, "hide")[0];
+    assert.equal(g.marks("sigint", hide).length, 0);
+    assert.equal(g.marks("landed", hide).length, 1);
+    assert.deepEqual(deskStates(ctx), [false, true, false]);
+  });
+});
+
+test("an owner show killed by a turn-end revoke acks false, counts as showKilled and gets one cleanup hide", async () => {
+  await withGrants({ env: { ...SIGNIN, NIXI_FAKE_OMARCHY_SLEEP_SHOW_MS: "3000" } }, async (ctx, g) => {
+    await g.hold([]);
+    ctx.send({ type: "desk_show", id: "D1" });
+    const pid = await g.started(null, 1);
+    ctx.send({ type: "cancel" });
+    assert.equal((await ctx.until(e => e.type === "ack" && e.of === "desk_show" && e.id === "D1", "D1")).ok, false);
+    assert.equal(g.marks("sigint", pid).length, 1);
+    await poll(() => verbsRun(g).length === 2, "the cleanup hide");
+    assert.deepEqual(verbsRun(g), ["show", "hide"]);
+    await sleep(300);
+    assert.equal(verbsRun(g).length, 2, "exactly one");
+  });
+});
+
+test("a second stop while the first's cleanup hide runs SIGINTs it and runs it again: the desktop ends hidden", async () => {
+  await withGrants({ env: { ...SIGNIN, NIXI_FAKE_OMARCHY_SLEEP_HIDE_MS: "450" } }, async (ctx, g) => {
+    assert.equal((await deskAck(ctx, "desk_show", "D1")).ok, true);
+    ctx.send({ type: "stop", id: "S1" });
+    const first = await g.started(null, 2);
+    const second = await g.stop("S2");
+    const firstAck = await ctx.until(e => e.type === "ack" && e.of === "stop" && e.id === "S1", "S1");
+    assert.deepEqual(verbsRun(g), ["show", "hide", "hide"]);
+    assert.equal(g.marks("sigint", first).length, 1);
+    const rerun = pidsOf(g, "hide")[1];
+    assert.equal(g.marks("sigint", rerun).length, 0);
+    assert.equal(g.marks("landed", rerun).length, 1);
+    assert.equal(firstAck.parts.desk, false);
+    assert.equal(second.parts.desk, true);
+    assert.equal(deskStates(ctx).at(-1), false);
+  });
+});
+
+test("parts.desk races the budget on its own: a cleanup hide that ends late makes only desk false; one that ends in time counts", async () => {
+  for (const [hold, desk] of [["3500", false], ["300", true]]) {
+    await withGrants({ env: { ...SIGNIN, NIXI_FAKE_OMARCHY_SLEEP_SHOW_MS: "3000", NIXI_FAKE_OMARCHY_HOLD_HIDE_MS: hold } }, async (ctx, g) => {
+      ctx.send({ type: "desk_show", id: "D1" });
+      await g.started(null, 1);
+      const ack = await g.stop(`S-${hold}`);
+      assert.deepEqual(ack.parts, { grants: true, calls: true, browser: true, turn: true, desk }, hold);
+      assert.ok(ack.ms < 2500, `acked inside the budget (${ack.ms} ms)`);
+      assert.deepEqual(verbsRun(g), ["show", "hide"], "one hide: the racing end path's claim was joined");
+    });
+  }
+});
+
+test("a switch-off over a slow cleanup hide relaunches it at most once per SIGINTing revoke, until one completes", async () => {
+  await withGrants({ env: { ...SIGNIN, NIXI_FAKE_OMARCHY_SLEEP_HIDE_MS: "700" } }, async (ctx, g) => {
+    assert.equal((await deskAck(ctx, "desk_show", "D1")).ok, true);
+    ctx.send({ type: "desktopAgents", enabled: [] });
+    await poll(() => deskStates(ctx).at(-1) === false, "hidden", 8000);
+    const hides = pidsOf(g, "hide");
+    await sleep(1200);
+    assert.deepEqual(pidsOf(g, "hide"), hides, "nothing launches after the hide that completed");
+    assert.ok(hides.length >= 1 && hides.length <= 3, `hides: ${hides.length}`);
+    for (const pid of hides.slice(0, -1)) assert.equal(g.marks("sigint", pid).length, 1, "each earlier hide was SIGINTed");
+    assert.equal(g.marks("sigint", hides.at(-1)).length, 0);
+    assert.equal(g.marks("landed", hides.at(-1)).length, 1);
+    const off = await deskAck(ctx, "desk_show", "D2");
+    assert.equal(off.ok, false, "Omarchy off: the owner's show is refused");
+    assert.equal(pidsOf(g, "show").length, 1);
+  });
+});
+
+// #195: the shared contract fixture, copied verbatim from nixoarchy-snowflake's contract/signin-messages.json. The
+// step 8 messages (ready, desk_state, the desk acks, the stop ack) and the companion's desk_show and desk_hide must
+// equal it; the sign-in messages are checked where they are built.
+const CONTRACT = JSON.parse(readFileSync(new URL("./testing/signin-messages.json", import.meta.url), "utf8"));
+
+test("contract: ready, desk_state and the desk and stop acks equal the shared fixture for its desk_show and desk_hide", async () => {
+  const { bridge_to_companion: out, companion_to_bridge: inn } = CONTRACT;
+  await withGrants({ env: CONTRACT.env }, async (ctx, g) => {
+    const ready = ctx.events.find(e => e.type === "ready");
+    for (const [key, value] of Object.entries(out.ready)) assert.deepEqual(ready[key], value, `ready.${key}`);
+    ctx.send(inn.desk_show);
+    assert.deepEqual(await ctx.until(e => e.type === "ack" && e.id === inn.desk_show.id, "desk_show ack"), out.ack);
+    assert.deepEqual(ctx.events.filter(e => e.type === "desk_state").at(-1), out.desk_state);
+    ctx.send(inn.desk_hide);
+    assert.deepEqual(await ctx.until(e => e.type === "ack" && e.id === inn.desk_hide.id, "desk_hide ack"),
+      { ...out.ack, of: "desk_hide", id: inn.desk_hide.id });
+    assert.deepEqual(ctx.events.filter(e => e.type === "desk_state").at(-1), { ...out.desk_state, shown: false });
+    ctx.send({ type: "stop", id: out.ack_stop.id });
+    assert.deepEqual(await ctx.until(e => e.type === "ack" && e.of === "stop", "stop ack"), out.ack_stop);
+    assert.ok(CONTRACT.ack_of.includes("desk_show") && CONTRACT.ack_of.includes("desk_hide") && CONTRACT.ack_of.includes("stop"));
+  });
+  await withGrants({ env: { ...CONTRACT.env, NIXI_FAKE_OMARCHY_SLEEP_SHOW_MS: "800" } }, async (ctx, g) => {
+    ctx.send(inn.desk_show);
+    await g.started(null, 1);
+    ctx.send({ ...inn.desk_show, id: out.ack_refused.id });
+    assert.deepEqual(await ctx.until(e => e.type === "ack" && e.id === out.ack_refused.id, "busy ack"), out.ack_refused);
   });
 });

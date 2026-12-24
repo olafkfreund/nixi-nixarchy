@@ -38,6 +38,14 @@ process.on("SIGINT", () => {
   if (slow) setTimeout(() => process.exit(130), slow); else process.exit(130);
 });
 note("ready");
+// #195: NIXI_FAKE_OMARCHY_SLEEP_<VERB>_MS and NIXI_FAKE_OMARCHY_FAIL_<VERB> act on one verb only (SHOW, HIDE, ...).
+const VERB = String(argv[0] ?? "").toUpperCase();
+const sleepMs = process.env["NIXI_FAKE_OMARCHY_SLEEP_" + VERB + "_MS"] || process.env.NIXI_FAKE_OMARCHY_SLEEP_MS;
+// NIXI_FAKE_OMARCHY_HOLD_<VERB>_MS: a grandchild keeps stdout open that long, so the launcher's end is reported late
+// even after a SIGKILL (the runner waits for its output to close): a hide slower than any cap.
+const holdMs = Number(process.env["NIXI_FAKE_OMARCHY_HOLD_" + VERB + "_MS"] || 0);
+if (holdMs) require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, " + holdMs + ")"],
+  { stdio: ["ignore", "inherit", "ignore"] }).unref();
 const out = argv.find((a) => a.startsWith("--out="));
 if (out) fs.writeFileSync(out.slice("--out=".length), Buffer.from(${JSON.stringify(TINY_PNG)}, "base64"));
 const finish = () => { process.stdout.write(JSON.stringify({ ok: true, verb: argv[0] ?? null }) + "\\n"); };
@@ -52,10 +60,14 @@ if (path.basename(exe) === "omarchy-agent-browser" && argv[0] === "quit") {
   note("start");
   process.stdout.write("x".repeat(Number(process.env.NIXI_FAKE_OMARCHY_SPEW_BYTES)));
   setInterval(() => {}, 1 << 30);
-} else if (process.env.NIXI_FAKE_OMARCHY_SLEEP_MS) {
+} else if (process.env["NIXI_FAKE_OMARCHY_FAIL_" + VERB] === "1") {
+  // #195: one verb fails (exit 1), e.g. a show that cannot run.
+  note("failed");
+  process.exit(1);
+} else if (sleepMs) {
   // A slow call: an interruptible sleep, so the SIGINT handler can run.
   note("start");
-  setTimeout(() => { note("landed"); finish(); }, Number(process.env.NIXI_FAKE_OMARCHY_SLEEP_MS));
+  setTimeout(() => { note("landed"); finish(); }, Number(sleepMs));
 } else finish();
 `;
 
