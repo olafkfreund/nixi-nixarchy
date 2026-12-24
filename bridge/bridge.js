@@ -22,6 +22,7 @@ import { isClickOnly, isGogSend, isWhatsapp, herdrWriteDetail, gogSendDetail, is
 import { desktopAgentOf } from "./desktop-tool.js";
 import { admitDecision, createBroker, grantCard, serveBroker } from "./grant-broker.js";
 import { createRunner, launcherEnv } from "./omarchy-runner.js";
+import { createDesk, createSignin } from "./signin.js";
 import { createAlways, isChained, keyOf, rememberable, storePath } from "./always.js";
 import { permissionDetail } from "./permission-detail.js";
 import { createChanges } from "./changes.js";
@@ -532,6 +533,8 @@ let turnRunning = false;
 let broker = null;
 let grantServer = null;
 let runner = null;
+let desk = null;
+let signin = null;
 let turn = 0;                      // incremented at each prompt
 let stoppedThrough = 0;            // monotonic: every Stop raises it to the current turn
 let turnEnded = Promise.resolve(); // settles when the running prompt's finally has run
@@ -863,11 +866,22 @@ function startBroker() {
     // grant_request carries the agent's name for the card (spec §1), capped plain text.
     emit: event => emit(event.type === "grant_request" ? { ...event, agent: String(agentName).slice(0, 40) } : event),
     admit,
-    // Every end of a grant stops its children (spec §3).
-    onRevoke: (scopes, all) => { runner?.stopScopes(scopes, all); },
+    // Every end of a grant stops its children (spec §3). #195: after that kill, the desk may put the desktop away.
+    // Stop calls it itself; a turn-end or idle revoke only for a killed show, never for one the owner showed.
+    onRevoke: (scopes, all, reason) => {
+      const killed = runner?.stopScopes(scopes, all) ?? Promise.resolve();
+      if (signin?.revoked(reason, killed)) return; // an open sign-in ends; it hides after the kill (Stop: the stop handler)
+      if (reason === "stop") return;
+      killed.then(() => { if (!["turn", "idle"].includes(reason) || desk.showKilled()) desk.cleanup(reason); });
+    },
   });
+  desk = createDesk({ emit, run: options => runner.runInternal(options),
+    gate: () => desktopAgents.includes("omarchy") && omarchyOnDisk() });
+  // #195: the sign-in is offered only with the card (NIXI_SIGNIN_CARD=1) and the grant socket.
+  signin = createSignin({ runner: { runInternal: o => runner.runInternal(o), stopExternal: () => runner.stopExternal() },
+    desk, broker, emit, admit, bindTurn, capable: () => Boolean(signinReady().signin && grantServer), newId: randomUUID });
   runner = createRunner({ broker, admit, bindTurn, env: launcherEnv(process.env, omarchyAgent?.path ?? ""),
-    pause: name => (pausePoints.size ? pauseAt(name) : undefined) });
+    pause: name => (pausePoints.size ? pauseAt(name) : undefined), onDesk: event => desk.onDesk(event), signin });
 }
 
 const revokeAll = reason => broker?.revoke("all", reason);
@@ -877,6 +891,33 @@ function exitAfterStop(code) {
   Promise.race([runner ? runner.stop() : null, delay(1000)]).finally(() => process.exit(code));
 }
 process.on("exit", () => runner?.killAllSync());
+
+// #195: ready says signin only when the companion asked for the card with NIXI_SIGNIN_CARD exactly 1; the shown
+// state follows ready, then every change.
+const signinReady = () => (process.env.NIXI_SIGNIN_CARD === "1" ? { signin: true } : {});
+const emitDeskState = () => { if (signinReady().signin) emit({ type: "desk_state", shown: desk?.shown() ?? false }); };
+
+// #195: the owner's desk_show and desk_hide. Admission is only Omarchy switched on (memory and disk).
+async function deskCommand(message) {
+  const of = message.type;
+  const id = stopId(message.id);
+  if (!desk || !desktopAgents.includes("omarchy") || !omarchyOnDisk())
+    return ack(of, false, { id, message: "Omarchy is switched off: turn it on in Nixi's Settings" });
+  // While a sign-in is open: desk_hide in waiting hides and leaves it waiting, in lent it is Not now; the rest waits.
+  const open = signin?.state() ?? "none";
+  if (open === "lent" && of === "desk_hide") return ack(of, signin.notnow(signin.openId()).ok, { id });
+  if (open !== "none" && !(open === "waiting" && of === "desk_hide")) return ack(of, false, { id, message: "A sign-in is waiting" });
+  const result = await (of === "desk_show" ? desk.show() : desk.hide());
+  ack(of, result.ok, { id, ...(result.message ? { message: result.message } : {}) });
+  if (desk.showKilled()) desk.cleanup("owner"); // after the ack: a killed show may be on screen
+}
+
+// #195: the card's buttons. Acked at once, before any show or hide runs.
+function signinCommand(message) {
+  const of = message.type;
+  const result = signin ? signin[of.slice("signin_".length)](message.id) : { ok: false, message: "No sign-in is waiting for that" };
+  ack(of, result.ok, { id: stopId(message.id), ...(result.message ? { message: result.message } : {}) });
+}
 
 const stopId = id => (typeof id === "string" ? id.slice(0, 200) : Number.isFinite(id) ? id : null);
 // The Stop button (#251). Never gated by trust, session or Codex. Answers within a 2 s budget.
@@ -895,8 +936,12 @@ async function stopEverything(message) {
   }
   const attached = attachedMcpServers.includes("omarchy");
   const unbound = attached && !grantServer;   // the adapter then runs children the bridge cannot see
+  // #195: after every child is dead, the desk's cleanup hide runs beside quit; parts.desk races the budget alone.
+  let deskStarted;
+  const deskPart = new Promise(resolve => { deskStarted = resolve; });
   const work = (async () => {
     const result = runner ? await runner.stop() : { calls: true, forced: 0 };
+    deskStarted(desk ? desk.cleanup("stop") : true);
     const browser = attached ? await runner.quit() : true;
     return { ...result, browser };
   })();
@@ -906,13 +951,15 @@ async function stopEverything(message) {
     connection.cancel({ sessionId }).catch(() => {});
     turnPart = turnEnded.then(() => true);
   }
-  const [done, turnOver] = await Promise.all([Promise.race([work, budget]), Promise.race([turnPart, budget])]);
+  const [done, turnOver, deskDone] = await Promise.all([Promise.race([work, budget]), Promise.race([turnPart, budget]),
+    Promise.race([deskPart, budget])]);
   const finished = done !== late;
   const parts = {
     grants: true,
     calls: finished && done.calls && !unbound,
     browser: finished && done.browser && !unbound,
     turn: turnOver === true,
+    desk: deskDone === true,
   };
   const forced = finished ? done.forced : 0;
   // Test-only, non-blocking: what Stop left behind (review F5).
@@ -927,7 +974,7 @@ async function startGrantSocket() {
   try {
     grantServer = await serveBroker(process.env.XDG_RUNTIME_DIR, {
       token,
-      onRun: (conn, message) => runner.run(conn, message),
+      onRun: (conn, message) => runner.run(conn, message), // guard:socket-run: only ever the model's tool under scopeOf
       onCancel: (conn, call) => runner.cancel(conn, call),
       onClose: conn => runner.closeConn(conn),
     });
@@ -938,6 +985,7 @@ async function startGrantSocket() {
   }
   omarchyAgent.grantSocket = grantServer.path;
   omarchyAgent.grantToken = token;
+  omarchyAgent.signin = signinReady().signin === true; // the adapter lists agent_desktop_signin only then (#195)
 }
 
 async function start() {
@@ -950,7 +998,8 @@ async function start() {
     codexRefused = true;
     await killChild(); // the module-load spawn is kept; its exit is expected, not a fatal
     emit({ type: "notice", text: CODEX_GUIDE_REFUSAL });
-    emit({ type: "ready", steeringSupported: false, steeringIdleSafe: false, images: false, permissionMode, trust, desktopAgents: desktopAgentSettings(), grants: true });
+    emit({ type: "ready", steeringSupported: false, steeringIdleSafe: false, images: false, permissionMode, trust, desktopAgents: desktopAgentSettings(), grants: true, ...signinReady() });
+    emitDeskState();
     return;
   }
   const stream = ndJsonStream(
@@ -1018,7 +1067,9 @@ async function start() {
     permissionMode,
     trust,
     grants: true,
+    ...signinReady(),
   });
+  emitDeskState();
 }
 
 // One filter per turn: a LEARNED line split across chunks is still caught.
@@ -1353,6 +1404,9 @@ input.on("line", (line) => {
   }
   // #251: Stop is never gated by trust, session or Codex. A grant answer is the companion's click; malformed is ignored.
   if (message.type === "stop") return void stopEverything(message);
+  // #195: the owner's show and hide. No grant, no card, between tasks too; Stop is the only other ungated message.
+  if (message.type === "desk_show" || message.type === "desk_hide") return void deskCommand(message);
+  if (message.type === "signin_go" || message.type === "signin_done" || message.type === "signin_notnow") return void signinCommand(message);
   if (message.type === "grant") {
     if (typeof message.id !== "string" || !["allow", "deny"].includes(message.answer)) return;
     if (!broker?.answer(message.id, message.answer === "allow"))

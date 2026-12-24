@@ -510,3 +510,38 @@ test("no socket: a cancelled browser child gets one SIGINT, then is released, ev
     assert.ok(!events.includes("landed"));
   } finally { a.stop(); }
 });
+
+// #195: agent_desktop_signin is the adapter's own closed schema entry, listed only with the card and the socket,
+// handled before the TOOLS check and forwarded over the grant socket like any tool.
+test("sign-in tool: listed with NIXI_SIGNIN_CARD=1 and the socket, forwarded as run; absent and unknown otherwise", async () => {
+  const home = mkdtempSync(join(tmpdir(), "nixi-omarchy-signin-"));
+  const g = await grantServer(home);
+  const a = start({ env: { ...socketEnv(g.path), NIXI_SIGNIN_CARD: "1" } });
+  try {
+    await g.until(() => g.lines.some(l => l.op === "hello"), "hello");
+    const init = await a.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } });
+    assert.match(init.result.instructions, /For a sign-in, call agent_desktop_signin/);
+    const { tools } = (await a.request("tools/list")).result;
+    const signin = tools.find(t => t.name === "agent_desktop_signin");
+    assert.deepEqual(signin.inputSchema, { type: "object", required: ["window", "reason"], additionalProperties: false,
+      properties: { window: { type: "string", minLength: 1, maxLength: 200 }, reason: { type: "string", minLength: 1, maxLength: 500 } } });
+    const args = { window: "0xb1", reason: "sign in", host: "evil.example" };
+    const response = await a.call("agent_desktop_signin", args, meta("toolu_s1"));
+    assert.equal(text(response), "from the bridge");
+    const run = g.lines.filter(l => l.op === "run").at(-1);
+    assert.deepEqual({ ...run, call: undefined }, { op: "run", call: undefined, toolUseId: "toolu_s1", tool: "agent_desktop_signin", args });
+    assert.deepEqual(a.runs(), [], "the adapter spawned nothing");
+  } finally { a.stop(); g.close(); }
+  for (const env of [socketEnv(g.path), { NIXI_SIGNIN_CARD: "1" }]) {
+    const off = start({ env });
+    try {
+      const init = await off.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } });
+      assert.ok(!init.result.instructions.includes("agent_desktop_signin"), JSON.stringify(env));
+      assert.ok(!(await off.request("tools/list")).result.tools.some(t => t.name === "agent_desktop_signin"), JSON.stringify(env));
+      const response = await off.call("agent_desktop_signin", { window: "x", reason: "y" }, meta("toolu_s2"));
+      assert.match(response.error.message, /^Unknown tool/, JSON.stringify(env));
+      assert.deepEqual(off.runs(), []);
+    } finally { off.stop(); }
+  }
+  rmSync(home, { recursive: true, force: true });
+});

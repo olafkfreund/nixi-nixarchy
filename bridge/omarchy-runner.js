@@ -26,15 +26,35 @@ export function launcherEnv(source, pin) {
 const refused = text => ({ content: [{ type: "text", text: `Refused: ${text}` }], isError: true });
 const QUIT_STOP_MS = 500; // quit is stopped at 500 ms and killed by 1 s: its cap
 
-export function createRunner({ broker, admit, bindTurn, env, pause = async () => {}, timeoutOf }) {
+// #195: the bridge's own launches (runInternal) are registered under this conn. Its connId is a string, so no
+// adapter connection (a number) can collide with it.
+export const INTERNAL = { connId: "internal" };
+// #195: the closed table of the bridge's own launches. The argv comes from here plus one checked window id, never
+// from model text, so prepareCall and the model-facing schemas do not change.
+const INTERNAL_VERBS = {
+  show: { exe: "computer", argv: () => ["show", "--json"] },
+  hide: { exe: "computer", argv: () => ["hide", "--json"] },
+  windows: { exe: "computer", argv: () => ["windows", "--own", "--json"] },
+  tabs: { exe: "browser", argv: () => ["tabs", "--json"] },
+  read: { exe: "computer", argv: id => ["read", "--own", "--window", id, "--limit", "2000", "--json"], window: true },
+};
+const WINDOW_ID = /^[^-\s]\S{0,199}$/;
+// #195: the model's tools that change what the owner sees; the desk records them (Design 2 and 14).
+const DESK_TOOLS = new Set(["agent_desktop_show", "agent_desktop_hide", "agent_desktop_borrow"]);
+
+export function createRunner({ broker, admit, bindTurn, env, pause = async () => {}, timeoutOf, onDesk = () => {}, signin = null }) {
   const waiting = new Map(); // key -> { conn, call }
   const running = new Map(); // key -> { entry, scope, conn }
   // Keyed by the connection and the call: a replacement adapter reuses JSON-RPC ids (r5 H3).
   const keyOf = (conn, call) => `${conn.connId}\0${typeof call}:${call}`;
 
   async function run(conn, { call, toolUseId, tool, args }) {
+    // #195: the sign-in is not a launcher tool: TOOLS and prepareCall do not know it.
+    if (tool === "agent_desktop_signin" && signin) return signin.start(conn, { call, toolUseId, args });
     const prepared = prepareCall(tool, args ?? {}, env);
     if (prepared.refused) return prepared.refused;
+    // #195: while a sign-in is open no brokered call binds a turn or asks for a grant.
+    const early = signin && signin.pausedReason(); if (early) return refused(early); // guard:pause-early
     if (timeoutOf) prepared.timeoutMs = Math.min(prepared.timeoutMs, timeoutOf(tool, args));
     const scope = scopeOf(tool, args);
     const key = keyOf(conn, call);
@@ -57,8 +77,10 @@ export function createRunner({ broker, admit, bindTurn, env, pause = async () =>
       if (scope && broker.epochOf(scope) !== seen) return refused("the grant ended before the call could start"); // guard:epoch
       const admitted = admit(scope, bound.turn);
       if (admitted !== true) return refused(admitted);
-      entry = startChild(prepared, env, () => running.delete(key));
+      const stopped = signin && signin.pausedReason(); if (stopped) return refused(stopped); // guard:pause
+      entry = startChild(prepared, env, () => { running.delete(key); if (DESK_TOOLS.has(tool)) onDesk({ tool, phase: "exit", entry }); });
       running.set(key, { entry, scope, conn }); // guard:register
+      if (DESK_TOOLS.has(tool)) onDesk({ tool, phase: "spawned", entry });
       waiting.delete(key);
       if (scope) broker.used(scope);
     } finally {
@@ -70,22 +92,51 @@ export function createRunner({ broker, admit, bindTurn, env, pause = async () =>
     return finishCall(prepared, outcome);
   }
 
+  // #195: the only way the bridge launches omarchy for itself. Unleased: no prepareCall, no bindTurn, no request.
+  // Never throws: { ok: true, entry, done } or { ok: false, why }. onExit(entry) runs at exit, before done resolves.
+  let internalCount = 0;
+  function runInternal({ verb, windowId, scope = null, timeoutMs, gate = () => true, onExit = () => {} }) {
+    const spec = Object.hasOwn(INTERNAL_VERBS, verb) ? INTERNAL_VERBS[verb] : null;
+    if (!spec) return { ok: false, why: "unknown verb" };
+    if (spec.window ? !(typeof windowId === "string" && WINDOW_ID.test(windowId)) : windowId !== undefined)
+      return { ok: false, why: "bad window id" };
+    let pin;
+    try { pin = resolveOmarchyAgent(env); } catch { return { ok: false, why: "Omarchy's agent tools are not installed" }; }
+    if (!pin) return { ok: false, why: "Omarchy's agent tools are not installed" };
+    const prepared = { exe: `${pin.path}/bin/omarchy-agent-${spec.exe}`, argv: spec.argv(windowId), stdin: "",
+      pin: pin.path, timeoutMs };
+    // One synchronous section, no await: the gate, then spawn and register.
+    if (gate() !== true) return { ok: false, why: "refused" };
+    const key = keyOf(INTERNAL, `internal-${++internalCount}`);
+    const entry = startChild(prepared, env, () => { running.delete(key); onExit(entry); });
+    running.set(key, { entry, scope, conn: INTERNAL }); // guard:internal-register
+    return { ok: true, entry, done: entry.done };
+  }
+
   function cancel(conn, call) {
     const key = keyOf(conn, call);
     if (waiting.delete(key)) broker.withdraw(conn.connId, call);
     running.get(key)?.entry.stop();
+    signin?.cancelFor(conn, call);
   }
 
   function closeConn(conn) {
     for (const [key, item] of waiting) if (item.conn.connId === conn.connId) waiting.delete(key);
     broker.withdrawAll(conn.connId);
     for (const item of running.values()) if (item.conn.connId === conn.connId) item.entry.stop();
+    signin?.cancelFor(conn);
   }
 
   // Stops the children in those scopes, or every child with all. Resolves with each child's forced flag.
   function stopScopes(scopes, all) {
     const targets = [...running.values()].filter(item => all || (item.scope && scopes.includes(item.scope)));
     return Promise.all(targets.map(item => item.entry.stop()));
+  }
+
+  // #195: stops every running child the adapter started, scoped or not (stopScopes never selects scope-null
+  // children: the browser and ask). Resolves when they are all dead.
+  function stopExternal() {
+    return Promise.all([...running.values()].filter(item => item.conn !== INTERNAL).map(item => item.entry.stop()));
   }
 
   // forced counts only the children this stop waited on that ended by SIGKILL, whoever sent it.
@@ -119,5 +170,5 @@ export function createRunner({ broker, admit, bindTurn, env, pause = async () =>
     for (const { entry } of held) { try { entry.child.kill("SIGKILL"); } catch {} }
   }
 
-  return { run, cancel, closeConn, stopScopes, stop, quit, killAllSync };
+  return { run, runInternal, cancel, closeConn, stopScopes, stopExternal, stop, quit, killAllSync };
 }

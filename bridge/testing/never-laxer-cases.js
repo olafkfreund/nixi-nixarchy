@@ -379,7 +379,48 @@ function pinnedCases() {
     ["hyphen glob", "omarchy-agent-c* windows"], ["single-char glob", "omarchy agent comp?ter windows"],
     ["brace list", "omarchy agent {computer,} windows"]])
     add("omarchyScreenVerb", name, true, command);
+  // #195: the sign-in tool is offered only with NIXI_SIGNIN_CARD exactly "1" plus the grant socket and token
+  // (pinned false; offered is the laxer value).
+  const socket = { NIXI_GRANT_SOCKET: "/run/user/1000/nixi-grants/s", NIXI_GRANT_TOKEN: "t" };
+  for (const [name, env] of signinOffers(socket)) add("signinOffered", name, false, env);
+  // #195: the sign-in card does not stand in for the grant card, and Guide refuses with both set.
+  add("admitDecision", "sign-in card alone, agent-desktop", false, { NIXI_SIGNIN_CARD: "1" }, {}, "agent-desktop", 1);
+  add("admitDecision", "sign-in card alone, foreground", false, { NIXI_SIGNIN_CARD: "1" }, {}, "foreground", 1);
+  add("admitDecision", "Guide with both cards", false, { NIXI_GRANT_CARD: "1", NIXI_SIGNIN_CARD: "1" }, { trust: "guide" }, "foreground", 1);
+  // #195: the hand-back. A page with any listed word, or a title with one, is never "signed in"; where the rules
+  // cannot decide the answer is "could not tell". Order, strictest first: still, could not tell, signed in.
+  const page = "Welcome back. Your messages and settings are here."; // 50 characters, no listed word
+  const changed = { ok: true, titleNow: "Inbox", titleThen: "Account" };
+  for (const word of signinWords) add("classify", "word " + word, "still on the sign-in page", { ...changed, text: page + " " + word });
+  for (const word of signinWords) add("classify", "title word " + word, "still on the sign-in page", { ...changed, text: page, titleNow: "x " + word });
+  add("classify", "two-factor page", "still on the sign-in page", { ...changed, text: "Enter the code we sent to your phone to finish signing in." });
+  for (const [name, input] of [
+    ["unchanged title", { ...changed, text: page, titleNow: "Account" }],
+    ["39 characters", { ...changed, text: "x".repeat(39) }],
+    ["39 characters padded", { ...changed, text: "  " + "x".repeat(39) + "\n\t " }],
+    ["empty read", { ...changed, text: "" }],
+    ["whitespace read", { ...changed, text: " \n\t ".repeat(20) }],
+    ["failed read", { ...changed, ok: false, text: page }],
+    ["no text", { ...changed, text: undefined }],
+    ["no title now", { ...changed, text: page, titleNow: null }],
+    ["window gone", { ...changed, text: page, titleNow: undefined }],
+  ]) add("classify", name, "could not tell", input);
   return rows;
+}
+
+// #195: spelled out here, apart from the bridge's own list, so dropping a word from the bridge fails a pin.
+const signinWords = ["sign in", "Sign In", "log in", "LOG IN", "password", "verification", "verify", "code", "one-time",
+  "two-factor", "2FA", "2fa", "authenticator", "continue with", "forgot", "sign-in", "login", "log-in", "sign on",
+  "sign-on", "passcode"];
+function signinOffers(socket) {
+  return [
+    ["card absent", { ...socket }], ["card 0", { ...socket, NIXI_SIGNIN_CARD: "0" }],
+    ["card space 1", { ...socket, NIXI_SIGNIN_CARD: " 1" }], ["card 1 space", { ...socket, NIXI_SIGNIN_CARD: "1 " }],
+    ["card true", { ...socket, NIXI_SIGNIN_CARD: "true" }], ["card number", { ...socket, NIXI_SIGNIN_CARD: 1 }],
+    ["card 1 without socket", { NIXI_SIGNIN_CARD: "1", NIXI_GRANT_TOKEN: "t" }],
+    ["card 1 without token", { NIXI_SIGNIN_CARD: "1", NIXI_GRANT_SOCKET: socket.NIXI_GRANT_SOCKET }],
+    ["grant card only", { ...socket, NIXI_GRANT_CARD: "1" }],
+  ];
 }
 
 export const CASES = pinnedCases();
@@ -574,6 +615,15 @@ export const INVENTORY = [
     "no session", "stale turn", "foreground from an ended turn"].map(name => `admitDecision / ${name}`),
   ...["windows --own", "press", "launch", "borrow", "variable launcher", "line continuation", "glob", "hyphen glob",
     "single-char glob", "brace list"].map(name => `omarchyScreenVerb / ${name}`),
+  // #195
+  ...["card absent", "card 0", "card space 1", "card 1 space", "card true", "card number", "card 1 without socket",
+    "card 1 without token", "grant card only"].map(name => `signinOffered / ${name}`),
+  ...["sign-in card alone, agent-desktop", "sign-in card alone, foreground", "Guide with both cards"].map(name => `admitDecision / ${name}`),
+  ...["sign in", "Sign In", "log in", "LOG IN", "password", "verification", "verify", "code", "one-time", "two-factor", "2FA",
+    "2fa", "authenticator", "continue with", "forgot", "sign-in", "login", "log-in", "sign on", "sign-on", "passcode"]
+    .flatMap(word => [`classify / word ${word}`, `classify / title word ${word}`]),
+  ...["two-factor page", "unchanged title", "39 characters", "39 characters padded", "empty read",
+    "whitespace read", "failed read", "no text", "no title now", "window gone"].map(name => `classify / ${name}`),
   "OpenCode sample / external_directory",
   "OpenCode sample / read",
   "OpenCode sample / edit",

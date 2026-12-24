@@ -1,0 +1,25 @@
+{
+  "about": "The A5 (#195) message contract between nixi's companion (nixoarchy-snowflake) and nixi's bridge (nixi-nixarchy). Kept in nixoarchy-snowflake at contract/signin-messages.json and copied verbatim into nixi-nixarchy's bridge/testing/. Every message is one JSON line; `id` is a string the bridge makes. Each side tests that the messages it sends and accepts equal these.",
+  "env": {"NIXI_SIGNIN_CARD": "1"},
+  "bridge_to_companion": {
+    "ready": {"type": "ready", "grants": true, "signin": true},
+    "signin_request": {"type": "signin_request", "id": "s1", "app": "Firefox", "title": "Sign in to your account", "host": "accounts.example.com", "reason": "The page needs you to sign in before I can read it.", "timeoutMs": 300000},
+    "signin_request_no_host": {"type": "signin_request", "id": "s2", "app": "Firefox", "title": "Sign in", "host": null, "reason": "The page needs you to sign in.", "timeoutMs": 300000},
+    "signin_lent": {"type": "signin_lent", "id": "s1"},
+    "signin_end": {"type": "signin_end", "id": "s1", "outcome": "signed in"},
+    "desk_state": {"type": "desk_state", "shown": true},
+    "ack": {"type": "ack", "of": "desk_show", "id": "d1", "ok": true},
+    "ack_refused": {"type": "ack", "of": "desk_show", "id": "d2", "ok": false, "message": "busy, try again"},
+    "ack_stop": {"type": "ack", "of": "stop", "id": "S1", "ok": true, "parts": {"grants": true, "calls": true, "browser": true, "turn": true, "desk": true}, "forced": 0}
+  },
+  "companion_to_bridge": {
+    "desk_show": {"type": "desk_show", "id": "d1"},
+    "desk_hide": {"type": "desk_hide", "id": "d2"},
+    "signin_go": {"type": "signin_go", "id": "s1"},
+    "signin_done": {"type": "signin_done", "id": "s1"},
+    "signin_notnow": {"type": "signin_notnow", "id": "s1"}
+  },
+  "signin_end_outcomes": ["signed in", "still on the sign-in page", "could not tell", "the owner did not sign in", "the owner said not now", "stopped", "cancelled", "could not show"],
+  "ack_of": ["desk_show", "desk_hide", "signin_go", "signin_done", "signin_notnow", "stop"],
+  "signin_timeout_ms": 300000
+}

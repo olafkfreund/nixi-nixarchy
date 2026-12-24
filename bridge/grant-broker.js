@@ -140,7 +140,7 @@ export function createBroker({ now, setTimer, clearTimer, emit, admit, onRevoke 
       epochs[scope] += 1;
     }
     changed();
-    onRevoke(named, all);
+    onRevoke(named, all, reason); // #195: the desk decides on the reason (Design 14)
   }
 
   return {
