@@ -647,8 +647,10 @@ async function guarded(toolCall, outcome, options, reqTurn) {
   // Every allow from every caller passes here: a switched-off Omarchy, or one from a stopped turn (#251), is
   // refused at the last moment (#249).
   if (omarchyBlocked(toolCall) || staleOmarchy(toolCall, reqTurn)) return choose(options, "reject_once");
-  if (effectiveTrust() === "mechanic" && EDIT_KINDS.has(toolCall?.kind))
+  if (effectiveTrust() === "mechanic" && EDIT_KINDS.has(toolCall?.kind)) {
     for (const text of await changes.backup(toolCall)) emit({ type: "notice", text });
+    if (effectiveTrust() !== "mechanic") return { outcome: { outcome: "cancelled" } };   // /guide came during the copy (#279)
+  }
   if (withdrawn(reqTurn)) return { outcome: { outcome: "cancelled" } };
   if (omarchyBlocked(toolCall) || staleOmarchy(toolCall, reqTurn)) return choose(options, "reject_once");
   return outcome;
@@ -843,7 +845,8 @@ const client = {
       if (policy.permission === "yolo" && currentPolicy().permission === "yolo" && !clickOnly && !secret) {
         const outcome = choose(options, "allow_once");
         if (outcome.outcome.outcome === "selected") emit({ type: "status", text: `YOLO · ${title}` });
-        return guarded(params.toolCall, outcome, options, reqTurn);
+        const answer = await guarded(params.toolCall, outcome, options, reqTurn);
+        if (currentPolicy().permission !== "ask") return answer;   // else YOLO went off during the backup: the card asks (#279)
       }
       // #114: after Guide and YOLO, never before. rememberable() rechecks secrets and chaining
       // at match time, and the adapter only ever hears allow_once.
@@ -1557,7 +1560,13 @@ async function allowAllPendingPermissions() {
     if (!pendingPermissions.has(id) || effectiveTrust() !== "mechanic" || permissionMode !== "yolo") continue;
     if (omarchyBlocked(pending.toolCall)) continue;   // the switch-off sweep owns it (#249)
     pendingPermissions.delete(id);
-    pending.resolve(guarded(pending.toolCall, choose(pending.options, "allow_once"), pending.options, pending.reqTurn));
+    pending.resolve(guarded(pending.toolCall, choose(pending.options, "allow_once"), pending.options, pending.reqTurn).then((answer) => {
+      if (currentPolicy().permission !== "ask") return answer;
+      // YOLO went off again during the backup, and the card is gone: not run (#279).
+      toolsInProgress.delete(pending.toolCall?.toolCallId);
+      emit({ type: "status", text: `YOLO is off · not run: ${pending.toolCall?.title || "a tool"}` });
+      return choose(pending.options, "reject_once");
+    }));
   }
 }
 

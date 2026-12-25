@@ -42,6 +42,10 @@ function: `bridge.js:417-422` assigns `trust = next` *before* `applyTrustMode()`
 so a failure currently reports the already-updated value. Apply the mode first,
 then persist and publish.
 
+> Note, 2026-12-25 (#279): A switch to Guide now applies when the bridge receives it, and holds for the
+> conversation when the agent refuses it or it cannot be saved. The failed ack then carries Guide. For a switch to
+> Mechanic the text above still holds.
+
 **3. Tell the user when a trust command cannot be delivered
 (`Conversation.qml:905-908`, `:956-963`).**
 

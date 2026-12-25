@@ -14,6 +14,10 @@ Approved decisions, carried over so this file stands alone:
   second pass, because that function already runs over the whole body on every
   streamed chunk.
 - Fenced code blocks are skipped entirely and must pass through byte-identical.
+
+  > Note, 2026-12-25 (#279): the three points above are replaced. `TextFormat.richText` draws the reply itself,
+  > and a picture only from the line Nixi's bridge writes. Any other picture is shown as typed.
+
 - `onLinkActivated` allowlists `http`/`https` and **says so** when it refuses --
   a silent refusal is worse than today's behaviour.
 - The pure string logic goes in `TextFormat.js` and is tested under
@@ -45,6 +49,8 @@ Approved decisions, carried over so this file stands alone:
    -> verify by `grep -c 'function spacedMarkdown' Conversation.qml` returning 0
    and the transcript still rendering.
 
+   > Note, 2026-12-25 (#279): steps 2 to 4 are replaced by `TextFormat.richText`; `spacedMarkdown` is gone.
+
 5. `Conversation.qml:1351`: gate `onLinkActivated` on `/^https?:\/\//i`, and set
    `statusText` naming the reason when it refuses.
    -> verify by runtime check 4.
@@ -57,6 +63,9 @@ Approved decisions, carried over so this file stands alone:
    unchanged, and a blank line before `- item` does not restart ordered
    numbering.
    -> verify by `node --test bridge/text-format.test.js`.
+
+   > Note, 2026-12-25 (#279): a picture that is not drawn is now shown as typed, not as its alt text. The tests
+   > cover the new renderer.
 
 7. `nix/package.nix:128`: add `TextFormat.js` to the `install -Dm644` list
    beside `TourModel.js`, and to the `installCheckPhase` non-empty assertions at

@@ -16,6 +16,10 @@ Everything that decides on approval reads an **effective trust**:
 const effectiveTrust = () => (leavingMechanic ? "guide" : trust);
 ```
 
+> Note, 2026-12-25 (#279): `leavingMechanic` is replaced by a hold, `held.trust`. It is set on receipt and ends
+> only when the switch is saved, or when a later switch by the owner is saved. It no longer ends when the switch
+> fails.
+
 ### 1. The `trust` handler (~644)
 
 When `next === "guide"`, before the `async` block:
@@ -31,6 +35,9 @@ In the `async` block:
 - **Failure (#40):** as today, `trust` is unchanged and the failed ack carries it. Nothing is
   written.
 - Both paths clear `leavingMechanic` in a `finally`.
+
+> Note, 2026-12-25 (#279): superseded for a failure. The conversation stays at Guide, the failed ack carries
+> Guide, and only a later saved switch lifts it.
 
 The switch to Mechanic is unchanged: it takes effect only after confirmation.
 
@@ -51,6 +58,9 @@ The switch to Mechanic is unchanged: it takes effect only after confirmation.
 `trust` is back to (still) Mechanic, the ack says so (#40), and the cards pending before the
 switch stay cancelled. They can't be "un-cancelled", because the agent already got its answer. The
 agent re-asks if it still needs the tool. That's the conservative outcome, and the docs say so.
+
+> Note, 2026-12-25 (#279): superseded. After a failed switch the conversation stays at Guide. The cards stay
+> cancelled, as above.
 
 ### 4. Docs
 

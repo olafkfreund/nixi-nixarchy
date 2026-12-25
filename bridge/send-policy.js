@@ -129,7 +129,7 @@ export function isPhoneAct(toolCall) {
   if (typeof command !== "string") return false;
   if (!commandReadings(command).some((text) => PHONE.test(text)) && !(PHONE_OMARCHY.test(command) && (/\bphone\b/.test(command) || PHONE_EXPAND.test(command)))) return false;
   if (/[$`{}*?\[;|&<>\r\n]/.test(command)) return true;
-  const match = /^[ \t]*(?:[\w./+-]*\/)?(?:omarchy[ \t]+phone[ \t]+|omarchy-phone[ \t]+|omarchy-phone-(?=[a-z]))(.*\S)[ \t]*$/.exec(command);   // upstream ships one omarchy-phone-<verb> per verb
+  const match = /^[ \t]*(?:[\w./+-]*\/)?(?:omarchy[ \t]+phone[ \t]+|omarchy-phone[ \t]+|omarchy-phone-(?=[a-z]))([^ \t](?:.*\S)?)[ \t]*$/.exec(command);   // upstream ships one omarchy-phone-<verb> per verb
   if (!match) return true;
   const args = match[1].match(/(?:'[^']*'|"[^"]*"|[^ \t'"]+)+|['"]/g) ?? [];
   const words = [];
@@ -171,6 +171,10 @@ function readings(toolCall) {
 // or a bare `omarchy` whose first argument is computed (`omarchy $(echo agent) computer`).
 const OMARCHY_MENTION = /omarchy agent (?=\S)|omarchy-agent-|omarchy_computer|(?<![\w.-])omarchy (?=\S*[$`{}*?\[\\(])/gi;
 const OMARCHY_AGENT = new RegExp(OMARCHY_MENTION.source, "i");
+// The mentions that may be refused with no card, also when Omarchy is switched off. The bare `omarchy` is a guess: in the
+// readings added by #279 it also finds `rg "omarchy" 'foo\.nix'`, whose quotes are gone and whose backslash is not, so
+// there it asks for a click only.
+const refusable = (text, index) => [...text.matchAll(OMARCHY_MENTION)].filter((found) => index < 3 || found[0].toLowerCase() !== "omarchy ");
 // What a mention may safely be: a browser launcher (any verb), or the computer launcher's `ask`.
 // Three patterns read from one place each, not one alternation: see unaccounted().
 const OMARCHY_BROWSER = /(?:omarchy agent browser|omarchy-agent-browser|omarchy_computer\.browser)(?![\w-])/iy;
@@ -185,7 +189,7 @@ const OMARCHY_VERBS = new Set(["ask", "windows", "launch", "controls", "read", "
   "forward", "reload", "tabs", "quit", "tab", "close", "dialog", "download"]);
 const NIXI_SETTINGS = /omarchy\/nixi(?:-shared)?\.json/i;
 
-export const isOmarchyAgent = (toolCall) => readings(toolCall).some((text) => OMARCHY_AGENT.test(text));
+export const isOmarchyAgent = (toolCall) => readings(toolCall).some((text, index) => refusable(text, index).length > 0);
 
 // For the audit line only: the launcher verb, or "other".
 export function omarchyVerb(toolCall) {
@@ -200,9 +204,9 @@ export function omarchyVerb(toolCall) {
 // with no card, a live grant included. Every invocation in the command counts, and so does any abbreviation of
 // --foreground, which the launcher's argparse accepts (diff review F1, F2). Browser verbs never match.
 // Fail closed (review F2): in every reading, each mention must parse as a browser call or `ask`, or it is refused.
-function unaccounted(text) {
+function unaccounted(text, index) {
   let to = -1;                                        // the end of the last options-then-ask that parsed
-  for (const mention of text.matchAll(OMARCHY_MENTION)) {
+  for (const mention of refusable(text, index)) {
     OMARCHY_BROWSER.lastIndex = OMARCHY_COMPUTER.lastIndex = mention.index;
     if (OMARCHY_BROWSER.test(text)) continue;
     if (!OMARCHY_COMPUTER.test(text)) return true;
@@ -217,13 +221,13 @@ function unaccounted(text) {
 }
 const foregroundFlag = (word) => /^--[a-z]/i.test(word) && "foreground".startsWith(word.slice(2).split("=")[0].toLowerCase());
 // Words split at whitespace, shell punctuation and quotes, so `--fore;` and `"--fore"` count too (r2).
-export const omarchyScreenVerb = (toolCall) => isOmarchyAgent(toolCall) && readings(toolCall).some((text) =>
-  text.split(/[\s;&|()<>`'"$]+/).some(foregroundFlag) || unaccounted(text));
+export const omarchyScreenVerb = (toolCall) => isOmarchyAgent(toolCall) && readings(toolCall).some((text, index) =>
+  text.split(/[\s;&|()<>`'"$]+/).some(foregroundFlag) || unaccounted(text, index));
 
 export const isNixiSettings = (toolCall) => readings(toolCall).some((text) => NIXI_SETTINGS.test(text));
 
 export const isClickOnly = (toolCall) => isHerdrWrite(toolCall) || isGogSend(toolCall) || isFlux(toolCall) || isWhatsapp(toolCall)
-  || isOmarchyAgent(toolCall) || isNixiSettings(toolCall) || isPhoneAct(toolCall);
+  || readings(toolCall).some((text) => OMARCHY_AGENT.test(text)) || isNixiSettings(toolCall) || isPhoneAct(toolCall);
 
 const GOG_COMMANDS = [
   "chat messages create", "chat messages post", "chat messages send", "gmail drafts post",

@@ -235,4 +235,8 @@ behaviour returns (ai-mirror attached whenever it is pinned).
 - claude-diff r1: 3 findings
 - claude-diff r1 F1 a desktopAgents message during session start is accepted after the policy snapshot: ai-mirror attached while the events report it off => fixed (bridge.js sessionId guard; desktop-agents.test.js "while the session is starting")
 - claude-diff r1 F2 an unparseable nixi.json counts as an absent key, so ai-mirror stays on => rejected: this matches the approved spec's absent-key rule and is no wider than before; the README says "malformed value", meaning the key
+
+  > Note, 2026-12-25 (#279): superseded. A conversation that starts with a file it cannot use now starts at Guide,
+  > where no desktop agent is attached.
+
 - claude-diff r1 F3 the README note is not beside keys.cancel as the plan says => fixed (recorded in Deviations)

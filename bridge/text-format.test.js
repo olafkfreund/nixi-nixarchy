@@ -162,6 +162,14 @@ test("links: one per label, and only http and https may be opened (#42)", () => 
     assert.ok(!T.openableLink(no), no);
 });
 
+test("closing quotes, an ellipsis and Chinese punctuation are not part of a bare address (#279)", () => {
+  const link = (url) => `<a href="${url}">${url}</a>`;
+  const [a, b] = ["https://a.example/b", "https://de.example/K\u00e4se/x"].map(link);
+  assert.equal(rich("\u201chttps://a.example/b\u201d (\u2018https://a.example/b\u2019) \u00abhttps://a.example/b\u00bb https://a.example/b\u2026 https://de.example/K\u00e4se/x"),
+    `<p>\u201c${a}\u201d (\u2018${a}\u2019) \u00ab${a}\u00bb ${a}\u2026 ${b}</p>`);
+  assert.equal(rich("https://a.example/b\uff0c\u4e2d\u6587\uff08https://a.example/b\uff09\u3002"), `<p>${a}\uff0c\u4e2d\u6587\uff08${a}\uff09\u3002</p>`);
+});
+
 test("a link target over the cap is text, never a link to a shortened address (#279)", () => {
   const long = "https://a.example/?t=" + "x".repeat(2048 - 21);
   assert.equal(long.length, 2048);
@@ -273,6 +281,12 @@ test("tables, with alignment and escaped pipes", () => {
     + '<tr><th align="left">Key</th><th align="center">Action</th><th align="right">n</th></tr>'
     + '<tr><td align="left">' + CODE + 'Super + W</code></td><td align="center"><b>Close</b></td><td align="right">2</td></tr>'
     + '<tr><td align="left">a | b</td><td align="center"></td><td align="right"></td></tr></table>');
+  // A | in a code span stays in its cell; a mark that opens no span splits nothing off.
+  assert.equal(rich("| cmd | what |\n|---|---|\n| `ps | grep x` | finds x |\n| ``x `|| y`` | runs `y |\n| \\` | ` |"),
+    TABLE + "<tr><th>cmd</th><th>what</th></tr>" + `<tr><td>${CODE}ps | grep x</code></td><td>finds x</td></tr>`
+    + `<tr><td>${CODE}x \`|| y</code></td><td>runs \`y</td></tr><tr><td>\`</td><td>\`</td></tr></table>`);
+  assert.equal(rich("| `a|b` | c |\n|---|---|\n| x | y |"),
+    TABLE + `<tr><th>${CODE}a|b</code></th><th>c</th></tr><tr><td>x</td><td>y</td></tr></table>`);
   assert.equal(rich("a | b\nnot a table"), "<p>a | b\nnot a table</p>");
 });
 
@@ -313,6 +327,8 @@ test("time and output grow with the reply, not with its square", () => {
     "one wrapped item": (n) => "- a\n" + fill("b\n", n), "deep wrapped item": (n) => "- ".repeat(9) + "a\n" + fill("b\n", n), "markers in an item": (n) => "- a\n  " + fill("> ", n) + "\nb",
     "tabs": (n) => "- a\n" + fill("\t", n) + "b", "tab lines": (n) => fill("- a\n\t- b\n\t\tc\n", n), "tabs in code": (n) => "- ```\n" + fill("\t\tx\n", n), "quotes and a tab": (n) => fill("> ", n) + "\tx",
     "stars of every kind": (n) => fill("(*a ***b** c*d **e", n), "stars kept apart": (n) => fill("a**b ", n / 2) + fill("c*d ", n / 2),
+    "rows of code spans": (n) => "a|b\n-|-\n" + fill("`x|y`|z\n", n), "tick runs in a row": (n) => { let s = "a|b\n-|-\n|"; for (let k = 1; s.length < n; k++) s += "`".repeat(k) + "a"; return s; },
+    "addresses and commas": (n) => fill("http://a\uff0c", n),
     "keys": (n) => fill("<kbd>", n), "keys closed": (n) => fill("<kbd>a</kbd><br>", n), "bracketed addresses": (n) => fill("http://a))))))))) ", n),
   };
   for (const [name, make] of Object.entries(shapes)) {
@@ -338,6 +354,15 @@ test("nesting stops at a depth Qt can still draw", () => {
   let list = "";
   for (let k = 0; k < 40; k++) list += "  ".repeat(k) + "- x\n";
   assert.equal((rich(list).match(/<ul>/g) || []).length, 8);
+  // And 8 tags inside one another (15 s for 160 kB): the pairs around them stay as typed.
+  assert.equal(rich("*a ".repeat(20) + "c* ".repeat(20)), `<p>${"*a ".repeat(12)}${"<i>a ".repeat(8)}${"c</i> ".repeat(8)}${"c* ".repeat(12)}</p>`);
+  const mixed = rich("**a <kbd>b *[".repeat(10) + "x" + "](http://a)* </kbd> **".repeat(10));
+  onlyOwnMarkup(mixed, "nested tags of every kind");
+  let deep = 0, deepest = 0;
+  for (const [, end] of mixed.matchAll(/<(\/?)(?:b|i|code)>/g)) deepest = Math.max(deepest, deep += end ? -1 : 1);
+  assert.equal(deepest, 8);
+  // Stars that open and are never closed count for nothing.
+  assert.ok(rich("*.a *.b *.c *.d *.e *.f *.g *.h *.i and **bold**").endsWith("<b>bold</b></p>"));
   // Qt lays out anchors inside anchors in quadratic time (31 s for 600 kB): there is never one.
   assert.equal((rich("[".repeat(500) + "x" + "](http://a)".repeat(500)).match(/<a /g) || []).length, 1);
 });

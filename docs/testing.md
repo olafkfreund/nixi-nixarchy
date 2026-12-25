@@ -20,6 +20,11 @@ omarchy plugin validate "$check_dir"
 omarchy plugin validate "$check_dir/button"
 ```
 
+`nix flake check` also runs `tools/reply-fetch-check.sh`. It draws hostile
+replies in real Qt, off screen, and fails when one makes a request to a listener
+on 127.0.0.1. It needs `python3` and Qt's `qml` with the SVG plugin, and opens
+nothing on the desktop.
+
 The clean copy is required because npm creates symlinks under
 `bridge/node_modules/.bin`, while Omarchy correctly rejects symlinks in a
 distributable plugin tree.
@@ -52,7 +57,9 @@ its original global binding still exists and works after dismissal.
    call; confirm separate ACP message IDs render as separate paragraphs.
 3. Confirm assistant text is sans-serif, user prompts remain serif/italic, and
    there is breathing room before the next input.
-4. Click a Markdown link and confirm the desktop URL handler opens it.
+4. Click a Markdown link and confirm the desktop URL handler opens it. Ask for a
+   reply with a heading, a table, a nested list with code, and a chart; confirm
+   each is drawn.
 5. Use arrows, Page Up/Down, and Ctrl+J/K/U/D to scroll. Confirm each
    press supplies momentum, held/repeated keys build speed, opposite keys
    brake or reverse it, and the transcript coasts to a stop after release.
@@ -122,6 +129,13 @@ opposed to YOLO.
 5. Trigger a tool in YOLO and confirm ACP's allow option is selected without a
    dialog.
 6. Switch back to Ask and confirm the persisted setting changes.
+7. With two conversations open at Mechanic, type `/guide` in one. Confirm that the
+   badge of the other changes too and that its waiting cards disappear.
+8. Keep a copy of `nixi.json`, put a typing error in the file and open a new
+   conversation. Confirm it starts at GUIDE and that one line gives the reason.
+   Put the copy back.
+9. At Mechanic with Claude, ask for a plan first. Confirm that the card at the end
+   of the plan offers no standing approval.
 
 ### Pinned permission attention
 

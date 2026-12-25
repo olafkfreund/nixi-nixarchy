@@ -10,6 +10,10 @@ Approved decisions, carried over so this file stands alone:
 
 - **Render one button per option the agent offers**, labelled with the agent's
   own `name`. Only the agent knows what "always" scopes to.
+
+  > Note, 2026-12-25 (#279): Narrowed. Nixi leaves out `allow_always` on a card that changes the agent's mode, on
+  > a notebook edit, and on Codex's request for permissions for the session. #90 and #116 narrowed it before.
+
 - **Answer with the `optionId`**, not a boolean.
 - **No keyboard binding for the persistent choices.** `Y`/`N` bind to the
   `allow_once` / `reject_once` options specifically.

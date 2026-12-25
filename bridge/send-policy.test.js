@@ -365,6 +365,20 @@ test("a launcher named in another launcher's options is read as before (#279)", 
   ]) assert.equal(omarchyScreenVerb(call(command)), refused, command);
 });
 
+// What this rule finds is refused with no card, so a search that only names omarchy must not match (#279).
+test("a quoted omarchy before a backslash or a default word gets a card, not a refusal (#279)", () => {
+  for (const command of [`rg "omarchy" 'foo\\.nix'`, `rg -i "nixi|omarchy" 'plugins\\x'`, `git log --grep "omarchy" --format='%h\\t%s'`,
+    'grep -r "omarchy" "${DIR:-.}"', `rg 'omarchy' "\${1:-src}"`, 'cp -r "$HOME/omarchy" "${DEST:-backup}"']) {
+    assert.equal(omarchyScreenVerb(call(command)), false, command);
+    assert.equal(isOmarchyAgent(call(command)), false, command);   // or it is refused while Omarchy is switched off
+    assert.equal(isClickOnly(call(command)), true, command);
+  }
+  for (const command of ["omarchy $(echo agent) computer click 1 1", '"omarchy" $(echo agent) computer click 1 1', "omarchy ${X:-agent} computer click 1 1"])
+    assert.equal(omarchyScreenVerb(call(command)), true, command);
+  // Only the new readings find the computed argument here: still never without a click.
+  assert.equal(isClickOnly(call(": '${'; omar${X}chy $(echo agent) computer click 1 1")), true);
+});
+
 // Quotes inside an expansion put unquoted() out of step; its count of open ${ must outlive the quote it began in.
 test("a default word in its own quotes is read after a quoted brace (#279)", () => {
   assert.equal(isHerdrWrite(call(": '${'; her\"${X:-\"d\"}\"r agent prompt 1 hi")), true);
@@ -412,6 +426,7 @@ test("a hostile command is read quickly (#279)", () => {
     ["unclosed ${", "${".repeat(size / 2)],
     ["unclosed ${a:-", "her${a:-".repeat(size / 8)],
     ["flux options", "flux" + " --flux".repeat(size / 7)],
+    ["phone and blanks only", "omarchy phone " + " ".repeat(4 * size)],
     ["phone blanks", "omarchy phone x" + " ".repeat(size) + "y"],
     ["launchers in options", "omarchy-agent-computer" + " -omarchy-agent-computer".repeat(size / 6) + " ask"],   // 128 kB
     ["quoted braces", "'${' her\"${a}\"} '-}' ".repeat(size / 20)],

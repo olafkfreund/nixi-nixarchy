@@ -42,6 +42,20 @@ test("a type outside the table is refused, whatever the agent calls it", sandbox
   assert.deepEqual(readdirSync(dir), []);
 }));
 
+test("an SVG from the agent draws nothing, as a block or as a file (#279)", sandbox((root, dir) => {
+  prepareMediaDir(dir);
+  // Qt opens the path it names while it draws the card: any picture of the owner's, or a device that never answers.
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><image xlink:href="/dev/ptmx"/></svg>';
+  const block = blockMarkdown({ type: "image", mimeType: "image/svg+xml", data: Buffer.from(svg).toString("base64") }, dir, true);
+  assert.equal(block.markdown, "");
+  assert.match(block.error, /not allowed/);
+  writeFileSync(join(root, "a.svg"), svg);
+  assert.match(blockMarkdown({ type: "resource_link", name: "a", uri: `file://${root}/a.svg` }, dir, true).markdown, /^\n\[a\]\(file:/);
+  // Nor under another image's name.
+  assert.equal(blockMarkdown({ ...png, data: Buffer.from(svg).toString("base64") }, dir).markdown, "");
+  assert.deepEqual(readdirSync(dir), []);
+}));
+
 test("undecodable, oversized or mislabelled data writes nothing", sandbox((root, dir) => {
   prepareMediaDir(dir);
   const bad = [

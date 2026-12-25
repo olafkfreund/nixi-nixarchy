@@ -72,6 +72,9 @@ options before sending the request to the card. Every edit then keeps asking,
 and so keeps coming through step 1. `reject_always`, and `allow_always` on
 every other kind (commands, network, MCP), are untouched.
 
+> Note, 2026-12-25 (#279): "allow always" is also left out on a card that changes the agent's mode, on a notebook
+> edit, and on Codex's request for permissions for the session.
+
 **This narrows #53 for file edits.** Without it, a single click turns off the
 backups for the rest of the session in Claude, and possibly for the project in
 OpenCode, and the user is never told. The cost is more Y presses on a change

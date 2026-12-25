@@ -159,7 +159,7 @@ def write_pages(port, work, script):
     count = "var drawn = 0; for (var i = 0; i < all.children.length; i++) if (all.children[i].contentHeight > 0 && all.children[i].length > 0) drawn++;"
     (work / "replies.qml").write_text(page(ours, replies, 4000, count + f' console.log("DRAWN " + drawn + " of {len(replies)}");'))
 
-    # A picture the bridge saved is drawn, and an SVG in it does not call out either.
+    # A picture the bridge saved is drawn, and an SVG does not call out either. The bridge saves only SVG it drew itself.
     svg = ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="40" height="20">'
            f'<style>@import url({url}svg_css);</style><image width="10" height="10" href="{url}svg_href"/>'
            f'<image width="10" height="10" xlink:href="{url}svg_xlink"/><rect width="40" height="20" fill="red"/></svg>')
@@ -179,7 +179,8 @@ def write_pages(port, work, script):
  function ms(text) { var from = Date.now(); reply.text = TF.richText(text, ""); var height = reply.contentHeight; return Date.now() - from }
  Component.onCompleted: {
   var shapes = { "code span": function(n) { return "`" + "a ".repeat(n / 2) + "`" }, "wrapped item": function(n) { return "- a\\n" + "b c\\n".repeat(n / 4) },
-   "entities": function(n) { return "&lt; ".repeat(n / 5) }, "links in links": function(n) { return "[".repeat(n / 12) + "x" + "](http://a)".repeat(n / 12) } }
+   "entities": function(n) { return "&lt; ".repeat(n / 5) }, "links in links": function(n) { return "[".repeat(n / 12) + "x" + "](http://a)".repeat(n / 12) },
+   "nested emphasis": function(n) { return "*a **b ".repeat(n / 14) + "c** d* ".repeat(n / 14) } }
   for (var name in shapes) {
    ms("warm"); var small = ms(shapes[name](80000)), big = ms(shapes[name](320000))
    // Linear is x4, quadratic x16.

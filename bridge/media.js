@@ -11,14 +11,15 @@ import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
 
-// The extension comes from this table, never from the agent.
+// The extension comes from this table, never from the agent. No SVG: Qt reads any
+// local path an SVG names, at Guide too, and a small one can hang the card (#279).
+// The only SVG is the chart the bridge draws itself (svgMarkdown).
 const EXTENSION = {
-  "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp",
-  "image/svg+xml": "svg", "image/gif": "gif",
+  "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif",
 };
 const MIME_BY_SUFFIX = {
   ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-  ".webp": "image/webp", ".svg": "image/svg+xml", ".gif": "image/gif",
+  ".webp": "image/webp", ".gif": "image/gif",
 };
 export const LIMITS = { bytes: 4 * 1024 * 1024, files: 200, total: 64 * 1024 * 1024 };
 
@@ -31,7 +32,6 @@ function looksLike(mime, bytes) {
     case "image/jpeg": return head[0] === 0xff && head[1] === 0xd8;
     case "image/gif": return head.subarray(0, 4).toString("latin1") === "GIF8";
     case "image/webp": return head.subarray(0, 4).toString("latin1") === "RIFF" && head.subarray(8, 12).toString("latin1") === "WEBP";
-    case "image/svg+xml": return bytes.toString("utf8", 0, 4096).includes("<svg");
     default: return false;
   }
 }
@@ -60,8 +60,8 @@ export function prepareMediaDir(dir, limits = LIMITS) {
 }
 
 // Atomic, 0600, never through a symlink. The same bytes twice are one file.
-function save(dir, bytes, hash, mime) {
-  const path = join(dir, `${hash}.${EXTENSION[mime]}`);
+function save(dir, bytes, hash, extension) {
+  const path = join(dir, `${hash}.${extension}`);
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     // prepareMediaDir refuses a symlinked directory at startup, but the bridge
@@ -112,7 +112,7 @@ export function blockMarkdown(block, dir, localFiles = false) {
       const bytes = fromBase64(block.data);
       if (!bytes || !looksLike(mime, bytes)) return { markdown: "", error: "image data is not valid" };
       const hash = createHash("sha256").update(block.data).digest("hex").slice(0, 16);
-      const path = save(dir, bytes, hash, mime);
+      const path = save(dir, bytes, hash, EXTENSION[mime]);
       return path ? { markdown: image(path, "image") } : { markdown: "", error: "could not write the image" };
     }
     if (block.type === "resource_link") {
@@ -126,7 +126,7 @@ export function blockMarkdown(block, dir, localFiles = false) {
           const bytes = readFileSync(source);
           if (looksLike(mime, bytes)) {
             const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
-            const path = save(dir, bytes, hash, mime);
+            const path = save(dir, bytes, hash, EXTENSION[mime]);
             if (path) return { markdown: image(path, block.name) };
           }
         }
@@ -147,6 +147,6 @@ export function blockMarkdown(block, dir, localFiles = false) {
 export function svgMarkdown(svg, title, dir) {
   const bytes = Buffer.from(svg, "utf8");
   if (bytes.length > LIMITS.bytes) return null;
-  const path = save(dir, bytes, createHash("sha256").update(bytes).digest("hex").slice(0, 16), "image/svg+xml");
+  const path = save(dir, bytes, createHash("sha256").update(bytes).digest("hex").slice(0, 16), "svg");
   return path ? image(path, title || "chart") : null;
 }

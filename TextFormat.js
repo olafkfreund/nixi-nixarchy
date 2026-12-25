@@ -63,11 +63,33 @@ var CELLS = 2000   // largest table drawn as one; Qt lays a table out slowly, an
 var PUNCTUATION = /[!-\/:-@\[-`{-~\u00a1\u00ab\u00b7\u00bb\u00bf\u2010-\u2027\u2030-\u205e]/
 var TAG = { "*": "i", "_": "i", "**": "b", "__": "b", "~~": "s", "<kbd>": "code" }
 
-// The end of the run of URL characters starting at i. Inside a [label the
-// address also ends at "]", or it would swallow the "](target)" after it.
-function urlEnd(text, i, label) {
-  while (i < text.length && !/[\s<>"]/.test(text.charAt(i)) && !(label && text.charAt(i) === "]")) i++
+// The end of the run of URL characters starting at i. An address with no <> also
+// ends at Chinese and Japanese punctuation, which no space follows, and inside a
+// [label at "]", or it would swallow the "](target)" after it.
+var ANGLED = /[\s<>"]/, BARE = /[\s<>"\u3001\u3002\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f]/
+function urlEnd(text, i, ends, label) {
+  while (i < text.length && !ends.test(text.charAt(i)) && !(label && text.charAt(i) === "]")) i++
   return i
+}
+
+// Finds code spans in text: called with a backtick run's place and length, it
+// returns the place of the run that closes it. Linear over the whole text.
+function spans(text) {
+  var ticks = null   // start positions of backtick runs, by run length
+  return function(i, n) {
+    if (!ticks) {
+      ticks = {}
+      for (var t = text.indexOf("`"); t >= 0; t = text.indexOf("`", t)) {
+        var s = t
+        while (text.charAt(t) === "`") t++
+        ;(ticks[t - s] = ticks[t - s] || { at: [], next: 0 }).at.push(s)
+      }
+    }
+    // A run cut short by an escape (\```) was never recorded: it closes nothing.
+    var same = ticks[n] || { at: [], next: 0 }
+    while (same.at[same.next] <= i) same.next++
+    return same.at[same.next]
+  }
 }
 
 // One paragraph's worth of inline Markdown. An opener is written as literal
@@ -77,7 +99,7 @@ function inline(text) {
   var out = [], stack = [], live = {}, buf = ""
   var anchors = []          // [open, close] places in out, in order
   var budget = text.length  // characters failed link targets may still read; keeps "[](" x n linear
-  var ticks = null   // start positions of backtick runs, by run length
+  var span = spans(text)
   function flush() { if (buf !== "") { out.push(esc(decode(buf))); buf = "" } }
   // run and both are for stars and underscores: the length of the run, and
   // whether it could open as well as close. live counts openers alike in all three.
@@ -86,7 +108,7 @@ function inline(text) {
     var type = kind + (run % 3) + both
     if (!live[type]) live[type] = { kind: kind, run: run, both: both, count: 0 }
     live[type].count++
-    stack.push({ kind: kind, at: out.length, type: type })
+    stack.push({ kind: kind, at: out.length, type: type, deep: 0 })
     out.push(esc(kind))
   }
   // Whether openers of this type may end here. Markdown's rule of three keeps
@@ -102,11 +124,24 @@ function inline(text) {
     for (var type in live) any = any || (live[type].count > 0 && fits(type, a, b, run, both))
     if (!any) return null
     flush()
+    var deep = 0
     for (;;) {
       var opener = stack.pop()
       live[opener.type].count--
+      deep = opener.deep = Math.max(deep, opener.deep)
       if (fits(opener.type, a, b, run, both)) return opener
     }
+  }
+  // deep: how many tags the text since an opener has inside one another.
+  function holds(deep) { if (stack.length) stack[stack.length - 1].deep = Math.max(stack[stack.length - 1].deep, deep) }
+  // Writes the pair's tags. Qt lays nested tags out in quadratic time, so a pair around DEPTH others stays as typed.
+  function wrap(opener, typed) {
+    if (opener.deep < DEPTH) {
+      out[opener.at] = "<" + TAG[opener.kind] + ">"
+      out.push("</" + TAG[opener.kind] + ">")
+      opener.deep++
+    } else out.push(esc(typed))
+    holds(opener.deep)
   }
   // Whether a [ is still open.
   function labels() { var one = live["[0false"]; return one !== undefined && one.count > 0 }
@@ -152,20 +187,9 @@ function inline(text) {
       i++
       continue
     } else if (c === "`") {
-      if (!ticks) {
-        ticks = {}
-        for (var t = text.indexOf("`"); t >= 0; t = text.indexOf("`", t)) {
-          var s = t
-          while (text.charAt(t) === "`") t++
-          ;(ticks[t - s] = ticks[t - s] || { at: [], next: 0 }).at.push(s)
-        }
-      }
       var n = 1
       while (text.charAt(i + n) === "`") n++
-      // A run cut short by an escape (\```) was never recorded: it closes nothing.
-      var same = ticks[n] || { at: [], next: 0 }
-      while (same.at[same.next] <= i) same.next++
-      var shut = same.at[same.next]
+      var shut = span(i, n)
       if (shut !== undefined) {
         var code = text.slice(i + n, shut).replace(/\n/g, " ")
         if (/^ .* $/.test(code) && /[^ ]/.test(code)) code = code.slice(1, -1)
@@ -195,8 +219,7 @@ function inline(text) {
         var two = left >= 2 ? c + c : ""
         var opener = closes ? close(c === "~" ? "" : c, two, run, both) : null
         if (opener) {
-          out[opener.at] = "<" + TAG[opener.kind] + ">"
-          out.push("</" + TAG[opener.kind] + ">")
+          wrap(opener, opener.kind)
           left -= opener.kind.length
         } else if (opens) {
           open(two || c, run, both)
@@ -229,6 +252,7 @@ function inline(text) {
       }
       if (end > 0 && text.charAt(end) === ")" && to > from) {
         var label = close("[", "", 0, false)
+        holds(label.deep)
         unlink(label.at)
         out[label.at] = '<a href="' + esc(text.slice(from, to)) + '">'
         anchors.push([label.at, out.length])
@@ -244,23 +268,23 @@ function inline(text) {
       if (name === "kbd") { open("<kbd>", 0, false); i += 5; continue }
       if (name === "/kbd") {
         var key = close("<kbd>", "", 0, false)
-        if (key) { out[key.at] = "<code>"; out.push("</code>"); i += 6; continue }
+        if (key) { wrap(key, tag[0]); i += 6; continue }
       } else if (tag) { flush(); out.push("<br/>"); i += tag[0].length; continue }
-      var close1 = openableLink(text.substr(i + 1, 8)) ? urlEnd(text, i + 1) : -1
+      var close1 = openableLink(text.substr(i + 1, 8)) ? urlEnd(text, i + 1, ANGLED) : -1
       if (text.charAt(close1) === ">" && close1 - i - 1 <= LIMIT) {
         address(text.slice(i + 1, close1))
         i = close1 + 1
         continue
       }
     } else if (found[0].length > 1 && !/[0-9A-Za-z]/.test(text.charAt(i - 1))) {
-      var last = urlEnd(text, i, labels())
+      var last = urlEnd(text, i, BARE, labels())
       var extra = 0   // closing brackets the address has more of than opening ones
       for (var u = i; u < last; u++) extra += text.charAt(u) === ")" ? 1 : text.charAt(u) === "(" ? -1 : 0
       // Trailing punctuation and an unmatched ")" belong to the sentence, not the address.
       for (;; last--) {
         var tail = text.charAt(last - 1)
         if (tail === ")" && extra > 0) extra--
-        else if (!/[.,;:!?'*_~]/.test(tail)) break
+        else if (!/[.,;:!?'*_~\u2019\u201d\u00bb\u2026]/.test(tail)) break
       }
       address(text.slice(i, last))
       i = last
@@ -320,13 +344,23 @@ function untab(lines) {
 function blank(line) { return line.trim() === "" }
 function indent(line) { return line.length - line.replace(/^ +/, "").length }
 
-// A table row's cells, split on every | not written as \|.
+// A table row's cells, split on every | not written as \| and not in a code span.
 function cells(line) {
   var row = line.trim()
   if (row.charAt(0) === "|") row = row.slice(1)
-  var out = [], cell = ""
+  var out = [], cell = "", span = spans(row)
   for (var i = 0; i < row.length; i++) {
     var c = row.charAt(i)
+    if (c === "`") {
+      var n = 1
+      while (row.charAt(i + n) === "`") n++
+      var shut = span(i, n)
+      var end = shut === undefined ? i + n : shut + n
+      cell += row.slice(i, end).replace(/\\\|/g, "|")
+      i = end - 1
+      continue
+    }
+    if (c === "\\" && row.charAt(i + 1) === "`") { cell += "\\`"; i++; continue }   // an escaped mark opens no span
     if (c === "\\" && row.charAt(i + 1) === "|") { cell += "|"; i++ }
     else if (c === "|") { out.push(cell.trim()); cell = "" }
     else cell += c

@@ -16,12 +16,20 @@ below the managed handoff threshold.
   `filename === "nixi.json"`. Saves rename a new file over the old one, so a
   watch on the file itself goes dead.
   - Started in `start()` right after `loadSettings()`, closed on exit.
+
+    > Note, 2026-12-25 (#279): the watch now starts before the first read.
+
   - Debounced to 150 ms, then `followSettings()`.
   - If the watch fails, one `diagnostic`, and the bridge works as today.
 - **`followSettings()` reads the file:**
   - missing file (ENOENT) → the target is Guide and ask;
   - unreadable, or not a JSON object → no change, and one `diagnostic` until
     the file reads cleanly again.
+
+    > Note, 2026-12-25 (#279): two changes. A missing file, or one without the key, no longer lets the shared file
+    > loosen a level that was set locally. A conversation that starts with a file it cannot use starts at Guide
+    > and says why.
+
 - **Order of work:**
   1. If a stdin `trust` or `permission_mode` switch is still in progress, mark
      a re-read as pending and return. Run once more when the switch settles.
@@ -35,11 +43,16 @@ below the managed handoff threshold.
        - `trust = "guide"`;
        - `leavingMechanic--` in `finally`.
 
+       > Note, 2026-12-25 (#279): `leavingMechanic` is gone. `trust` becomes Guide at once.
+
        If the mode change fails, the bridge stays effectively at Guide, with a
        `diagnostic`.
      - **To Mechanic:** `applyTrustMode("mechanic")`, then
        `trust = "mechanic"`. If it fails, a `diagnostic`, and the bridge stays
        at Guide.
+
+       > Note, 2026-12-25 (#279): after such a failure the bridge also sets Guide's mode again.
+
      - No file write and no `ack`.
   3. Apply the permission mode:
      - YOLO → ask: at once.

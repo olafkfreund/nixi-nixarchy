@@ -245,6 +245,19 @@ Two levels, so that neither claims a boundary it cannot enforce.
   (auto-approve). YOLO still shows a card for secret paths and herdr writes;
   it cannot be reached from Guide.
 
+A stricter switch applies at once. If `/guide`, or switching YOLO off, cannot be
+saved, it still holds for the conversation and Nixi says so. (Codex cannot run at
+Guide, so a running Codex conversation stays at Mechanic and says that instead.)
+
+**If `nixi.json` is damaged**, a new conversation starts at Guide and one line
+says what is wrong with the file. Fix or delete it and start a new conversation.
+Deleting the file, or its trust setting, never loosens a conversation that is
+already running.
+
+**The agent cannot leave the level by itself.** When it reports a mode that Nixi
+did not set, Nixi stops the turn, puts the mode back and tells you. If that fails,
+the conversation ends. Nixi sees only what the agent reports.
+
 | agent | Guide | Mechanic |
 |---|---|---|
 | Claude | `plan` mode, requests cancelled (reads excepted) | `default` mode, asks |
@@ -277,8 +290,8 @@ command remembers that one exact command, for this agent, in this folder, until
 you take it back; the next identical request is answered without a card and the
 status line says `Remembered`. A different agent, a different folder or a
 one-character change asks again. It never covers edits, deletes or moves,
-chained commands (`;`, `&&`, `|`, redirects, `$(`), herdr sends or commands that
-name a secret path, and it does nothing at Guide or by voice (click only). For
+chained commands (`;`, `&&`, `|`, redirects, `$(`), herdr sends, commands that
+name a secret path or a card that changes the agent's mode, and it does nothing at Guide or by voice (click only). For
 those, and for reads, searches and commands run in another folder, the card
 doesn't offer it at all. Fetch and MCP tools keep their agent's own "always". The list is
 `~/.local/state/nixi/always.json` (mode `0600`; Nixi's agents may not write it).
@@ -304,7 +317,7 @@ staying stuck.
 
 `"omarchy"` is off by default. It is offered only on an Omarchy that ships the agent tools (nixarchy edge today; on main it is inert). It gives the agent its own browser and `ask`, which need no grant. Reading or acting on your windows needs one of two grants, and only your click on Nixi's card grants one: `agent-desktop` (the agent's own desktop tools) lasts the conversation, and `foreground` (acting on your windows: `--foreground`, the pointer, borrow, show, hide) lasts one turn. Both end after 10 minutes unused, on Stop, on switch-off and at Guide. Until the companion supports the card, nothing is granted, so only the browser and `ask` work. While no grant is held, no agent is controlling your screen through Nixi's tools. Switching it off stops it at once, in the running conversation too. If that switch-off could not be saved, the conversation it came from keeps Omarchy off: only the Settings switch or a Nixi restart turns it back on there, not a hand edit of `nixi.json`. The file still says on, though, so other conversations, and a call Claude Code allows without asking, are not stopped until a later save succeeds.
 
-At Mechanic a shell can still act as you; Stop is guaranteed only for brokered tools.
+At Mechanic a shell can still act as you; Stop is guaranteed only for brokered tools. The rules that make some commands always ask, such as a herdr send, read the command as text. They know common ways to write a name differently, but not every one, and in YOLO a command they do not recognise runs without a card. [docs/architecture.md](docs/architecture.md) lists the limits.
 
 **Showing the agent desktop and signing in (#195).** Your own "show the agent desktop" and "put it away" in the companion need no grant, open no card and give the agent nothing: its next call still needs its own card. The agent's own show and hide still need the `foreground` grant. When a page needs you to sign in, the agent can ask with `agent_desktop_signin`, naming only a window and a reason. Nixi reads the window's app and title itself. It shows a site only when the window is the agent's own browser, taken from that browser's current tab, and never logs it. The tool is offered only when the companion can show the sign-in card. While the card is open, Nixi refuses the agent's brokered desktop and browser tools; a shell at Mechanic is not paused. "Show me" lends you the desktop. "Done" puts it away and reads that one window once, at most 2000 characters (upstream skips password fields and everything inside them); the text only picks the answer the agent gets ("signed in", "still on the sign-in page" or "could not tell") and is not kept, logged or passed on. When the rules cannot decide, the answer is "could not tell". The card also ends at "Not now", after 5 minutes, on Stop, at switch-off or Guide, and when the turn ends. Nixi cannot tell when you put the desktop away yourself, so the card waits for one of those.
 
@@ -333,6 +346,9 @@ decision is logged to `~/.local/share/nixi/sends.log`. See
 - **The network:** your chosen agent talks to its own provider, and
   `nixi-update-manual` fetches the manuals from two pinned GitHub repositories,
   verifying every page against its git blob hash. Nothing else. No telemetry.
+- **A reply loads nothing.** The card draws only pictures that Nixi saved itself.
+  Any other picture, and most HTML, is shown as typed. A link opens only when you
+  click it, and only http and https.
 
 ---
 
@@ -340,6 +356,8 @@ decision is logged to `~/.local/share/nixi/sends.log`. See
 
 ```
 Ask.qml, Conversation.qml   the overlay card (omarchy-ask's, rebranded)
+TextFormat.js               draws replies; everything the agent wrote is escaped
+SettingsModel.js            what the card does when the level changes elsewhere
 Tour.qml, TourModel.js      tour and learning path (logic tested under node)
 MenuSearch.qml              search rows: FAQ, tour, menu, apps, files
 bridge/                     ACP bridge: trust, grounding, learned facts
