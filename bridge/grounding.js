@@ -5,7 +5,7 @@
 //
 // Grounding is an optimisation, not a dependency: a missing, slow or failing
 // nixi-context leaves the question exactly as typed, and the agent still has
-// nixi's CLAUDE.md from its working directory.
+// nixi's brief: sent by the bridge (Claude) or read from its working directory.
 import { execFile } from "node:child_process";
 import { parseCommand } from "./harness-policy.js";
 

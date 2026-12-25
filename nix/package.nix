@@ -185,6 +185,8 @@ stdenvNoCC.mkDerivation {
     install -Dm644 share/learn.json $plugin/share/learn.json
     # The FAQ is searchable from the card, so it ships beside the QML.
     install -Dm644 share/faq.json $plugin/share/faq.json
+    # The bridge hands Claude the brief from here, not from the agent-writable config directory (#275).
+    install -Dm644 share/CLAUDE.md $plugin/share/CLAUDE.md
     for js in bridge/*.js; do
       case "$js" in *.test.js|*/model-smoke.js) ;; *) install -Dm644 "$js" "$plugin/$js" ;; esac
     done
@@ -267,7 +269,7 @@ stdenvNoCC.mkDerivation {
     # ---- overlay plugin ----
     plugin=$out/share/omarchy/plugins/${pluginId}
     for f in manifest.json Ask.qml Conversation.qml FilePreview.qml InlineResults.qml MenuSearch.qml ScrollPhysics.qml Tour.qml WindowShortcuts.qml TourModel.js TextFormat.js \
-             MediaModel.js share/tour.json share/learn.json share/faq.json \
+             MediaModel.js share/tour.json share/learn.json share/faq.json share/CLAUDE.md \
              bridge/bridge.js bridge/chart.js bridge/companion-attachment.js bridge/grounding.js bridge/media.js \
              bridge/trust-policy.js bridge/nixi-node; do
       test -s "$plugin/$f" || { echo "overlay plugin is missing $f"; exit 1; }
