@@ -220,7 +220,8 @@ new AgentSideConnection((conn) => ({
       return { stopReason: "end_turn" };
     }
     // #277 PLEASE_STEPS <json> <anything>: {calls: [{tool, input?, status?}], stopReason?, messageId?}.
-    // A reply chunk, then each call under its claude-agent-acp name; the last update has no name.
+    // A reply chunk, then each call as claude-agent-acp sends it: the hook update and the result repeat the name
+    // but not the input.
     if (text.includes("PLEASE_STEPS ")) {
       const { calls, stopReason = "end_turn", messageId = "m1" } =
         JSON.parse(/PLEASE_STEPS (\{.*\})/.exec(text)[1]);
@@ -229,7 +230,8 @@ new AgentSideConnection((conn) => ({
       for (const [i, { tool, input = {}, status = "completed" }] of calls.entries()) {
         const toolCallId = `s${i}`;
         await send({ sessionUpdate: "tool_call", toolCallId, title: tool, _meta: { claudeCode: { toolName: tool } }, rawInput: input, status: "pending" });
-        await send({ sessionUpdate: "tool_call_update", toolCallId, status });
+        await send({ sessionUpdate: "tool_call_update", toolCallId, _meta: { claudeCode: { toolName: tool } } });
+        await send({ sessionUpdate: "tool_call_update", toolCallId, _meta: { claudeCode: { toolName: tool } }, status });
       }
       return { stopReason };
     }

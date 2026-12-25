@@ -101,9 +101,10 @@ for (const [what, calls, extra, count] of [
 }
 
 test("a second prompt starts clean (#277)", async () => {
-  const { events } = await runBridge({ messages: [steps([act]), steps([look])] });
+  // The first turn ends cancelled with its act unchecked; only the reset keeps the second, with no desktop call, silent.
+  const { events } = await runBridge({ messages: [steps([act], { stopReason: "cancelled" }), steps([])] });
   const second = events.slice(events.findIndex((e) => e.type === "done") + 1);
-  assert.equal(warnings(events).length, 1);
+  assert.equal(warnings(events).length, 0);
   assert.ok(second.some((e) => e.type === "done"));
   assert.equal(warnings(second).length, 0);
 });

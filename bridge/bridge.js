@@ -691,7 +691,9 @@ const client = {
         const desktopAgent = desktopAgentOf(update._meta?.claudeCode?.toolName, update.rawInput);
         if (desktopAgent) desktopCalls.set(update.toolCallId, desktopAgent);
         const step = desktopStepOf(update._meta?.claudeCode?.toolName, update.rawInput);
-        if (step) steps.set(update.toolCallId, step);
+        // The adapter's result and hook updates repeat the name without the input (claude-agent-acp
+        // renderer.js): never let them turn an input that observed for itself back into an act.
+        if (step && (update.rawInput !== undefined || !steps.has(update.toolCallId))) steps.set(update.toolCallId, step);
         if (update.status === "completed" && steps.has(update.toolCallId)) unchecked = steps.get(update.toolCallId) === "act";
         emit({
           type: "tool",
