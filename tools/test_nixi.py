@@ -529,6 +529,11 @@ def test_nixi_rows_are_searchable():
         "answering an FAQ closes the card"
     assert "onFaqAnswered" in card and "onNixiActionRequested" in card, \
         "the card ignores its own search rows"
+    # Called the old way on quattro, matchesQuery matches nothing and the menu
+    # rows vanish from the search without an error.
+    assert 'MenuModel.matchesQuery(root.items, entry, text, visible, "root")' in menu \
+        and "MenuModel.matchesQuery(entry, text, visible)" in menu, \
+        "the search calls matchesQuery with one Omarchy's arguments only"
     # A model declared by id is not a property of root: `root.<id>` is
     # undefined at runtime, and the handler throws (#19). Split-out parts
     # reach root as `conversation` (#121).

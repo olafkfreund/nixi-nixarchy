@@ -275,7 +275,11 @@ Item {
       if (id === "root") continue
       var visible = MenuModel.isVisible(root.items, root.itemOrder, root.whenResults, entry)
       if (!visible) continue
-      if (!MenuModel.matchesQuery(entry, text, visible)) continue
+      // Omarchy's quattro takes the items and the open menu too; the releases before it do not.
+      var matches = MenuModel.matchesQuery.length > 3
+        ? MenuModel.matchesQuery(root.items, entry, text, visible, "root")
+        : MenuModel.matchesQuery(entry, text, visible)
+      if (!matches) continue
       scored.push({
         id: id,
         label: MenuModel.labelFor(entry, root.checkedResults),
