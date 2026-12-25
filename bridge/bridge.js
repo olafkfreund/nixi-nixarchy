@@ -57,9 +57,9 @@ const omarchyAgent = startupValue(() => {
   const pin = resolveOmarchyAgent();
   return pin && { command: process.execPath, args: [fileURLToPath(new URL("./omarchy-mcp.js", import.meta.url))], path: pin.path };
 });
-// The agent runs in nixi's config directory when it exists, so Claude Code loads
-// nixi's CLAUDE.md -- the tutor brief that points it at the nixi skill and the
-// local manual. Without it, HOME, as upstream did.
+// The agent runs in nixi's config directory when it exists: Codex and OpenCode
+// read the tutor brief (AGENTS.md) there, and Claude is handed it (claudeBrief).
+// Without it, HOME, as upstream did.
 const nixiConfigDir = join(process.env.HOME || "", ".config", "nixi");
 const cwd = process.env.NIXI_CWD
   || (process.env.HOME && existsSync(nixiConfigDir) ? nixiConfigDir : "")
@@ -1000,6 +1000,19 @@ async function startGrantSocket() {
   omarchyAgent.signin = signinReady().signin === true; // the adapter lists agent_desktop_signin only then (#195)
 }
 
+// Claude's tutor brief, for a session in nixi's config directory. settingSources ["user"] (#63) also drops the
+// CLAUDE.md there (measured with Claude Code 2.1.358, #275), so it is sent as an appended system prompt. Read from
+// the package, never from the config directory: the agent can write there.
+function claudeBrief() {
+  if (resolve(cwd) !== resolve(nixiConfigDir)) return {};
+  try {
+    return { systemPrompt: { append: readFileSync(new URL("../share/CLAUDE.md", import.meta.url), "utf8") } };
+  } catch (error) {
+    emit({ type: "diagnostic", text: `Nixi's brief could not be read, so Claude starts without it: ${error.message}` });
+    return {};
+  }
+}
+
 async function start() {
   await loadSettings();
   watchSettings();
@@ -1036,7 +1049,7 @@ async function start() {
   const enabledAtStart = [...desktopAgents];
   const session = await connection.newSession({ cwd, mcpServers,
     ...(agentName === "claude" ? {
-      _meta: { claudeCode: { options: {
+      _meta: { ...claudeBrief(), claudeCode: { options: {
         ...(model ? { model } : {}),
         // The agent's cwd is ~/.config/nixi, so Claude Code would read
         // .claude/settings.json and PreToolUse hooks from a directory the agent
@@ -1047,8 +1060,8 @@ async function start() {
         //
         // "user", not [], because Nixi is a card on someone else's machine: it
         // constrains what the AGENT can do to itself and leaves what the PERSON
-        // configured alone. CLAUDE.md is unaffected -- measured, not assumed:
-        // the tutor brief still loads under restricted sources.
+        // configured alone. It drops the cwd's CLAUDE.md too, so
+        // claudeBrief() sends the tutor brief instead (#275).
         settingSources: ["user"],
         // Light mode (snowflake#175): only removes tools; strict at this session's own Guide.
         ...leanOptions(process.env, agentName, effectiveTrust()),
