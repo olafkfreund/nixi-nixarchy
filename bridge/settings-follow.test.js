@@ -562,7 +562,8 @@ test("an overtaken trust switch the agent answers last does not write its older 
           await f.reached("follow-done", 1);
         }, write] });
       assert.equal(run.settingsAfter.trust, newer);
-      assert.deepEqual(run.events.filter((e) => e.type === "ack" && e.of === "trust").map((e) => e.trust), [newer, newer]);
+      // The agent gets one switch at a time (M3), so an older /guide is answered before /mechanic applies.
+      assert.deepEqual(run.events.filter((e) => e.type === "ack" && e.of === "trust").map((e) => e.trust), ["guide", newer]);
       assert.equal(settingsEvents(run).length, 0);
       assert.equal(cards(run), newer === "guide" ? 0 : 1);
     } finally { f.stop(); }

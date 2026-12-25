@@ -89,6 +89,14 @@ const MODES = {
   opencode: { guide: "plan", mechanic: "build" },
 };
 
+// #279. allowed: the modes a level may be in, its own first; Guide's is never looser.
+// known: every mode Nixi sets, in the order to try them when the agent does not offer the first.
+export function trustModes(agent, trust) {
+  const modes = MODES[agent] || MODES.claude;
+  const allowed = [...new Set([modes[resolveTrust(trust)], modes.guide])];
+  return { allowed, known: [...new Set([...allowed, modes.mechanic])] };
+}
+
 // OpenCode's own defaults resolve every tool to "allow": a write runs without
 // any permission request, so Guide's cancel would have nothing to cancel, and
 // its plan mode still allows bash. Nixi's rules are appended after OpenCode's
