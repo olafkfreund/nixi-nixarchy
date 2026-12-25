@@ -36,7 +36,7 @@ function looksLike(mime, bytes) {
   }
 }
 
-// Created 0700; refuses a symlinked directory. Then oldest-first pruning to the
+// Created 0700; refuses a symlinked directory. Drops every SVG, then oldest-first pruning to the
 // count and byte budget, so the directory is a bounded cache, not a transcript.
 export function prepareMediaDir(dir, limits = LIMITS) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -44,6 +44,9 @@ export function prepareMediaDir(dir, limits = LIMITS) {
   const files = [];
   for (const name of readdirSync(dir)) {
     try {
+      // Before #279 the agent's SVGs were saved here under the same kind of name as a chart, and the card would
+      // still draw one. The charts of earlier conversations go with them.
+      if (name.endsWith(".svg")) { unlinkSync(join(dir, name)); continue; }
       const stat = lstatSync(join(dir, name));
       if (stat.isFile()) files.push({ name, size: stat.size, time: stat.mtimeMs });
     } catch {}

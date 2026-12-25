@@ -64,11 +64,17 @@ var PUNCTUATION = /[!-\/:-@\[-`{-~\u00a1\u00ab\u00b7\u00bb\u00bf\u2010-\u2027\u2
 var TAG = { "*": "i", "_": "i", "**": "b", "__": "b", "~~": "s", "<kbd>": "code" }
 
 // The end of the run of URL characters starting at i. An address with no <> also
-// ends at Chinese and Japanese punctuation, which no space follows, and inside a
-// [label at "]", or it would swallow the "](target)" after it.
-var ANGLED = /[\s<>"]/, BARE = /[\s<>"\u3001\u3002\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f]/
+// ends at Chinese and Japanese punctuation and closing quotes, which no space
+// follows, at a ")" it did not open, and inside a [label at "]", or it would
+// swallow the "](target)" after it.
+var ANGLED = /[\s<>"]/, BARE = /[\s<>"\u201c\u201d\u3001\u3002\u3008-\u3011\u3014-\u301b\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f]/
 function urlEnd(text, i, ends, label) {
-  while (i < text.length && !ends.test(text.charAt(i)) && !(label && text.charAt(i) === "]")) i++
+  for (var nested = 0; i < text.length; i++) {
+    var c = text.charAt(i)
+    if (ends.test(c) || (label && c === "]")) break
+    if (c === "(") nested++
+    else if (c === ")" && --nested < 0 && ends === BARE) break
+  }
   return i
 }
 
@@ -278,14 +284,8 @@ function inline(text) {
       }
     } else if (found[0].length > 1 && !/[0-9A-Za-z]/.test(text.charAt(i - 1))) {
       var last = urlEnd(text, i, BARE, labels())
-      var extra = 0   // closing brackets the address has more of than opening ones
-      for (var u = i; u < last; u++) extra += text.charAt(u) === ")" ? 1 : text.charAt(u) === "(" ? -1 : 0
-      // Trailing punctuation and an unmatched ")" belong to the sentence, not the address.
-      for (;; last--) {
-        var tail = text.charAt(last - 1)
-        if (tail === ")" && extra > 0) extra--
-        else if (!/[.,;:!?'*_~\u2019\u201d\u00bb\u2026]/.test(tail)) break
-      }
+      // Trailing punctuation belongs to the sentence, not the address.
+      while (/[.,;:!?'*_~\u2019\u00bb\u2026]/.test(text.charAt(last - 1))) last--
       address(text.slice(i, last))
       i = last
       continue
@@ -531,6 +531,15 @@ function blocks(lines, root, depth, tight) {
         out.push("</tr>")
       }
       out.push("</table>")
+      continue
+    }
+
+    // Indented code, as typed: as a paragraph its lines would run together.
+    if (indent(line) >= 4) {
+      var typed = i
+      for (i++; i < lines.length && (blank(lines[i]) || indent(lines[i]) >= 4); i++) {}
+      while (blank(lines[i - 1])) i--
+      out.push("<pre>" + esc(lines.slice(typed, i).join("\n")) + "</pre>")
       continue
     }
 

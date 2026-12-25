@@ -568,6 +568,7 @@ let desk = null;
 let signin = null;
 let turn = 0;                      // incremented at each prompt
 let modeStoppedThrough = -1;       // #279: the last turn whose cards the mode guard withdrew
+let sweeps = 0;                    // #279: how often all cards were withdrawn; an edit in backup then is too
 let stoppedThrough = 0;            // monotonic: every Stop raises it to the current turn
 let turnEnded = Promise.resolve(); // settles when the running prompt's finally has run
 const turnOf = new Map();          // Omarchy toolCallId -> the turn it was first reported in
@@ -648,8 +649,10 @@ async function guarded(toolCall, outcome, options, reqTurn) {
   // refused at the last moment (#249).
   if (omarchyBlocked(toolCall) || staleOmarchy(toolCall, reqTurn)) return choose(options, "reject_once");
   if (effectiveTrust() === "mechanic" && EDIT_KINDS.has(toolCall?.kind)) {
+    const before = sweeps;
     for (const text of await changes.backup(toolCall)) emit({ type: "notice", text });
-    if (effectiveTrust() !== "mechanic") return { outcome: { outcome: "cancelled" } };   // /guide came during the copy (#279)
+    // /guide came during the copy (#279), also when /mechanic followed it.
+    if (sweeps !== before || effectiveTrust() !== "mechanic") return { outcome: { outcome: "cancelled" } };
   }
   if (withdrawn(reqTurn)) return { outcome: { outcome: "cancelled" } };
   if (omarchyBlocked(toolCall) || staleOmarchy(toolCall, reqTurn)) return choose(options, "reject_once");
@@ -1384,6 +1387,7 @@ function choose(options, kind) {
 }
 
 function cancelAllPendingPermissions() {
+  sweeps++;
   for (const [id, pending] of pendingPermissions.entries()) {
     pendingPermissions.delete(id);
     toolsInProgress.delete(pending.toolCall?.toolCallId);

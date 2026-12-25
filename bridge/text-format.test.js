@@ -341,6 +341,22 @@ test("time and output grow with the reply, not with its square", () => {
   }
 });
 
+test("a bare address in Chinese or Japanese text ends at the bracket or quote around it", () => {
+  const a = '<a href="https://a.example/b">https://a.example/b</a>';
+  for (const [open, close] of ["()", "\u201c\u201d", "\u3008\u3009", "\u300a\u300b", "\u300c\u300d", "\u300e\u300f", "\u3010\u3011", "\u3014\u3015"])
+    assert.equal(rich(`${open}https://a.example/b${close}\u3068 x`), `<p>${open}${a}${close}\u3068 x</p>`);
+  assert.equal(rich("(https://a.example/b_(c)d)\u3068"), '<p>(<a href="https://a.example/b_(c)d">https://a.example/b_(c)d</a>)\u3068</p>');
+});
+
+test("indented code is shown as typed: its lines, its spaces and its marks", () => {
+  assert.equal(rich("Run:\n\n    x = *a*\n\n      def __init__(self): # <b>\n\nThen *done*."),
+    "<p>Run:</p><pre>    x = *a*\n\n      def __init__(self): # &lt;b&gt;</pre><p>Then <i>done</i>.</p>");
+  assert.equal(rich("\tgit status\n\tgit diff"), "<pre>    git status\n    git diff</pre>");
+  assert.equal(rich("- a\n\n      *x*\n      y"), "<ul><li><p>a</p><pre>    *x*\n    y</pre></li></ul>");
+  // Inside a paragraph it is a wrapped line.
+  assert.equal(rich("one\n    *two*"), "<p>one\n<i>two</i></p>");
+});
+
 test("a table too large for Qt to lay out is shown as typed", () => {
   const table = "a|b\n-|-\n" + "x|y\n".repeat(1200);
   assert.ok(!rich(table).includes("<table"));

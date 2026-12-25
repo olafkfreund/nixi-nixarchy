@@ -254,8 +254,8 @@ says what is wrong with the file. Fix or delete it and start a new conversation.
 Deleting the file, or its trust setting, never loosens a conversation that is
 already running.
 
-**The agent cannot leave the level by itself.** When it reports a mode that Nixi
-did not set, Nixi stops the turn, puts the mode back and tells you. If that fails,
+**The agent cannot leave the level by itself.** When it reports a mode that the
+level does not allow, Nixi stops the turn, puts the mode back and tells you. If that fails,
 the conversation ends. Nixi sees only what the agent reports.
 
 | agent | Guide | Mechanic |
@@ -346,7 +346,7 @@ decision is logged to `~/.local/share/nixi/sends.log`. See
 - **The network:** your chosen agent talks to its own provider, and
   `nixi-update-manual` fetches the manuals from two pinned GitHub repositories,
   verifying every page against its git blob hash. Nothing else. No telemetry.
-- **A reply loads nothing.** The card draws only pictures that Nixi saved itself.
+- **A reply loads nothing.** It draws only pictures that Nixi saved itself.
   Any other picture, and most HTML, is shown as typed. A link opens only when you
   click it, and only http and https.
 

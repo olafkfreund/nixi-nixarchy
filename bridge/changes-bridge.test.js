@@ -135,6 +135,17 @@ test("/guide during the backup: the edit is not allowed any more (#279)", async 
   }
 });
 
+test("/guide and then /mechanic during the backup: the edit stays cancelled (#279)", async () => {
+  for (const permissionMode of ["permission", "yolo"]) {
+    const seen = {};
+    const run = await runBridge(setup({ prepare: slowly, settings: { trust: "mechanic", permissionMode },
+      messages: [midBackup({ type: "trust", trust: "guide" }, { type: "trust", trust: "mechanic" }), snap(seen)] }));
+    assert.deepEqual(run.events.filter((e) => e.type === "ack" && e.of === "trust").map((e) => e.ok), [true, true]);
+    assert.deepEqual(heard(run), ["cancelled"], permissionMode);
+    assert.equal(seen.file, "old\n");
+  }
+});
+
 test("YOLO off during the backup: the card asks after all (#279)", async () => {
   const run = await runBridge(setup({ prepare: slowly, settings: { trust: "mechanic", permissionMode: "yolo" },
     onPermission: (e) => ({ type: "permission", id: e.id, optionId: "reject" }), messages: [midBackup({ type: "permission_mode", mode: "permission" })] }));

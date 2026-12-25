@@ -56,6 +56,13 @@ test("an SVG from the agent draws nothing, as a block or as a file (#279)", sand
   assert.deepEqual(readdirSync(dir), []);
 }));
 
+test("an SVG saved by an older version is gone after the start (#279)", sandbox((root, dir) => {
+  mkdirSync(dir);
+  for (const name of ["f4031f8efbbe1b41.svg", "f4031f8efbbe1b41.png"]) writeFileSync(join(dir, name), "x");
+  prepareMediaDir(dir);
+  assert.deepEqual(readdirSync(dir), ["f4031f8efbbe1b41.png"]);
+}));
+
 test("undecodable, oversized or mislabelled data writes nothing", sandbox((root, dir) => {
   prepareMediaDir(dir);
   const bad = [

@@ -166,14 +166,16 @@ without a click.
 - **Drawn:** headings, lists, tables, quotes, rules, code, bold, italic, strike,
   links, `<br>` and `<kbd>`.
 - **Shown as typed:** all other HTML, footnotes, reference links, indented code,
-  task boxes, underlined headings and less common entity names.
+  task boxes and less common entity names. Underlined headings are not drawn as
+  headings; a line of dashes under one is a rule.
 - **Pictures:** only the line that `bridge/media.js` writes for a file it saved
   in the media directory. The two must change together. Any other picture is
   shown as typed. An SVG from the agent is never saved, because Qt reads any
   local path an SVG names; the only SVG is the chart the bridge draws itself.
+  Every start of the bridge deletes the SVGs of earlier conversations.
 - **Links:** only http and https open, and only on a click. The label is the
   agent's text and need not say where the link goes.
-- **Limits:** 8 levels of nested blocks, 8 of nested emphasis, 2000 table cells and 2048 characters in a link
+- **Limits:** 8 levels of nested blocks (a quote counts as two), 8 of nested emphasis, 2000 table cells and 2048 characters in a link
   target. What is larger is shown as text.
 
 All other text from outside is shown as plain text.
