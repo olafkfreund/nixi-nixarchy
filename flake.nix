@@ -73,6 +73,17 @@
           touch $out
         '';
 
+        # Replies that try to call out, drawn in real Qt against a listener on
+        # loopback (#279). qtsvg, or the bridge's charts are not decoded at all.
+        reply-fetch = pkgs.runCommand "nixi-reply-fetch"
+          { nativeBuildInputs = [ pkgs.python3 pkgs.qt6.qtdeclarative ]; } ''
+          export QML2_IMPORT_PATH=${pkgs.qt6.qtdeclarative}/lib/qt-6/qml
+          export QT_PLUGIN_PATH=${pkgs.qt6.qtbase}/lib/qt-6/plugins:${pkgs.qt6.qtsvg}/lib/qt-6/plugins
+          export FONTCONFIG_FILE=${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}
+          bash ${./.}/tools/reply-fetch-check.sh
+          touch $out
+        '';
+
         # The agents default and its capability probe (#16). CI already builds
         # the module's activation package (.github/workflows/ci.yml), including
         # one configuration that sets no `agents` and so uses the default -- but

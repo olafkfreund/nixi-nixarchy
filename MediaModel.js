@@ -3,8 +3,8 @@
 // CommonJS on purpose: no import/export and no require, so the bridge can
 // require it and QML could import it.
 //
-// The image allowlist that used to live here now lives in TextFormat.js, where
-// master grew one independently for the same reason (#42). One control, not two.
+// Which pictures the card draws is decided in TextFormat.js: only the line that
+// bridge/media.js writes for a file it saved itself (#42, #279).
 
 var MAX_ROWS = 24
 var MAX_LABEL = 48

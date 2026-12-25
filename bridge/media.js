@@ -1,8 +1,8 @@
 // ACP content blocks -> markdown, for the card. The agent can send an image or a
 // resource link instead of text; the bridge writes the bytes into a private
 // media directory itself (never the agent, so this works in Guide) and hands the
-// card a file:// markdown image, which the card's allowlist (TextFormat.js)
-// admits only from that directory.
+// card a file:// markdown image. The card (TextFormat.js, PICTURE) draws that
+// exact line and no other picture, so the two must change together.
 //
 // Everything here is synchronous: the caller sits inside the agent_message_chunk
 // handler and a later await could reorder streamed text.
@@ -91,10 +91,8 @@ function link(name, uri) {
   const label = String(name).replace(/[\u0000-\u001f\u007f[\]\\]/g, " ").trim().slice(0, 200) || "link";
   return `\n[${label}](${String(uri).replace(/[\u0000- \u007f()<>]/g, percent)})\n`;
 }
-// The alt text is never empty. Qt's markdown importer drops an image whose alt
-// is "" -- `![](file://x.png)` renders nothing at all, while `![image](...)`
-// renders -- so an empty alt would mean every image the bridge writes is
-// silently invisible in the card. Proved against a live Quickshell window.
+// The label is not what makes the card draw it. It is what is left to read where
+// no picture is drawn, so it is never empty.
 function image(path, alt) {
   const label = String(alt || "").replace(/[\u0000-\u001f\u007f[\]\\]/g, " ").trim().slice(0, 80) || "image";
   return `\n![${label}](file://${path})\n`;

@@ -167,11 +167,11 @@ Item {
     return Math.round(humanSize - (humanSize - agentSize) * progress)
   }
 
-  // Agent replies render as TextEdit.MarkdownText, and Qt loads remote images
-  // in a Markdown document through QQuickPixmap -- measured on Qt 6.11.2,
-  // which fetched an http:// image with its query string intact, on render,
-  // with no user action (#42). TextFormat rewrites any image that is not a
-  // contained local file to its alt text before it can reach the renderer.
+  // Qt loads remote images, style sheets and backgrounds from a Markdown or
+  // HTML document on render, with no user action (#42, #279). So a reply is
+  // drawn by TextFormat.richText, which writes every tag itself and escapes
+  // everything the agent wrote. The only picture it draws is the line the
+  // bridge writes for a file it saved in this directory.
   // Honours NIXI_DATA, like the bridge's data directory, and normalises the way
   // node's path.join does -- a NIXI_DATA of "/foo//bar" would otherwise make the
   // card and the bridge disagree, and every image would silently become text.
@@ -202,8 +202,8 @@ Item {
   // with no signal; naming the variable turns that into a message.
   readonly property string ignoredBridgeOverride:
     String(Quickshell.env("NIXI_BRIDGE_COMMAND") || "").trim()
-  function spacedMarkdown(text) {
-    return TextFormat.spacedMarkdown(text, root.imageRoot)
+  function richText(text) {
+    return TextFormat.richText(text, root.imageRoot)
   }
 
   function open(payloadJson) {
@@ -1075,9 +1075,7 @@ Item {
         // invisible: hidden from the transcript, appended to LEARNED.md, and
         // fed back into every later prompt with no way for the user to notice
         // or correct it (#51). Agent-authored text, so it renders through the
-        // same spacedMarkdown path as a reply -- bounded at 300 chars by
-        // learned.js, with uncontained images and non-http links already
-        // stripped there (#42).
+        // same richText path as a reply -- bounded at 300 chars by learned.js.
         var facts = event.facts || []
         for (var f = 0; f < facts.length; f++)
           showNixiMessage("Noted: " + String(facts[f]))
@@ -1480,6 +1478,7 @@ Item {
                 : (body === "" ? 0 : agentText.contentHeight + Style.space(18))
 
               Text {
+                textFormat: Text.PlainText
                 id: agentLineMetric
                 visible: false
                 text: " "
@@ -1512,12 +1511,12 @@ Item {
                 visible: !turn.human
                 width: parent.width
                 height: contentHeight
-                text: root.spacedMarkdown(turn.body)
+                text: root.richText(turn.body)
                 color: root.foreground
                 font.family: Style.font.family
                 font.pixelSize: root.agentSize
                 wrapMode: TextEdit.Wrap
-                textFormat: TextEdit.MarkdownText
+                textFormat: TextEdit.RichText
                 readOnly: true
                 selectByMouse: true
                 selectionColor: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.32)
@@ -1558,6 +1557,7 @@ Item {
               }
             }
             Text {
+              textFormat: Text.PlainText
               id: statusLabel
               x: Style.space(12)
               width: parent.width - x
@@ -1585,6 +1585,7 @@ Item {
             height: visible ? implicitHeight : 0
             spacing: Style.space(12)
             Text {
+              textFormat: Text.PlainText
               anchors.verticalCenter: parent.verticalCenter
               text: "Watching for " + String(root.watchManager ? root.watchManager.watchKind : "").replace(/_/g, " ")
                 + " \u00b7 " + root.watchMinutesLeft + " min left"
@@ -1603,6 +1604,7 @@ Item {
             visible: root.sessionLost
             spacing: Style.space(8)
             Text {
+              textFormat: Text.PlainText
               width: parent.width
               text: "Starting again keeps this text visible, but the agent will not remember the previous session."
               wrapMode: Text.Wrap
@@ -1801,6 +1803,7 @@ Item {
               color: modeActive ? root.accent : "transparent"
 
               Text {
+                textFormat: Text.PlainText
                 id: markerText
                 anchors.centerIn: parent
                 // The normal square becomes the routing sigil while a focused
@@ -1860,6 +1863,7 @@ Item {
       }
 
       Text {
+        textFormat: Text.PlainText
         id: modeToggle
         anchors.top: parent.top
         anchors.right: parent.right
@@ -1892,6 +1896,7 @@ Item {
       }
 
       Text {
+        textFormat: Text.PlainText
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.rightMargin: Style.space(10)
@@ -1987,6 +1992,7 @@ Item {
           spacing: Style.space(14)
 
           Text {
+            textFormat: Text.PlainText
             width: parent.width
             text: "Permission required"
             color: root.accent
@@ -2062,6 +2068,7 @@ Item {
           }
 
           Text {
+            textFormat: Text.PlainText
             width: parent.width
             visible: root.permissionQueue.length > 0
             text: root.permissionQueue.length + " more permission request" + (root.permissionQueue.length === 1 ? "" : "s") + " queued"
@@ -2136,6 +2143,7 @@ Item {
           }
 
           Text {
+            textFormat: Text.PlainText
             width: parent.width
             visible: prompt.text.length > 0 || root.pendingPermission.confirm === "click"
             text: root.pendingPermission.confirm === "click"
