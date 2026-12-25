@@ -212,8 +212,9 @@ if the invariant breaks.
 `nixi-context` with the question (3 s timeout) and appends its excerpt of the
 local manuals. A missing or failing `nixi-context` sends the question
 unchanged and emits a diagnostic; it never blocks the turn. The agent runs in
-`~/.config/nixi` when it exists, so its `CLAUDE.md`/`AGENTS.md` is the tutor
-brief.
+`~/.config/nixi` when it exists. Codex and OpenCode take the tutor brief from
+its `AGENTS.md`; Claude is sent the packaged `share/CLAUDE.md` by the bridge,
+because `settingSources: ["user"]` skips the one in that folder (#275).
 
 **Pictures from the companion** (`bridge/images.js`, #244).
 - **Sending.** A `prompt` message may carry `images: [{ mimeType, data }]`, with `data` in base64. The bridge sends

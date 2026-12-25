@@ -438,7 +438,8 @@ in
         "omarchy/plugins/${pluginId}".source = "${plugins}/${pluginId}";
 
         # Knowledge the agent is grounded in. The bridge starts the agent in
-        # ~/.config/nixi, so CLAUDE.md/AGENTS.md there are its tutor brief.
+        # ~/.config/nixi: AGENTS.md there is the tutor brief, and Claude gets its
+        # own from the bridge (#275). CLAUDE.md stays for `nixi --tui`.
         "nixi/faq.json".source = "${share}/faq.json";
         "nixi/KNOWLEDGE.md".source = "${share}/KNOWLEDGE.md";
         "nixi/CLAUDE.md".source = "${share}/CLAUDE.md";
