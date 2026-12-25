@@ -19,7 +19,7 @@ const words = (text) => new Set(text.trim().split(/\s+/));
 
 const IMPORTS = new Set([
   "QtQuick", "QtQuick.Controls", "Quickshell", "Quickshell.Hyprland", "Quickshell.Io", "Quickshell.Wayland",
-  "qs.Commons", "qs.Commons as Commons", "qs.Ui", '"TextFormat.js" as TextFormat', '"TourModel.js" as TourModel',
+  "qs.Commons", "qs.Commons as Commons", "qs.Ui", '"TextFormat.js" as TextFormat', '"SettingsModel.js" as SettingsModel', '"TourModel.js" as TourModel',
   '"file:///run/current-system/sw/share/omarchy/shell/plugins/menu/MenuModel.js" as MenuModel',
   '"nixi-source" as Nixi', '"nixi-source/button" as NixiBar',
 ]);
@@ -37,7 +37,7 @@ const SILENT = words(`Behavior BorderSurface Canvas Column Component Connections
   SplitParser StdioCollector TextMetrics Timer WheelHandler BarWidget Nixi.Conversation NixiBar.BarWidget`);
 // Every other capitalised name: enums, singletons, attached properties and JavaScript's own.
 const NAMES = words(`Accessible Animation Array Boolean Border Commons Date Easing Error ExclusionMode FileViewError Font Hyprland JSON Keys
-  Math MenuModel Nixi NixiBar Number Object PointerDevice Qt Quickshell String Style TextFormat TourModel Util WlrKeyboardFocus
+  Math MenuModel Nixi NixiBar Number Object PointerDevice Qt Quickshell SettingsModel String Style TextFormat TourModel Util WlrKeyboardFocus
   WlrLayer WlrLayershell`);
 
 // What a script may not do at all: make an item from a string or a file, or write to one in a way this test cannot follow.
