@@ -179,6 +179,7 @@ stdenvNoCC.mkDerivation {
     # Tour logic shared with the node tests, and the tour/learning data.
     install -Dm644 TourModel.js $plugin/TourModel.js
     install -Dm644 TextFormat.js $plugin/TextFormat.js
+    install -Dm644 SettingsModel.js $plugin/SettingsModel.js
     # The chart renderer, shared with the bridge and the node tests.
     install -Dm644 MediaModel.js $plugin/MediaModel.js
     install -Dm644 share/tour.json $plugin/share/tour.json
@@ -268,7 +269,7 @@ stdenvNoCC.mkDerivation {
 
     # ---- overlay plugin ----
     plugin=$out/share/omarchy/plugins/${pluginId}
-    for f in manifest.json Ask.qml Conversation.qml FilePreview.qml InlineResults.qml MenuSearch.qml ScrollPhysics.qml Tour.qml WindowShortcuts.qml TourModel.js TextFormat.js \
+    for f in manifest.json Ask.qml Conversation.qml FilePreview.qml InlineResults.qml MenuSearch.qml ScrollPhysics.qml Tour.qml WindowShortcuts.qml TourModel.js TextFormat.js SettingsModel.js \
              MediaModel.js share/tour.json share/learn.json share/faq.json share/CLAUDE.md \
              bridge/bridge.js bridge/chart.js bridge/companion-attachment.js bridge/grounding.js bridge/media.js \
              bridge/trust-policy.js bridge/nixi-node; do

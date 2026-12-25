@@ -9,6 +9,7 @@ import qs.Commons as Commons
 import qs.Ui
 // Pure display formatting, unit tested under node (bridge/text-format.test.js).
 import "TextFormat.js" as TextFormat
+import "SettingsModel.js" as SettingsModel
 
 Item {
   id: root
@@ -1048,8 +1049,9 @@ Item {
         settleAck(of)
         if (of === "trust") {
           trust = event.trust === "mechanic" ? "mechanic" : "guide"
+          // Saved or not, Guide applies (#279), and no card waits there.
+          if (trust === "guide") clearPermissions()
           if (event.ok) {
-            if (trust === "guide") clearPermissions()
             statusText = trust === "mechanic"
               ? "Mechanic: Nixi asks before each change"
               : "Guide: Nixi explains, and changes nothing"
@@ -1070,6 +1072,13 @@ Item {
             : String(event.message || "Could not steer the active turn")
           Qt.callLater(function() { prompt.forceActiveFocus() })
         }
+      } else if (event.type === "settings") {
+        // The level changed elsewhere (#279): the badge and the waiting cards follow it.
+        var followed = SettingsModel.follow(event, trust, permissionMode)
+        trust = followed.trust
+        permissionMode = followed.permissionMode
+        if (followed.cards === "clear") clearPermissions()
+        else if (followed.cards === "unconfirmed") clearUnconfirmedPermissions()
       } else if (event.type === "learned") {
         // The tutor recorded something about this machine. The write used to be
         // invisible: hidden from the transcript, appended to LEARNED.md, and

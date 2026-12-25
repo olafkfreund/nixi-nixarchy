@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 import { resolveOmarchyAgent } from "./harness-policy.js";
-import { resolveDesktopAgents } from "./trust-policy.js";
+import { readLocalSettingsSync, resolveDesktopAgents } from "./trust-policy.js";
 
 const MAX_STRING = 4096;
 const MAX_STDIN = 64 * 1024;
@@ -283,12 +283,8 @@ function argvFor(tool, args) {
 
 // The switch, read at the last moment before every run. Missing or unreadable fails closed.
 function switchedOn(env) {
-  try {
-    const settings = JSON.parse(readFileSync(join(env.HOME || homedir(), ".config/omarchy/nixi.json"), "utf8"));
-    return settings !== null && typeof settings === "object" && resolveDesktopAgents(settings.desktopAgents).includes("omarchy");
-  } catch {
-    return false;
-  }
+  const local = readLocalSettingsSync(join(env.HOME || homedir(), ".config/omarchy/nixi.json"));
+  return local.state === "usable" && resolveDesktopAgents(local.value.desktopAgents).includes("omarchy");
 }
 
 function screenshotDir(env) {

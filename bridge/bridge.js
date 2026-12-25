@@ -7,7 +7,7 @@ import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { Readable, Writable } from "node:stream";
 import { join, resolve } from "node:path";
-import { mkdir, readFile, writeFile, rename, rm, realpath } from "node:fs/promises";
+import { mkdir, writeFile, rename, rm, realpath } from "node:fs/promises";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, chmodSync, watch } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolveHarness, resolveExecutable, resolveAdapter, adapterOverride, parseCommand, resolveAiMirror, resolveOmarchyAgent, installedDesktopAgents } from "./harness-policy.js";
@@ -16,7 +16,7 @@ import { groundPrompt } from "./grounding.js";
 import { createLearnedFilter, appendLearned } from "./learned.js";
 import { blockMarkdown, prepareMediaDir } from "./media.js";
 import { createChartFilter } from "./chart.js";
-import { resolveDesktopAgents, resolveTrust, trustPolicy, claudePermissions, opencodePermissions, isSecretPath, touchesSecret, isWhatsappRead } from "./trust-policy.js";
+import { readLocalSettings, readLocalSettingsSync, resolveDesktopAgents, resolveTrust, trustPolicy, claudePermissions, opencodePermissions, isSecretPath, touchesSecret, isWhatsappRead } from "./trust-policy.js";
 import { leanOptions } from "./lean.js";
 import { isClickOnly, isGogSend, isWhatsapp, herdrWriteDetail, gogSendDetail, isOmarchyAgent, omarchyScreenVerb, omarchyVerb } from "./send-policy.js";
 import { desktopAgentOf, desktopStepOf } from "./desktop-tool.js";
@@ -92,21 +92,11 @@ const settingsDir = join(process.env.HOME || process.cwd(), ".config", "omarchy"
 const settingsPath = join(settingsDir, "nixi.json");
 const sharedPath = join(settingsDir, "nixi-shared.json");
 
+// A broken shared file counts as empty.
 async function sharedSettings() {
-  try {
-    const data = JSON.parse(await readFile(sharedPath, "utf8"));
-    return data && typeof data === "object" && !Array.isArray(data)
-      ? { trust: data.trust, permissionMode: data.permissionMode } : {};
-  } catch { return {}; }
+  const { trust, permissionMode } = (await readLocalSettings(sharedPath)).value;
+  return { trust, permissionMode };
 }
-
-// "Ask for everything" (#27). Read once, synchronously: the agent's permission
-// rules are fixed when it is spawned (OpenCode) or its session starts (Claude),
-// so a change applies from the next session.
-const askBeforeReading = (() => {
-  try { return JSON.parse(readFileSync(settingsPath, "utf8")).askBeforeReading === true; }
-  catch { return false; }
-})();
 
 const installed = startupValue(() => installedDesktopAgents());
 const enabledDesktopAgents = value => resolveDesktopAgents(value).filter(name => installed.includes(name));
@@ -130,11 +120,8 @@ function emitSettings(source, desktopChanged) {
 const isOmarchyCall = (toolCall) => isOmarchyAgent(toolCall)
   || String(toolCall?._meta?.claudeCode?.toolName ?? "").startsWith("mcp__omarchy__");
 function omarchyOnDisk() {
-  try {
-    const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
-    if (!settings || typeof settings !== "object" || Array.isArray(settings)) return false;
-    return capped(enabledDesktopAgents(settings.desktopAgents)).includes("omarchy");
-  } catch { return false; }
+  const local = readLocalSettingsSync(settingsPath);
+  return local.state === "usable" && capped(enabledDesktopAgents(local.value.desktopAgents)).includes("omarchy");
 }
 const omarchyBlocked = (toolCall) => isOmarchyCall(toolCall) && (!desktopAgents.includes("omarchy") || !omarchyOnDisk());
 
@@ -164,22 +151,27 @@ async function pauseAt(name, { content = "", canFail = false } = {}) {
 let permissionMode = "permission";
 // Guide unless nixi.json says otherwise; unknown values are Guide too.
 let trust = "guide";
-// Switches to Guide received and not yet settled: `trust` only moves once the
-// agent confirms, but nothing may be approved in that window (#106). A count,
-// so a second /guide still covers the window when the first settles.
-let leavingMechanic = 0;
-const effectiveTrust = () => (leavingMechanic > 0 ? "guide" : trust);
+// #279, per key. switches: the number of the last switch received; only that one may loosen the level.
+// held: the number of a stricter switch that applies but is not saved (yet), else 0; the file cannot loosen
+// the level while it stands, and only a saved switch by the owner lifts it.
+// localGave: the local file, a saved switch or a broken start set the present level, not the shared file.
+const switches = { trust: 0, permissionMode: 0 };
+const held = { trust: 0, permissionMode: 0 };
+const localGave = { trust: false, permissionMode: false };
+let trustWrite = 0;           // the last trust switch whose write was queued
+const effectiveTrust = () => (held.trust ? "guide" : trust);
 
 async function loadSettings() {
   const shared = await sharedSettings();
-  let local = {};
-  try {
-    local = JSON.parse(await readFile(settingsPath, "utf8"));
-  } catch {}
-  desktopAgents = enabledDesktopAgents(local?.desktopAgents);
-  const settings = { ...shared, ...local };
+  const local = await readLocalSettings(settingsPath);
+  if (pausePoints.size) await pauseAt("start-read");
+  desktopAgents = enabledDesktopAgents(local.value.desktopAgents);
+  const broken = local.state === "broken";      // Guide, whatever the shared file says
+  const settings = broken ? {} : { ...shared, ...local.value };
   permissionMode = settings.permissionMode === "yolo" ? "yolo" : "permission";
   trust = resolveTrust(settings.trust);
+  for (const key in localGave) localGave[key] = broken || key in local.value;
+  return local;
 }
 
 // #146: another client (the card, the companion, an editor) may change nixi.json while this
@@ -190,7 +182,9 @@ let followBroken = false;     // one diagnostic per bad spell, not per event
 let followTimer = null;
 let followGen = 0;            // bumped by every file event and stdin switch: a follow that awaited is stale if it moved
 let following = false;        // one follow at a time; a request meanwhile reruns it after
+let settingsApplied = false;  // a follow that comes due before start() waits for it (#279)
 function followAgain() { followPending = false; followSettings().catch(() => {}); }
+// Returns what went wrong, if anything: it runs before emit() can.
 function watchSettings() {
   try {
     mkdirSync(settingsDir, { recursive: true });
@@ -204,7 +198,7 @@ function watchSettings() {
     watcher.on("error", (error) => emit({ type: "diagnostic", text: `Stopped following ${settingsPath}: ${error.message}` }));
     watcher.unref();              // never keeps the bridge alive on its own
   } catch (error) {
-    emit({ type: "diagnostic", text: `Not following ${settingsPath}: ${error.message}` });
+    return `Not following ${settingsPath}: ${error.message}`;
   }
 }
 function switchSettled() {
@@ -212,42 +206,61 @@ function switchSettled() {
   if (stdinSwitching === 0 && followPending && !following) followAgain();
 }
 async function followSettings() {
-  if (stdinSwitching > 0 || following || shuttingDown) { followPending = true; return; }
+  if (!settingsApplied || stdinSwitching > 0 || following || shuttingDown) { followPending = true; return; }
   following = true;
   try { await followOnce(); } finally {
     following = false;
     if (followPending && stdinSwitching === 0 && !shuttingDown) followAgain();
   }
 }
+// Once per key: an editor that deletes and then creates would repeat it on every save.
+const keptSaid = new Set();
+function sayKept(key) {
+  if (keptSaid.has(key)) return;
+  keptSaid.add(key);
+  emit({ type: "notice", text: key === "trust"
+    ? `\`${settingsPath}\` stopped setting the trust level, so this conversation stays at Guide. Set it in the file or type /mechanic to change it; a new conversation uses the shared settings.`
+    : `\`${settingsPath}\` stopped setting the permission mode, so this conversation keeps asking before each change. Set it in the file or switch YOLO on to change it; a new conversation uses the shared settings.` });
+}
 async function followOnce() {
   const gen = followGen;
   // After any await, a newer file event or stdin switch makes this reading stale: stop, read again.
   const stale = () => { if (gen !== followGen || stdinSwitching > 0) { followPending = true; return true; } return false; };
-  let settings;
   const shared = await sharedSettings();
   if (stale()) return;
-  try {
-    settings = JSON.parse(await readFile(settingsPath, "utf8"));
-    if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new Error("not a JSON object");
-  } catch (error) {
-    if (error.code === "ENOENT") settings = {};      // gone: the strictest level, as at a fresh start
-    else {
-      if (pausePoints.size) await pauseAt("follow-unreadable");
-      // Unreadable counts as off for Omarchy: resolve its waiting cards on this failed read, not a reread
-      // (diff review F4, r2). Trust is left as it is.
-      rejectBlockedPermissions({ unreadable: true });
-      if (!followBroken) emit({ type: "diagnostic", text: `${settingsPath} is unreadable; trust left as it is` });
-      followBroken = true;
-      return;
-    }
+  const { state, value: local } = await readLocalSettings(settingsPath);
+  if (state === "broken") {
+    if (pausePoints.size) await pauseAt("follow-unreadable");
+    // Unreadable counts as off for Omarchy: resolve its waiting cards on this failed read, not a reread
+    // (diff review F4, r2). Trust is left as it is.
+    rejectBlockedPermissions({ unreadable: true });
+    if (!followBroken) emit({ type: "diagnostic", text: `${settingsPath} is unreadable; trust left as it is` });
+    followBroken = true;
+    return;
   }
-  const nextDesktop = capped(enabledDesktopAgents(settings.desktopAgents));   // never past a held switch-off
-  const rev = settings.rev;
-  settings = { ...shared, ...settings };
+  const nextDesktop = capped(enabledDesktopAgents(local.desktopAgents));   // never past a held switch-off
+  const settings = { ...shared, ...local };
   followBroken = false;
   if (stale()) return;
-  const nextTrust = resolveTrust(settings.trust);
-  const nextMode = settings.permissionMode === "yolo" ? "yolo" : "permission";
+  let nextTrust = held.trust ? "guide" : resolveTrust(settings.trust);
+  let nextMode = settings.permissionMode === "yolo" && !held.permissionMode ? "yolo" : "permission";
+  // #279: a level set locally is not loosened because the local file stopped setting it.
+  if (!("trust" in local) && localGave.trust && trust === "guide" && nextTrust === "mechanic") {
+    nextTrust = "guide";
+    sayKept("trust");
+  }
+  if (!("permissionMode" in local) && localGave.permissionMode && permissionMode === "permission" && nextMode === "yolo") {
+    nextMode = "permission";
+    if (nextTrust === "mechanic") sayKept("permissionMode");   // YOLO means nothing at Guide
+  }
+  // The shared file owns a level only once one from it is really taken: missing, broken or equal changes nothing.
+  const noteSource = (key, was, now, wanted) => {
+    if (now !== wanted) return;
+    if (key in local) localGave[key] = true;
+    else if (now !== was && shared[key] !== undefined) localGave[key] = false;
+  };
+  const trustWas = trust;
+  const modeWas = permissionMode;
   const before = `${trust}/${permissionMode}`;
   if (nextTrust !== trust) {
     if (agentName === "codex") {
@@ -255,17 +268,13 @@ async function followOnce() {
       return shutdown().finally(() => process.exit(0));
     }
     if (nextTrust === "guide") {
-      leavingMechanic++;                       // bites on receipt, as a switch from the card does (#106)
+      trust = "guide";                         // bites on receipt, as a switch from the card does (#106)
       cancelAllPendingPermissions();
       revokeAll("Guide");
       try {
         if (connection && sessionId) await applyTrustMode("guide");
-        trust = "guide";
       } catch (error) {
-        trust = "guide";                       // never looser than the file: the next requests are cancelled
         emit({ type: "diagnostic", text: `Could not move the session to Guide: ${error.message}` });
-      } finally {
-        leavingMechanic--;
       }
     } else {
       try {
@@ -280,6 +289,7 @@ async function followOnce() {
       }
     }
   }
+  noteSource("trust", trustWas, trust, nextTrust);
   if (stale()) {
     // A completed move to Guide still needs publishing; discard the stale file selection.
     if (`${trust}/${permissionMode}` !== before) emitSettings("file", false);
@@ -290,12 +300,20 @@ async function followOnce() {
     permissionMode = "yolo";                   // YOLO only at Mechanic, as the card's own switch
     allowAllPendingPermissions().catch(() => {});
   }
+  noteSource("permissionMode", modeWas, permissionMode, nextMode);
   const desktopChanged = desktopAgents.join() !== nextDesktop.join();
   desktopAgents = nextDesktop;
   rejectBlockedPermissions();
   if (desktopChanged || `${trust}/${permissionMode}` !== before) emitSettings("file", desktopChanged);
-  if (pausePoints.size) await pauseAt("follow-done", { content: JSON.stringify({ rev: rev ?? null }) });
+  if (pausePoints.size) await pauseAt("follow-done", { content: JSON.stringify({ rev: local.rev ?? null }) });
 }
+
+// The folder is watched before the first read, so a change saved during the start is followed. One read gives
+// the level and "Ask for everything" (#27); the latter is fixed for the session: the agent's permission rules
+// are set when it is spawned (OpenCode) or its session starts (Claude).
+const notWatching = watchSettings();
+const localAtStart = await loadSettings();
+const askBeforeReading = localAtStart.asksReading;
 
 // One write at a time per bridge, and rename() so the card never reads a
 // half-written file (#103).
@@ -311,14 +329,8 @@ function mergeSettings(patch, gen) {
     // rather than replace so changing one setting cannot drop the others.
     // Only a missing file starts empty. Anything unreadable fails the switch
     // rather than replacing the card's keys with this one patch.
-    let settings = {};
-    try {
-      settings = JSON.parse(await readFile(settingsPath, "utf8"));
-    } catch (error) {
-      if (error.code !== "ENOENT") throw new Error(`${settingsPath} is not valid JSON or not readable`);
-    }
-    if (!settings || typeof settings !== "object" || Array.isArray(settings))
-      throw new Error(`${settingsPath} does not hold a JSON object`);
+    const { state, value: settings, reason } = await readLocalSettings(settingsPath);
+    if (state === "broken") throw new Error(`${settingsPath} ${reason}`);
     Object.assign(settings, patch);
     if (desktopCeiling && !(gen !== undefined && gen === desktopGen))
       settings.desktopAgents = resolveDesktopAgents(settings.desktopAgents).filter(name => desktopCeiling.includes(name));
@@ -340,13 +352,27 @@ async function savePermissionMode(mode) {
   const nextMode = mode === "yolo" ? "yolo" : "permission";
   if (nextMode === "yolo" && effectiveTrust() !== "mechanic")
     throw new Error("YOLO is only available in Mechanic");
+  const gen = ++switches.permissionMode;
+  if (nextMode === "permission") {             // stricter: applies on receipt and holds until it is saved (#279)
+    permissionMode = "permission";
+    held.permissionMode = gen;
+  }
   await mergeSettings({ permissionMode: nextMode });
-  // A switch to Guide that arrived during the write: take the YOLO back (#106).
+  localGave.permissionMode = true;
+  // A switch to Guide that arrived during the write: take the YOLO back (#106). Held until that is saved, or the
+  // file would bring it back at the next /mechanic (#279).
   if (nextMode === "yolo" && effectiveTrust() !== "mechanic") {
+    if (gen === switches.permissionMode) held.permissionMode = gen;
     await mergeSettings({ permissionMode: "permission" });
+    if (held.permissionMode === gen) held.permissionMode = 0;
     throw new Error("YOLO is only available in Mechanic");
   }
-  permissionMode = nextMode;
+  if (nextMode === "permission") {
+    if (held.permissionMode === gen) held.permissionMode = 0;
+  } else if (gen === switches.permissionMode) {
+    permissionMode = "yolo";
+    held.permissionMode = 0;
+  }
 }
 
 function currentPolicy() {
@@ -859,6 +885,10 @@ const client = {
 // the permission profile that would fence secrets, so Guide can't be kept.
 const CODEX_GUIDE_REFUSAL = "Guide can't keep secrets from Codex — use Claude for Guide, or switch to Mechanic";
 
+// With a broken nixi.json the switch cannot be saved, so the advice is the repair (#279).
+const CODEX_REFUSED = localAtStart.state !== "broken" ? CODEX_GUIDE_REFUSAL
+  : `\`${settingsPath}\` ${localAtStart.reason}, so Nixi starts at Guide, and Codex cannot run at Guide. Fix or delete the file, then start a new conversation.`;
+
 let codexRefused = false;
 
 // #251: the broker. Admission reads live state on every call; nothing here caches it. Its events go to the companion.
@@ -1014,19 +1044,23 @@ function claudeBrief() {
 }
 
 async function start() {
-  await loadSettings();
-  watchSettings();
+  if (notWatching) emit({ type: "diagnostic", text: notWatching });
   startBroker();
+  settingsApplied = true;
+  if (followPending) followAgain();
   if (agentName === "codex" && trust === "guide") {
     // No session. Stay up (ready) so the card's switch to Mechanic can reach us;
     // the stdin loop below answers only trust, close and prompt in this state.
     codexRefused = true;
     await killChild(); // the module-load spawn is kept; its exit is expected, not a fatal
-    emit({ type: "notice", text: CODEX_GUIDE_REFUSAL });
+    emit({ type: "notice", text: CODEX_REFUSED });
     emit({ type: "ready", steeringSupported: false, steeringIdleSafe: false, images: false, permissionMode, trust, desktopAgents: desktopAgentSettings(), grants: true, ...signinReady() });
     emitDeskState();
     return;
   }
+  if (localAtStart.state === "broken")
+    emit({ type: "notice", text: `\`${settingsPath}\` ${localAtStart.reason}, so this conversation runs at Guide${
+      askBeforeReading ? " and may refuse to read files" : ""}. Fix or delete the file, then start a new conversation.` });
   const stream = ndJsonStream(
     Writable.toWeb(child.stdin),
     Readable.toWeb(child.stdout),
@@ -1454,7 +1488,7 @@ input.on("line", (line) => {
   }
   const steerId = typeof message.id === "string" ? message.id : null;
   if (codexRefused) {
-    if (message.type === "prompt") emit({ type: "error", message: CODEX_GUIDE_REFUSAL });
+    if (message.type === "prompt") emit({ type: "error", message: CODEX_REFUSED });
     else if (message.type === "trust") {
       if (resolveTrust(message.trust) === "guide") return ack("trust", true, { trust: "guide" });
       stdinSwitching++; followGen++;           // this switch exits on its own message; the watch must not race it
@@ -1464,10 +1498,10 @@ input.on("line", (line) => {
         exitAfterStop(0);
       }).catch((error) => { switchSettled(); ack("trust", false, { trust: "guide", message: `Could not change trust level: ${error.message}` }); });
     } else if (message.type === "close") exitAfterStop(0);
-    else if (message.type === "steer") steerFailure(steerId, CODEX_GUIDE_REFUSAL);
-    else if (message.type === "desktopAgents") ack("desktopAgents", false, { message: CODEX_GUIDE_REFUSAL });
+    else if (message.type === "steer") steerFailure(steerId, CODEX_REFUSED);
+    else if (message.type === "desktopAgents") ack("desktopAgents", false, { message: CODEX_REFUSED });
     else if (message.type === "permission_mode")
-      ack("permission_mode", false, { mode: permissionMode, message: CODEX_GUIDE_REFUSAL });
+      ack("permission_mode", false, { mode: permissionMode, message: CODEX_REFUSED });
     else if (message.type === "undo") emit({ type: "notice", text: "Nothing to undo: no session." });
     return;
   }
@@ -1521,22 +1555,33 @@ input.on("line", (line) => {
   } else if (message.type === "trust") {
     stdinSwitching++; followGen++;
     const next = resolveTrust(message.trust);
-    // Apply the ACP mode FIRST, then persist and publish. The old order set
-    // `trust` before the mode call, so a failure reported the level the session
-    // had NOT moved to (#40). On failure nothing is written and `trust` still
-    // holds the level actually in force, which is what the failed ack carries.
-    // A switch to Guide is stricter, so it bites on receipt, not on confirmation (#106).
-    const leaving = next === "guide";
-    if (leaving) {
-      leavingMechanic++;
+    const gen = ++switches.trust;
+    const refused = agentName === "codex" && next === "guide";
+    // Apply the ACP mode FIRST, then persist and publish. A failed switch to
+    // Mechanic writes nothing and leaves `trust` alone, and the failed ack
+    // carries the level actually in force (#40).
+    // A switch to Guide is stricter, so it bites on receipt, not on confirmation
+    // (#106), and holds when the agent or the write fails (#279).
+    if (next === "guide") {
+      if (!refused) { trust = "guide"; held.trust = gen; }
       cancelAllPendingPermissions();
       revokeAll("Guide");
     }
     (async () => {
-      if (agentName === "codex" && next === "guide") throw new Error(CODEX_GUIDE_REFUSAL);
+      if (refused) throw new Error(CODEX_GUIDE_REFUSAL);
       if (connection && sessionId) await applyTrustMode(next);
-      await mergeSettings({ trust: next });
-      trust = next;
+      // An overtaken switch writes nothing, or the file would end on the older choice. Guide still does
+      // until a newer write is queued: the newer switch can fail.
+      if (next === "guide" ? gen > trustWrite : gen === switches.trust) {
+        trustWrite = gen;
+        await mergeSettings({ trust: next });
+        localGave.trust = true;
+        if (held.trust === gen) held.trust = 0;
+      }
+      if (next === "mechanic" && gen === switches.trust) {
+        trust = "mechanic";
+        held.trust = 0;
+      }
       // Leaving Mechanic must not leave an approval waiting in the card.
       if (trust === "guide") cancelAllPendingPermissions();
       ack("trust", true, { trust });
@@ -1548,18 +1593,19 @@ input.on("line", (line) => {
           && currentPolicy().mcpServers.length > 0)
         emit({ type: "diagnostic", text: "Desktop control starts with a new session: this one began at Guide." });
     })().catch((error) => {
-      ack("trust", false, { trust, message: `Could not change trust level: ${error.message}` });
-    }).finally(() => {
-      if (leaving) leavingMechanic--;
-      switchSettled();
-    });
+      ack("trust", false, { trust: effectiveTrust(), message: held.trust === gen
+        ? `Guide for this conversation, until you type /mechanic. It was not saved: ${error.message}`
+        : `Could not change trust level: ${error.message}` });
+    }).finally(switchSettled);
   } else if (message.type === "permission_mode") {
     stdinSwitching++; followGen++;
     savePermissionMode(message.mode).then(() => {
       if (permissionMode === "yolo") allowAllPendingPermissions().catch(() => {});
       ack("permission_mode", true, { mode: permissionMode });
     }).catch((error) => {
-      ack("permission_mode", false, { mode: permissionMode, message: `Could not save permission mode: ${error.message}` });
+      ack("permission_mode", false, { mode: permissionMode, message: message.mode !== "yolo" && held.permissionMode
+        ? `Asking before each change in this conversation, until you switch YOLO on again. It was not saved: ${error.message}`
+        : `Could not save permission mode: ${error.message}` });
     }).finally(switchSettled);
   } else if (message.type === "cancel" && connection && sessionId) {
     userStopped = true;

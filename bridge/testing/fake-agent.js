@@ -94,8 +94,10 @@ new AgentSideConnection((conn) => ({
     // session instead of exercising a later trust change.
     if (process.env.FAKE_AGENT_HANG === "mode" && ++modeCalls > 1) await new Promise(() => {});
     // FAKE_AGENT_SLOW_MODE=<ms>: answer mode changes late (not the one at session start), so a newer
-    // settings change can arrive while one is still being applied (#146).
-    if (process.env.FAKE_AGENT_SLOW_MODE && ++modeCalls > 1)
+    // settings change can arrive while one is still being applied (#146). FAKE_AGENT_SLOW_MODE_ID limits it to
+    // one mode, so a later switch can be answered first (#279).
+    if (process.env.FAKE_AGENT_SLOW_MODE && ++modeCalls > 1
+        && (process.env.FAKE_AGENT_SLOW_MODE_ID || params.modeId) === params.modeId)
       await new Promise((r) => setTimeout(r, Number(process.env.FAKE_AGENT_SLOW_MODE)));
     return {};
   },

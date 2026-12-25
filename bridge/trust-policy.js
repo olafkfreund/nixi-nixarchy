@@ -23,11 +23,64 @@
 // needs an explicit yes. YOLO (auto-approve) is upstream's and is only honoured
 // from Mechanic; it can never be reached from Guide.
 
-import { realpath } from "node:fs/promises";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
+import { lstat, open, realpath } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 
 export function resolveTrust(value) {
   return value === "mechanic" ? "mechanic" : "guide";
+}
+
+// The local nixi.json, read one way by every reader (#279): { state, value, reason, asksReading }.
+//   missing: nothing is there, so the shared file applies.
+//   usable:  a JSON object.
+//   broken:  something is there and cannot be used. Never treated as missing: that let a damaged file
+//            hand the level to the shared one.
+// `reason` never quotes the file. asksReading is askBeforeReading; for a broken file it is true when the text
+// mentions that setting or could not be read. bin/nixi-watch-attention mirrors these rules.
+const SETTINGS_CAP = 64 * 1024;                                 // its SETTINGS_CAP
+const SETTINGS_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK; // opening a FIFO must not block
+const unread = (reason) => ({ state: "broken", value: {}, reason, asksReading: true });
+function unsuitable(stat) {
+  if (!stat.isFile()) return unread("is not a regular file");
+  return stat.size > SETTINGS_CAP ? unread("is larger than 64 KiB") : null;
+}
+function unopened(error, isLink) {
+  if (error.code !== "ENOENT") return unread(`cannot be read (${error.code || "error"})`);
+  return isLink ? unread("is a link to a missing file") : { state: "missing", value: {}, asksReading: false };
+}
+function parseSettings(bytes) {
+  if (bytes.length > SETTINGS_CAP) return unread("is larger than 64 KiB"); // it grew since the stat
+  const text = bytes.toString("utf8");
+  // An editor that saved UTF-16 leaves a NUL between the letters.
+  const broken = (reason) => ({ ...unread(reason), asksReading: text.replaceAll("\0", "").includes("askBeforeReading") });
+  let value;
+  try { value = JSON.parse(text); } catch { return broken("is not valid JSON"); }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return broken("does not hold a JSON object");
+  return { state: "usable", value, asksReading: value.askBeforeReading === true };
+}
+
+export async function readLocalSettings(path) {
+  let handle;
+  try {
+    handle = await open(path, SETTINGS_FLAGS);
+    return unsuitable(await handle.stat()) ?? parseSettings(await handle.readFile());
+  } catch (error) {
+    return unopened(error, await lstat(path).then((stat) => stat.isSymbolicLink(), () => false));
+  } finally { await handle?.close().catch(() => {}); }
+}
+
+// For callers that may not await between the check and the answer (#249).
+export function readLocalSettingsSync(path) {
+  let fd;
+  try {
+    fd = openSync(path, SETTINGS_FLAGS);
+    return unsuitable(fstatSync(fd)) ?? parseSettings(readFileSync(fd));
+  } catch (error) {
+    let isLink = false;
+    try { isLink = lstatSync(path).isSymbolicLink(); } catch {}
+    return unopened(error, isLink);
+  } finally { if (fd !== undefined) closeSync(fd); }
 }
 
 const MODES = {
