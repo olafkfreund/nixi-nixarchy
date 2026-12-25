@@ -22,3 +22,25 @@ export function desktopAgentOf(toolName, rawInput) {
   if (toolName === CLIPBOARD && rawInput?.action === "write") return "ai-mirror";
   return OMARCHY_ACTING.has(toolName) ? "omarchy" : null;
 }
+
+// #277: does this call act on the desktop, or look at it? "act", "look" or null. It decides
+// only the bridge's end-of-turn warning; like desktopAgentOf, never a permission input.
+// Visibility, cleanup and asking the person are not the task's last action.
+const NOT_A_STEP = new Set([...["show", "hide", "borrow", "ask"].map((verb) => `mcp__omarchy__agent_desktop_${verb}`),
+  "mcp__omarchy__agent_browser_close", "mcp__omarchy__agent_browser_quit"]);
+const LOOKING = new Set([
+  ...["wait", "a11y_find", "a11y_tree", "windows", "screenshot", "ocr", "terminal_read", "shell_state", "events"]
+    .map((tool) => `mcp__ai-mirror__${tool}`),
+  ...["windows", "controls", "read", "screenshot"].map((verb) => `mcp__omarchy__agent_desktop_${verb}`),
+  ...["controls", "read", "tabs", "screenshot"].map((verb) => `mcp__omarchy__agent_browser_${verb}`)]);
+
+export function desktopStepOf(toolName, rawInput) {
+  // An input that screenshots or confirms has observed for itself.
+  if (toolName === "mcp__ai-mirror__input" && (rawInput?.screenshot === true
+    || (rawInput?.confirm !== null && typeof rawInput?.confirm === "object"))) return "look";
+  if (desktopAgentOf(toolName, rawInput)) return NOT_A_STEP.has(toolName) ? null : "act";
+  if (toolName === CLIPBOARD) return rawInput?.action === "read" ? "look" : null;
+  // watch's start returns at once, so only status observes.
+  if (toolName === "mcp__ai-mirror__watch") return rawInput?.action === "status" ? "look" : null;
+  return LOOKING.has(toolName) ? "look" : null;
+}

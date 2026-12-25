@@ -70,3 +70,41 @@ test("the agent is never told about the flag (#259)", async () => {
   const log = JSON.stringify(agent).replaceAll("PLEASE_DESKTOP", "");
   assert.ok(!/desktop/i.test(log), log);
 });
+
+// #277: an act with no completed look after it gets one warning line before done.
+const act = { tool: "mcp__ai-mirror__input" };
+const look = { tool: "mcp__ai-mirror__windows" };
+const steps = (calls, extra = {}) => ({ type: "prompt", text: `PLEASE_STEPS ${JSON.stringify({ calls, ...extra })}` });
+const warnings = (events) => events.filter((e) => e.type === "text" && e.text.includes("I couldn't confirm"));
+
+for (const [what, calls, extra, count] of [
+  ["an act warns", [act], {}, 1],
+  ["a look after an act is silent", [act, look], {}, 0],
+  ["a look before an act warns", [look, act], {}, 1],
+  ["a failed look warns", [act, { ...look, status: "failed" }], {}, 1],
+  ["a failed act is silent", [{ ...act, status: "failed" }], {}, 0],
+  ["no act is silent", [look], {}, 0],
+  ["a cancelled turn is silent", [act], { stopReason: "cancelled" }, 0],
+  ["a turn out of tokens is silent", [act], { stopReason: "max_tokens" }, 0],
+  ["a hide after the look is silent", [act, look, { tool: "mcp__omarchy__agent_desktop_hide" }], {}, 0],
+  ["an ask after an act still warns", [act, { tool: "mcp__omarchy__agent_desktop_ask" }], {}, 1],
+  ["a last input with a screenshot is silent", [act, { ...act, input: { screenshot: true } }], {}, 0],
+  ["a last input with a confirm is silent", [act, { ...act, input: { confirm: { window: "x" } } }], {}, 0],
+]) {
+  test(`${what} (#277)`, async () => {
+    const { events } = await runBridge({ messages: [steps(calls, extra)] });
+    assert.equal(warnings(events).length, count);
+    if (!count) return;
+    assert.equal(warnings(events)[0].messageId, "m1", "appended to the reply, not a new bubble");
+    assert.ok(events.indexOf(warnings(events)[0]) < events.findIndex((e) => e.type === "done"));
+  });
+}
+
+test("a second prompt starts clean (#277)", async () => {
+  // The first turn ends cancelled with its act unchecked; only the reset keeps the second, with no desktop call, silent.
+  const { events } = await runBridge({ messages: [steps([act], { stopReason: "cancelled" }), steps([])] });
+  const second = events.slice(events.findIndex((e) => e.type === "done") + 1);
+  assert.equal(warnings(events).length, 0);
+  assert.ok(second.some((e) => e.type === "done"));
+  assert.equal(warnings(second).length, 0);
+});

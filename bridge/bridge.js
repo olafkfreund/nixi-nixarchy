@@ -19,7 +19,7 @@ import { createChartFilter } from "./chart.js";
 import { resolveDesktopAgents, resolveTrust, trustPolicy, claudePermissions, opencodePermissions, isSecretPath, touchesSecret, isWhatsappRead } from "./trust-policy.js";
 import { leanOptions } from "./lean.js";
 import { isClickOnly, isGogSend, isWhatsapp, herdrWriteDetail, gogSendDetail, isOmarchyAgent, omarchyScreenVerb, omarchyVerb } from "./send-policy.js";
-import { desktopAgentOf } from "./desktop-tool.js";
+import { desktopAgentOf, desktopStepOf } from "./desktop-tool.js";
 import { admitDecision, createBroker, grantCard, serveBroker } from "./grant-broker.js";
 import { createRunner, launcherEnv } from "./omarchy-runner.js";
 import { createDesk, createSignin } from "./signin.js";
@@ -374,6 +374,10 @@ const toolsInProgress = new Set();
 // #259: ids of calls to ai-mirror's acting tools, so a later update that does not
 // repeat the tool's name is still marked. Display metadata only; nothing here reads it.
 const desktopCalls = new Map();   // call id -> "ai-mirror" | "omarchy" (#249)
+// #277: an act that completed with no completed look after it gets one warning line.
+// shortcut: it knows the agent looked, not what it saw; judging that needs the bridge to evaluate results.
+const steps = new Map();   // call id -> "act" | "look"
+let unchecked = false;
 let stallTimer = null;
 let stalled = false;
 
@@ -686,6 +690,11 @@ const client = {
         if (String(update._meta?.claudeCode?.toolName ?? "").startsWith(OMARCHY_PREFIX)) noteOmarchyCall(update.toolCallId);
         const desktopAgent = desktopAgentOf(update._meta?.claudeCode?.toolName, update.rawInput);
         if (desktopAgent) desktopCalls.set(update.toolCallId, desktopAgent);
+        const step = desktopStepOf(update._meta?.claudeCode?.toolName, update.rawInput);
+        // The adapter's result and hook updates repeat the name without the input (claude-agent-acp
+        // renderer.js): never let them turn an input that observed for itself back into an act.
+        if (step && (update.rawInput !== undefined || !steps.has(update.toolCallId))) steps.set(update.toolCallId, step);
+        if (update.status === "completed" && steps.has(update.toolCallId)) unchecked = steps.get(update.toolCallId) === "act";
         emit({
           type: "tool",
           title: update.title || update.name || "Using a tool",
@@ -700,7 +709,10 @@ const client = {
           ...(desktopCalls.has(update.toolCallId) ? { desktop: true, desktopAgent: desktopCalls.get(update.toolCallId) } : {}),
         });
         // After the event is built, or the finished one would lose its mark.
-        if (update.status === "completed" || update.status === "failed") desktopCalls.delete(update.toolCallId);
+        if (update.status === "completed" || update.status === "failed") {
+          desktopCalls.delete(update.toolCallId);
+          steps.delete(update.toolCallId);
+        }
         break;
       case "agent_thought_chunk":
         emit({ type: "status", text: "Thinking…" });
@@ -1130,6 +1142,8 @@ async function prompt(text, images = []) {
   stalled = false;
   toolsInProgress.clear();
   desktopCalls.clear();   // a refused call gets no finished update, so its id would stay (#259)
+  steps.clear();
+  unchecked = false;
   emit({ type: "status", text: "Thinking…" });
   try {
     const grounding = await groundPrompt(text);
@@ -1146,6 +1160,9 @@ async function prompt(text, images = []) {
     });
     if (stalled) return; // the guard has ended the session
     await finishLearned();
+    // text, not notice: the companion shows it in the reply (same messageId) and speaks it (#277).
+    if (unchecked && !userStopped && (response.stopReason || "end_turn") === "end_turn")
+      emit({ type: "text", text: "\n\nI couldn't confirm that this worked: nothing was checked after the last action. Please have a look.", messageId: lastMessageId });
     for (const text of await changes.endTurn()) emit({ type: "notice", text });
     if (response.stopReason === "cancelled" && refusedThisTurn && !userStopped)
       emit({ type: "notice", text: `The agent stopped instead of answering — at Guide it can't do what it tried (${refusedThisTurn.slice(0, 80)}). Try Mechanic, or ask differently.` });

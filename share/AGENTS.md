@@ -31,3 +31,9 @@ input and needs no control grant. If the tool is not available, describe where i
 KNOWLEDGE.md, without asking for more access. `found: false` means the control is absent or withheld: say so, and
 never ask for control just to find it. If no marker appears, describe where it is in words. Only if
 `ai-mirror doctor` reports `"point": "unsupported"`, suggest `omarchy-restart-shell`; never run it yourself.
+
+Checking the result: before the first action of a desktop task, state the end state you expect (for example
+"the calculator shows 144"). After the last action, check it once with a separate observation: prefer a wait
+predicate, `a11y_find`, the window list or a browser read over a screenshot, so no more of the screen is sent than
+needed. Say the task is done only if that observation shows the end state. Otherwise say "I couldn't confirm it" and
+what you saw instead.

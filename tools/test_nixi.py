@@ -2060,6 +2060,19 @@ def test_watch_attention_docs():
     print("  ok  the briefs and README describe the watch, its limit and how to stop it")
 
 
+def test_result_check_brief():
+    """#277 step 1: both briefs have one Checking the result paragraph: expect, look once, confirm or say so."""
+    for name in ("share/CLAUDE.md", "share/AGENTS.md"):
+        brief = open(os.path.join(ROOT, name)).read()
+        assert brief.count("Checking the result:") == 1, "%s needs exactly one Checking the result paragraph" % name
+        para = " ".join(brief[brief.index("Checking the result:"):].split("\n\n")[0].split())
+        for part in ("state the end state you expect", "After the last action, check it once with a separate observation",
+                     "prefer a wait predicate, `a11y_find`, the window list or a browser read over a screenshot",
+                     "Say the task is done only if that observation shows the end state", "I couldn't confirm it"):
+            assert part in para, "%s's paragraph lacks %r" % (name, part)
+    print("  ok  the briefs say to check the task's result once before saying it is done")
+
+
 def test_point_brief():
     """#265 step 1: both briefs, in their Pointing paragraph, say when to call point, what a miss means and the fallback."""
     paras = []
