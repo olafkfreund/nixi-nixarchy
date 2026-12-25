@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { desktopAgentOf } from "./desktop-tool.js";
+import { desktopAgentOf, desktopStepOf } from "./desktop-tool.js";
 
 const tool = (name) => `mcp__ai-mirror__${name}`;
 const omarchy = (name) => `mcp__omarchy__${name}`;
@@ -58,4 +58,32 @@ test("only the exact names count (#259, #249)", () => {
 test("a name that is not a string is never a desktop action (#259)", () => {
   for (const name of [undefined, null, 7, {}, ["mcp__ai-mirror__input"]])
     assert.equal(desktopAgentOf(name, { action: "write" }), null);
+});
+
+test("desktopStepOf: act, look or neither (#277)", () => {
+  const table = [
+    ...["input", "a11y_act", "window", "launch"].map((name) => [tool(name), {}, "act"]),
+    ...["wait", "a11y_find", "a11y_tree", "windows", "screenshot", "ocr", "terminal_read", "shell_state", "events"]
+      .map((name) => [tool(name), {}, "look"]),
+    [tool("clipboard"), { action: "read" }, "look"],
+    [tool("clipboard"), { action: "write" }, "act"],
+    [tool("clipboard"), {}, null],
+    [tool("watch"), { action: "status" }, "look"],
+    [tool("watch"), { action: "start" }, null],
+    [tool("input"), { screenshot: false }, "act"],
+    [tool("input"), { screenshot: true }, "look"],
+    [tool("input"), { confirm: { window: "x" } }, "look"],
+    [tool("input"), { confirm: null }, "act"],
+    ...["windows", "controls", "read", "screenshot"].map((verb) => [omarchy(`agent_desktop_${verb}`), {}, "look"]),
+    ...["controls", "read", "tabs", "screenshot"].map((verb) => [omarchy(`agent_browser_${verb}`), {}, "look"]),
+    [omarchy("agent_desktop_press"), {}, "act"],
+    [omarchy("agent_browser_open"), {}, "act"],
+    [omarchy("agent_desktop_signin"), {}, null],
+    ...["show", "hide", "borrow", "ask"].map((verb) => [omarchy(`agent_desktop_${verb}`), {}, null]),
+    ...["close", "quit"].map((verb) => [omarchy(`agent_browser_${verb}`), {}, null]),
+    ["Bash", {}, null],
+    [undefined, {}, null],
+  ];
+  for (const [name, input, step] of table)
+    assert.equal(desktopStepOf(name, input), step, `${name} ${JSON.stringify(input)}`);
 });

@@ -219,6 +219,20 @@ new AgentSideConnection((conn) => ({
       await new Promise((resolve) => setTimeout(resolve, 600));
       return { stopReason: "end_turn" };
     }
+    // #277 PLEASE_STEPS <json> <anything>: {calls: [{tool, input?, status?}], stopReason?, messageId?}.
+    // A reply chunk, then each call under its claude-agent-acp name; the last update has no name.
+    if (text.includes("PLEASE_STEPS ")) {
+      const { calls, stopReason = "end_turn", messageId = "m1" } =
+        JSON.parse(/PLEASE_STEPS (\{.*\})/.exec(text)[1]);
+      const send = (update) => conn.sessionUpdate({ sessionId: params.sessionId, update });
+      await send({ sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text: "Done." } });
+      for (const [i, { tool, input = {}, status = "completed" }] of calls.entries()) {
+        const toolCallId = `s${i}`;
+        await send({ sessionUpdate: "tool_call", toolCallId, title: tool, _meta: { claudeCode: { toolName: tool } }, rawInput: input, status: "pending" });
+        await send({ sessionUpdate: "tool_call_update", toolCallId, status });
+      }
+      return { stopReason };
+    }
     // #259 PLEASE_DESKTOP[_KIND]: tool calls named the way claude-agent-acp names them
     // (_meta.claudeCode.toolName), so tests can see which ones the bridge marks
     // `desktop`. The finished update never repeats the name, as a real one may not.
