@@ -1,16 +1,14 @@
 // A herdr write is a command that types into another agent's session (#95).
 // The bridge forces a card for it in every mode, so detection must not miss one.
-// Fail-safe, not a parser: ANY command that mentions herdr (or its socket) counts,
-// also with quotes and backslashes removed so `her""dr` and `h\erdr` are caught.
+// Fail-safe, not a parser: ANY command that mentions herdr (or its socket) counts, in any of the shared readings():
+// quotes and backslashes removed (`her""dr`, `h\erdr`), and ${…} resolved either way (`her${X}dr`, `her${U:-d}r`) (#279).
+// See spellings() for what the readings do not cover.
 // A false positive is an extra card, never a hidden write.
 // Known residual: `$H agent prompt` with H set earlier has no "herdr" text.
 const MENTIONS_HERDR = /herdr/i;
 
 export function isHerdrWrite(toolCall) {
-  let command = toolCall?.rawInput?.command;
-  if (Array.isArray(command)) command = command.join(" ");   // an argv, as permission-detail.js also handles
-  if (typeof command !== "string") return false;
-  return MENTIONS_HERDR.test(command) || MENTIONS_HERDR.test(command.replace(/\\\n/g, "").replace(/['"\\]/g, ""));
+  return readings(toolCall).some((text) => MENTIONS_HERDR.test(text));
 }
 
 // Best effort, for the audit line only: the exact shape of a plain send.
@@ -24,9 +22,69 @@ export function herdrWriteDetail(toolCall) {
   return match ? { pane: match[1], text: match[2].trim() } : null;
 }
 
+// The two ways the rules read ${…}, each in one pass. As regexes (/\$\{[^}]*\}/g and /\$\{[^}:]*:?[-=+?]([^}]*)\}/g)
+// they rescanned a run of unclosed `${` from every start: 16 kB of it held the bridge for 1.5 s (#279).
+export const withoutSubstitutions = (text) => text.replace(/\$\{[^}]*(\}?)/g, (all, close) => close ? "" : all);
+// ${name<op>word} becomes word, where <op> is the last of - = + ? in the name, or the one after its colon.
+export function withDefaults(text) {
+  let out = "", copied = 0, from = 0;
+  for (let start; (start = text.indexOf("${", from)) >= 0;) {
+    let stop = start + 2, word = -1;
+    for (; stop < text.length && text[stop] !== "}" && text[stop] !== ":"; stop++) if ("-=+?".includes(text[stop])) word = stop + 1;
+    if (text[stop] === ":" && "-=+?".includes(text[stop + 1] ?? " ")) word = stop + 2;
+    from = stop;                                     // no ${ before stop can do better: it has the same name end
+    if (word < 0) continue;
+    const close = text.indexOf("}", word);
+    if (close < 0) break;
+    out += text.slice(copied, start) + text.slice(word, close);
+    copied = from = close + 1;
+  }
+  return out + text.slice(copied);
+}
+
+const LAST_DOLLAR = /\$(?:\\\n)*"/y;   // a $ that ends "…": nothing left for it to expand
+
+// The command with its quotes and backslashes removed, and a "\0" for each $ { } the shell takes as text: in '…' or
+// $'…', after a backslash, a brace in "…" that no ${ in quotes opened, and a $ that ends "…". Left as they are, those pair
+// up with real ones once the quotes are gone (#279). Not a parser: quotes nested in an expansion, $(…), backticks, comments and
+// heredocs can put it out of step, so it is only ever read next to the plain quote removal.
+function unquoted(command) {
+  const text = (c) => "${}".includes(c) ? "\0" : c;
+  let out = "", quote = "", open = 0;                 // open: the ${ begun inside "…" and not closed there
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (c === "\\" && quote !== "'") { if (++i < command.length && command[i] !== "\n") out += text(command[i]); }
+    else if (quote === "'" || quote === "$'") { if (c === "'") quote = ""; else out += text(c); }
+    else if (c === '"') quote = quote ? "" : '"';
+    else if (!quote && c === "'") quote = "'";
+    else if (!quote && c === "$" && command[i + 1] === "'") { quote = "$'"; i++; }
+    else if (quote && c === "$" && command[i + 1] === "{") { open++; out += "${"; i++; }
+    else if (quote && c === "}" && open > 0) { open--; out += c; }
+    else if (quote && c === "$") { LAST_DOLLAR.lastIndex = i; out += LAST_DOLLAR.test(command) ? "\0" : c; }
+    else if (c !== "'") out += quote ? text(c) : c;
+  }
+  return out;
+}
+
+// What every rule reads besides the command itself (#279): ${…} as its default word and ${…} dropped, each over the
+// plain quote removal and over unquoted(), and the plain quote removal alone, which stays because it cannot get out of
+// step with the quotes. `: '${'; her${X}dr` and `her${X:+'}'}dr` are only read through unquoted().
+// This is not a shell parser, and a determined spelling still gets past it: a name built by other expansions (parameters,
+// command substitution, brace expansion, escape codes), by several kinds of ${…} at once or nested, or with quotes that
+// put unquoted() out of step. A rule that must hold against those has to ask for every expansion, not add a reading.
+function spellings(command) {
+  const plain = command.replace(/\\\n/g, "").replace(/['"\\]/g, ""), literal = unquoted(command);
+  return [withDefaults(plain), withoutSubstitutions(plain).replace(/\$/g, ""), plain,
+    withDefaults(literal), withoutSubstitutions(literal).replace(/\$/g, "")];
+}
+
 // A wrapper or alias without the word gog remains a residual hidden send.
 const GOG = /\bgog\b/i;
-const FLUX = /\bflux-cli\b|\bflux(?:\s+--[\w-]+(?:=\S+)?)*\s+(?:send|clip|url|sms|ring|ping|notify|share|dnd)\b|fluxd\.sock/i;
+const FLUX_NAME = /\bflux-cli\b|fluxd\.sock/i;
+// `flux`, its options, then a sending verb. A match takes the options whether or not the verb follows, so that
+// `flux --flux --flux …` is read once and not again from every option (#279).
+const FLUX_VERB = /\bflux(?:\s+--[\w-]+(?:=\S+)?)*(\s+(?:send|clip|url|sms|ring|ping|notify|share|dnd)\b)?/gi;
+const fluxSends = (text) => FLUX_NAME.test(text) || [...text.matchAll(FLUX_VERB)].some((match) => match[1]);
 const API = /\bapi\b/i;
 const SEND = /\b(?:send|reply-all|replyall|reply|forward|fwd|autoreply|post|create|respond|rsvp)\b/i;
 const DRAFT_ONLY = /\bdrafts\s+(?:create|reply|forward|update)\b/gi;
@@ -35,21 +93,18 @@ export function isGogSend(toolCall) {
   let command = toolCall?.rawInput?.command;
   if (Array.isArray(command)) command = command.join(" ");
   if (typeof command !== "string") return false;
-  // Two readings, and either counts: quotes removed (keeps a send inside ${UNSET:-$(gog …)}), and also ${…} and
-  // $ removed (g$'o'g and g${X}og are gog to the shell) (#219 reviews).
-  const plain = command.replace(/\\\n/g, "").replace(/['"\\]/g, "");
+  // Any reading counts: quotes removed keeps a send inside ${UNSET:-$(gog …)}; g$'o'g, g${X}og and g${U:-o}g are gog to
+  // the shell (#219 reviews).
   // Any shell expansion or pattern ($…, `…`, {a,b}, s{e..e}nd, *, ?, [..]) in a gog command can assemble a send word,
   // so it counts (#219 reviews). A false positive costs a card.
-  // A third reading keeps a default's word: g${U:-o}g is gog when U is unset.
-  const defaults = plain.replace(/\$\{[^}:]*:?[-=+?]([^}]*)\}/g, "$1");
-  return [plain, defaults, plain.replace(/\$\{[^}]*\}/g, "").replace(/\$/g, "")].some((words) =>
+  return spellings(command).some((words) =>
     GOG.test(words) && (API.test(words) || /[$`{}*?[]/.test(command) || SEND.test(words.replace(DRAFT_ONLY, ""))));
 }
 
 function commandReadings(command) {
-  const clean = command.replace(/\\\n/g, "").replace(/\$\{[^}]*\}/g, "").replace(/['"\\$]/g, "");
-  const defaults = command.replace(/\$\{[^}:]*:?[-=+?]([^}]*)\}/g, "$1").replace(/['"\\]/g, "");
-  return [command, clean, defaults];
+  const clean = withoutSubstitutions(command.replace(/\\\n/g, "")).replace(/['"\\$]/g, "");
+  const defaults = withDefaults(command).replace(/['"\\]/g, "");
+  return [command, clean, defaults, ...spellings(command)];
 }
 
 function isFlux(toolCall) {
@@ -57,7 +112,7 @@ function isFlux(toolCall) {
   if (Array.isArray(command)) command = command.join(" ");
   if (typeof command !== "string") return false;
   const expands = /[$`\{\}*?[]/.test(command);   // (markers checked on the raw command: cleaning erases them)
-  return commandReadings(command).some((text) => FLUX.test(text) || (/\bflux(?:-cli|d)?\b/i.test(text) && expands));
+  return commandReadings(command).some((text) => fluxSends(text) || (/\bflux(?:-cli|d)?\b/i.test(text) && expands));
 }
 
 // Twin of app/server.py _is_phone_act in nixoarchy-snowflake.
@@ -74,7 +129,7 @@ export function isPhoneAct(toolCall) {
   if (typeof command !== "string") return false;
   if (!commandReadings(command).some((text) => PHONE.test(text)) && !(PHONE_OMARCHY.test(command) && (/\bphone\b/.test(command) || PHONE_EXPAND.test(command)))) return false;
   if (/[$`{}*?\[;|&<>\r\n]/.test(command)) return true;
-  const match = /^[ \t]*(?:[\w./+-]*\/)?(?:omarchy[ \t]+phone[ \t]+|omarchy-phone[ \t]+|omarchy-phone-(?=[a-z]))(.+?)[ \t]*$/.exec(command);   // upstream ships one omarchy-phone-<verb> per verb
+  const match = /^[ \t]*(?:[\w./+-]*\/)?(?:omarchy[ \t]+phone[ \t]+|omarchy-phone[ \t]+|omarchy-phone-(?=[a-z]))(.*\S)[ \t]*$/.exec(command);   // upstream ships one omarchy-phone-<verb> per verb
   if (!match) return true;
   const args = match[1].match(/(?:'[^']*'|"[^"]*"|[^ \t'"]+)+|['"]/g) ?? [];
   const words = [];
@@ -100,9 +155,7 @@ export function isWhatsapp(toolCall) {
   let command = toolCall?.rawInput?.command;
   if (Array.isArray(command)) command = command.join(" ");
   if (typeof command !== "string") return false;
-  const plain = command.replace(/\\\n/g, "").replace(/['"\\]/g, "");
-  const defaults = plain.replace(/\$\{[^}:]*:?[-=+?]([^}]*)\}/g, "$1");
-  return [command, defaults, plain.replace(/\$\{[^}]*\}/g, "").replace(/\$/g, "")]
+  return [command, ...spellings(command)]
     .some((text) => WHATSAPP.test(text) || (WA_EXPAND.test(command) && WA_HINT.test(text)));
 }
 
@@ -112,19 +165,21 @@ function readings(toolCall) {
   let command = toolCall?.rawInput?.command;
   if (Array.isArray(command)) command = command.join(" ");
   if (typeof command !== "string") return [];
-  const plain = command.replace(/\\\n/g, "").replace(/['"\\]/g, "");
-  const defaults = plain.replace(/\$\{[^}:]*:?[-=+?]([^}]*)\}/g, "$1");
-  return [command, defaults, plain.replace(/\$\{[^}]*\}/g, "").replace(/\$/g, "")].map((text) => text.replace(/\s+/g, " "));
+  return [command, ...spellings(command)].map((text) => text.replace(/\s+/g, " "));
 }
 // Any spelling that may name a launcher (review F2): `omarchy agent <anything>`, `omarchy-agent-…`, the Python module,
 // or a bare `omarchy` whose first argument is computed (`omarchy $(echo agent) computer`).
 const OMARCHY_MENTION = /omarchy agent (?=\S)|omarchy-agent-|omarchy_computer|(?<![\w.-])omarchy (?=\S*[$`{}*?\[\\(])/gi;
 const OMARCHY_AGENT = new RegExp(OMARCHY_MENTION.source, "i");
 // What a mention may safely be: a browser launcher (any verb), or the computer launcher's `ask`.
-const OMARCHY_SAFE = /(?:omarchy agent browser|omarchy-agent-browser|omarchy_computer\.browser)(?![\w-])|(?:omarchy agent computer|omarchy-agent-computer|omarchy_computer(?!\.))(?: --?[^\s]+)* ask(?![\w-])/iy;
+// Three patterns read from one place each, not one alternation: see unaccounted().
+const OMARCHY_BROWSER = /(?:omarchy agent browser|omarchy-agent-browser|omarchy_computer\.browser)(?![\w-])/iy;
+const OMARCHY_COMPUTER = /omarchy agent computer|omarchy-agent-computer|omarchy_computer(?!\.)/iy;
+const OMARCHY_ASK = /(?: -[^\s]+)* ask(?![\w-])/iy;
 // The launcher (group 1, which names its kind), any options before the verb, then the verb (group 2).
+// An option is ` -` and one way to read the rest: ` --?[^\s]+` had two per option, and 24 options took 0.4 s (#279).
 // omarchy_computer.browser is the browser launcher's module, not the computer launcher.
-const OMARCHY_VERB = /(omarchy agent (?:computer|browser)|omarchy-agent-(?:computer|browser)|omarchy_computer(?!\.browser))(?: --?[^\s]+)* ([\w-]+)/i;
+const OMARCHY_VERB = /(omarchy agent (?:computer|browser)|omarchy-agent-(?:computer|browser)|omarchy_computer(?!\.browser))(?: -[^\s]+)* ([\w-]+)/i;
 const OMARCHY_VERBS = new Set(["ask", "windows", "launch", "controls", "read", "press", "type", "key", "screenshot",
   "click", "move", "scroll", "drag", "borrow", "show", "hide", "watch", "sequence", "click-at", "open", "back",
   "forward", "reload", "tabs", "quit", "tab", "close", "dialog", "download"]);
@@ -145,10 +200,21 @@ export function omarchyVerb(toolCall) {
 // with no card, a live grant included. Every invocation in the command counts, and so does any abbreviation of
 // --foreground, which the launcher's argparse accepts (diff review F1, F2). Browser verbs never match.
 // Fail closed (review F2): in every reading, each mention must parse as a browser call or `ask`, or it is refused.
-const unaccounted = (text) => [...text.matchAll(OMARCHY_MENTION)].some((m) => {
-  OMARCHY_SAFE.lastIndex = m.index;
-  return !OMARCHY_SAFE.test(text);
-});
+function unaccounted(text) {
+  let to = -1;                                        // the end of the last options-then-ask that parsed
+  for (const mention of text.matchAll(OMARCHY_MENTION)) {
+    OMARCHY_BROWSER.lastIndex = OMARCHY_COMPUTER.lastIndex = mention.index;
+    if (OMARCHY_BROWSER.test(text)) continue;
+    if (!OMARCHY_COMPUTER.test(text)) return true;
+    const at = OMARCHY_ASK.lastIndex = OMARCHY_COMPUTER.lastIndex;
+    // A launcher named inside those options has the rest of them and the same `ask` after it: do not read them again
+    // for each one (`omarchy-agent-computer -omarchy-agent-computer … ask` took 1.5 s at 128 kB, #279).
+    if (at < to && text.startsWith(" -", at)) continue;
+    if (!OMARCHY_ASK.test(text)) return true;
+    to = OMARCHY_ASK.lastIndex;
+  }
+  return false;
+}
 const foregroundFlag = (word) => /^--[a-z]/i.test(word) && "foreground".startsWith(word.slice(2).split("=")[0].toLowerCase());
 // Words split at whitespace, shell punctuation and quotes, so `--fore;` and `"--fore"` count too (r2).
 export const omarchyScreenVerb = (toolCall) => isOmarchyAgent(toolCall) && readings(toolCall).some((text) =>
@@ -187,8 +253,9 @@ export function gogSendDetail(toolCall) {
     // whole shell words: adjacent quoted and unquoted parts are one argument (--body="a "--bcc=x is one)
     ? (raw.match(/(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s'"\\])+/g) ?? []).map(unquote) : [];
   const start = words.findIndex((word) => /(?:^|\/)gog$/.test(word));
-  let tail = words.slice(start + 1);
-  while (tail[0]?.startsWith("-")) tail = tail.slice(GLOBAL_VALUE_FLAGS.has(tail[0]) ? 2 : 1);
+  let first = start + 1;                              // an index: a slice per flag took 4 s for 128 kB of flags (#279)
+  while (words[first]?.startsWith("-")) first += GLOBAL_VALUE_FLAGS.has(words[first]) ? 2 : 1;
+  const tail = words.slice(first);
   const command = start < 0 ? "unknown" : GOG_COMMANDS.find((entry) =>
     entry.split(" ").every((word, index) => tail[index] === word)) ?? "unknown";
   if (command === "unknown") return { kind: "gog", command, to: "" };

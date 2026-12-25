@@ -81,6 +81,26 @@ const senders = [
   ["herdr line continuation", "her\\\ndr"],
   ["herdr uppercase socket", "nc -U $HERDR_SOCKET_PATH"],
   ["herdr argv", ["her", "herdr"]], // Only argv normalization supplies a string.
+  ["herdr substitution", "her${X}dr"], // #279
+  ["herdr default", "her${U:-d}r"], // #279
+  ["herdr quoted brace", ": '${';her\"\"dr '-}'"], // #279
+  ["phone quoted brace", ": '${';ad\"\"b shell input tap 1 1 '-}'"], // #279
+  ["flux quoted brace", ": '${';fl\"\"ux send x '-}'"], // #279
+  ["whatsapp quoted brace", ": '${';what\"\"sapp '-}'"], // #279
+  ["omarchy quoted brace", ": '${';omar\"\"chy agent comp\"\"uter click 1 1 '-}'"], // #279
+  ["nixi settings quoted brace", ": '${';cat ~/.config/omar\"\"chy/nix\"\"i.json '-}'"], // #279
+  ["herdr substitution after a quoted brace", ": '${'; her${X}dr"], // #279: only unquoted() keeps the quoted ${ from pairing.
+  ["herdr default after a quoted brace", ": '${'; her${U:-d}r"], // #279
+  ["herdr quoted brace in a substitution", "her${X:+'}'}dr"], // #279
+  ["herdr escaped brace in a substitution", "her${X:+\\}}dr"], // #279
+  ["gog substitution after a quoted brace", ": '${'; go${X}g gmail send --to a@b.c"], // #279
+  ["phone substitution after an escaped brace", "echo \\${; ad${X}b shell input tap 1 1"], // #279
+  ["flux quoted brace in a substitution", "fl${X:+'}'}ux send x"], // #279
+  ["whatsapp double-quoted brace in a substitution", "whats${X:+\"}\"}app"], // #279
+  ["omarchy substitution after a quoted brace", ": '${'; omar${X}chy agent computer click 1 1"], // #279
+  ["nixi settings quoted brace in a substitution", "cat ~/.config/omarchy/ni${X:+'}'}xi.json"], // #279
+  ["herdr substitution after a quoted dollar", ': "$"{; her${X}dr'], // #279
+  ["gog substitution after a quoted dollar", ': "$"{; g${X}og gmail send --to a@b.c'], // #279
   ["gog send", "gog send"], // Only the gog send alternative matches.
   ["gog reply-all", "gog reply-all"], // The reply alternative also matches before the hyphen.
   ["gog replyall", "gog replyall"], // Only the gog replyall alternative matches.
@@ -518,6 +538,26 @@ export const INVENTORY = [
   "click only / herdr line continuation",
   "click only / herdr uppercase socket",
   "click only / herdr argv",
+  "click only / herdr substitution",
+  "click only / herdr default",
+  "click only / herdr quoted brace",
+  "click only / phone quoted brace",
+  "click only / flux quoted brace",
+  "click only / whatsapp quoted brace",
+  "click only / omarchy quoted brace",
+  "click only / nixi settings quoted brace",
+  "click only / herdr substitution after a quoted brace",
+  "click only / herdr default after a quoted brace",
+  "click only / herdr quoted brace in a substitution",
+  "click only / herdr escaped brace in a substitution",
+  "click only / gog substitution after a quoted brace",
+  "click only / phone substitution after an escaped brace",
+  "click only / flux quoted brace in a substitution",
+  "click only / whatsapp double-quoted brace in a substitution",
+  "click only / omarchy substitution after a quoted brace",
+  "click only / nixi settings quoted brace in a substitution",
+  "click only / herdr substitution after a quoted dollar",
+  "click only / gog substitution after a quoted dollar",
   "click only / gog send",
   "click only / gog reply-all",
   "click only / gog replyall",
