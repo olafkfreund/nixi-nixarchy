@@ -188,7 +188,8 @@ test("/guide, /mechanic and YOLO off during the backup of a waiting card's edit:
   const run = await runBridge(setup({ prepare: slowly, onPermission: () => ({ type: "permission_mode", mode: "yolo" }),
     messages: [async ({ until, write }) => {
       write(edit("new"));
-      await until((e) => e.type === "ack" && e.of === "permission_mode" && e.mode === "yolo", "YOLO");
+      const card = await until((e) => e.type === "permission", "the card");
+      await until((e) => e.type === "permission_end" && e.id === card.id, "the card ended for YOLO");
       write({ type: "trust", trust: "guide" });
       write({ type: "trust", trust: "mechanic" });
       write({ type: "permission_mode", mode: "permission" });
@@ -196,4 +197,34 @@ test("/guide, /mechanic and YOLO off during the backup of a waiting card's edit:
     }, snap(seen)] }));
   assert.deepEqual(heard(run), ["cancelled"]);
   assert.equal(seen.file, "old\n");
+});
+
+test("stall guard: a backup cancelled by /guide drops the tool limit (#279)", async () => {
+  const brief = (home) => writeFileSync(join(home, "bin", "hyprctl"), "#!/bin/sh\nsleep 0.4\n");
+  for (const path of ["yolo", "waiting-card"]) {
+    let guidedAt = 0, stalledAt = 0;
+    // idle limit 1.2 s, tool limit 3.6 s: stalling well before 3.6 s means the idle limit applied.
+    const run = await runBridge(setup({
+      prepare: brief,
+      env: { NIXI_TURN_STALL_MS: "1200" },
+      settings: { trust: "mechanic", permissionMode: path === "yolo" ? "yolo" : "permission" },
+      onPermission: path === "yolo" ? allow : () => ({ type: "permission_mode", mode: "yolo" }),
+      messages: [async ({ until, write }) => {
+        write(edit("new THEN_STALL"));
+        if (path === "yolo") {
+          await until((e) => e.type === "status" && /^YOLO · /.test(e.text), "YOLO allow");
+        } else {
+          const card = await until((e) => e.type === "permission", "the card");
+          await until((e) => e.type === "permission_end" && e.id === card.id, "the card ended for YOLO");
+        }
+        write({ type: "trust", trust: "guide" });
+        await until((e) => e.type === "ack" && e.of === "trust" && e.trust === "guide", "guide ack");
+        guidedAt = Date.now();
+        await until((e) => e.type === "error" && e.message.includes("stopped responding"), "stall error");
+        stalledAt = Date.now();
+      }],
+    }));
+    assert.deepEqual(heard(run), ["cancelled"], path);
+    assert.ok(stalledAt - guidedAt < 2500, `${path}: stalled after ${stalledAt - guidedAt} ms (expected idle limit, not tool limit)`);
+  }
 });

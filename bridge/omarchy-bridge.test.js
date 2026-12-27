@@ -1688,9 +1688,10 @@ test("never-laxer: an owner desk_show changes no grants event and opens no card;
 });
 
 test("grant: the mode guard revokes a waiting grant and fences the turn (#279)", async () => {
-  await withGrants({}, async (ctx, g) => {
+  await withGrants({ env: { NIXI_GRANT_REQUEST_MS: "2000" } }, async (ctx, g) => {
     const call = mcp("agent_desktop_windows");
-    await g.report(call);
+    const late = mcp("agent_desktop_read");
+    await g.report([call, late]);
     const a = await g.adapter();
     const pending = a.run(call.toolCallId, "agent_desktop_windows");
     const request = await ctx.until(e => e.type === "grant_request" && e.scope === "agent-desktop", "grant_request");
@@ -1699,6 +1700,34 @@ test("grant: the mode guard revokes a waiting grant and fences the turn (#279)",
     await ctx.until(e => e.type === "grant_request_end" && e.id === request.id, "grant_request_end");
     const done = await pending;
     assert.equal(done.isError, true, "the waiting grant was not revoked");
+    const after = await a.run(late.toolCallId, "agent_desktop_read", { window: "w" });
+    assert.equal(after.isError, true, "the late call bound before the stop must be refused");
+    assert.equal(grantRequests(ctx).length, 1, "no new grant request for the fenced call");
     assert.equal(g.runs().length, 0, "the launcher must not run");
   });
+});
+
+test("paused Omarchy decision: mode guard answers cancelled, Stop answers reject (#279)", async () => {
+  const b1 = bridge({ mode: "yolo", points: ["decision"], messages: [async ctx => {
+    ctx.send({ type: "prompt", text: "PLEASE_MODE acceptEdits omarchy" });
+    await barrier(b1.pauseDir, "decision.1");
+    await ctx.until(e => e.type === "notice" && /mode, which Mechanic does not allow/.test(e.text), "mode notice");
+    release(b1.pauseDir, "decision.1");
+    await poll(() => outcomeOf(ctx.home, "g3") !== undefined, "g3 outcome");
+    assert.equal(outcomeOf(ctx.home, "g3"), "cancelled");
+    noPauseTimeouts(ctx.events);
+  }] });
+  await b1.run;
+  const b2 = bridge({ mode: "yolo", points: ["decision"], messages: [async ctx => {
+    const call = mcp();
+    ctx.send(prompt(call));
+    await barrier(b2.pauseDir, "decision.1");
+    ctx.send({ type: "stop", id: "s-paused" });
+    await ctx.until(e => e.type === "ack" && e.of === "stop" && e.id === "s-paused", "stop ack");
+    release(b2.pauseDir, "decision.1");
+    await ctx.until(isEnd, "turn end");
+    assert.equal(outcomeOf(ctx.home, call.toolCallId), "reject");
+    noPauseTimeouts(ctx.events);
+  }] });
+  await b2.run;
 });

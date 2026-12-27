@@ -158,11 +158,15 @@ new AgentSideConnection((conn) => ({
     if (text.startsWith("PLEASE_MODE ")) {
       const [, id, ...flags] = text.split(" ");
       const cancelled = new Promise((resolve) => { stopTurn = () => resolve(true); });
-      if (flags.includes("card") || flags.includes("run")) {
-        conn.requestPermission({ sessionId: params.sessionId, toolCall: flags.includes("run")
+      if (flags.includes("card") || flags.includes("run") || flags.includes("omarchy")) {
+        const toolCall = flags.includes("omarchy")
+          ? { toolCallId: "g3", title: "mcp__omarchy__agent_browser_open", kind: "other",
+              _meta: { claudeCode: { toolName: "mcp__omarchy__agent_browser_open" } }, rawInput: { url: "example.com" } }
+          : flags.includes("run")
           ? { toolCallId: "g2", title: "uname -r", kind: "execute", rawInput: { command: "uname -r" } }
-          : { toolCallId: "g1", title: "Fetch example.com", kind: "fetch" },
-          options: permissionOptions() }).then(({ outcome }) => log({ method: "permissionOutcome", outcome }));
+          : { toolCallId: "g1", title: "Fetch example.com", kind: "fetch" };
+        conn.requestPermission({ sessionId: params.sessionId, toolCall,
+          options: permissionOptions() }).then(({ outcome }) => log({ method: "permissionOutcome", toolCallId: toolCall.toolCallId, outcome }));
         if (flags.includes("card")) await new Promise((resolve) => setTimeout(resolve, 100));
       }
       const asMode = { sessionUpdate: "current_mode_update", currentModeId: id };
@@ -264,6 +268,7 @@ new AgentSideConnection((conn) => ({
         await conn.sessionUpdate({ sessionId: params.sessionId, update: { sessionUpdate: "tool_call_update", toolCallId: "t4", status: "completed" } });
       }
       if (text.includes("THEN_FAIL")) throw new Error("fake agent failed after the edit");
+      if (text.includes("THEN_STALL")) await new Promise(() => {});
       return { stopReason: "end_turn" };
     }
     // #102 stall guard. STALL_SILENT: never answer. STALL_TOOL: a tool starts, then

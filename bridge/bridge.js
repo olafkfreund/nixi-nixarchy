@@ -648,17 +648,23 @@ async function guarded(toolCall, outcome, options, reqTurn) {
   // Only an allow* answer is a yes; a reject must not copy anything.
   const picked = options.find((o) => o.id === outcome.outcome.optionId);
   if (!String(picked?.kind || "").startsWith("allow")) return outcome;
-  // Every allow from every caller passes here: a switched-off Omarchy, or one from a stopped turn (#251), is
-  // refused at the last moment (#249).
-  if (omarchyBlocked(toolCall) || staleOmarchy(toolCall, reqTurn)) return choose(options, "reject_once");
+  const stop = (answer) => {
+    toolsInProgress.delete(toolCall?.toolCallId);
+    armStall();
+    return answer;
+  };
+  // Every allow from every caller passes here: a stopped turn (#279, #251) or a switched-off Omarchy (#249) is
+  // stopped at the last moment.
+  if (withdrawn(reqTurn)) return stop({ outcome: { outcome: "cancelled" } });
+  if (omarchyBlocked(toolCall) || staleOmarchy(toolCall, reqTurn)) return stop(choose(options, "reject_once"));
   if (effectiveTrust() === "mechanic" && EDIT_KINDS.has(toolCall?.kind)) {
     const before = sweeps;
     for (const text of await changes.backup(toolCall)) emit({ type: "notice", text });
     // /guide came during the copy (#279), also when /mechanic followed it.
-    if (sweeps !== before || effectiveTrust() !== "mechanic") return { outcome: { outcome: "cancelled" } };
+    if (sweeps !== before || effectiveTrust() !== "mechanic") return stop({ outcome: { outcome: "cancelled" } });
   }
-  if (withdrawn(reqTurn)) return { outcome: { outcome: "cancelled" } };
-  if (omarchyBlocked(toolCall) || staleOmarchy(toolCall, reqTurn)) return choose(options, "reject_once");
+  if (withdrawn(reqTurn)) return stop({ outcome: { outcome: "cancelled" } });
+  if (omarchyBlocked(toolCall) || staleOmarchy(toolCall, reqTurn)) return stop(choose(options, "reject_once"));
   return outcome;
 }
 let steeringSupported = false;
