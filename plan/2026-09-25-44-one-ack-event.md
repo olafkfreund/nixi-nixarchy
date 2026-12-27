@@ -20,6 +20,10 @@ a 2400-line refactor with no QML tests whose risk this change does not justify.
 5. `restartSession()`: three resets to `clearAcks()`.
 6. `bridge/testing/run-bridge.js`: wait on `ack` with a matching `of`.
 7. `bridge/trust-policy.test.js`: read the ack shape; add the three new cases.
+
+   > Note, 2026-12-25 (#279): the case of the failed request now expects Guide, and a YOLO switch after it to be
+   > refused.
+
 8. `tools/test_nixi.py`: `test_one_ack_shape`.
 9. Break each new assertion and watch it fail.
 

@@ -79,13 +79,17 @@ def _read_capped(fd, cap):
             return None
 
 
-def _read_settings(path):
+def _read_settings(path, local=False):
     """A settings file as the bridge reads it: links followed (Home Manager makes the shared file a store
     symlink), missing or invalid JSON as {}. Anything else that is not a small regular file raises Unsafe:
-    dropping it could widen the gate, for example by hiding a local trust of "guide"."""
+    dropping it could widen the gate, for example by hiding a local trust of "guide".
+    local: nixi.json itself, as the bridge's readLocalSettings answers (#279). There a file that is not a JSON
+    object, or a link to a missing file, is broken and the bridge starts at Guide, so it raises Unsafe too."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:
+        if local and os.path.islink(path):
+            raise Unsafe(path) from None
         return {}
     except OSError as e:
         raise Unsafe(path) from e
@@ -103,10 +107,14 @@ def _read_settings(path):
     try:
         value = _bridge_json(data)
     except ValueError:
-        return {}
+        value = None
     except RecursionError as e:
         raise Unsafe(path) from e
-    return value if isinstance(value, dict) else {}
+    if isinstance(value, dict):
+        return value
+    if local:
+        raise Unsafe(path)
+    return {}
 
 
 def _no_constant(name):
@@ -220,7 +228,7 @@ def settings_gate(env):
         return False
     cfg = os.path.join(home, ".config", "omarchy")
     try:
-        local = _read_settings(os.path.join(cfg, "nixi.json"))
+        local = _read_settings(os.path.join(cfg, "nixi.json"), local=True)
         shared = _read_settings(os.path.join(cfg, "nixi-shared.json"))
         # {...shared, ...local}: a local key that is present wins, even null (bridge.js loadSettings).
         trust = local["trust"] if "trust" in local else shared.get("trust")

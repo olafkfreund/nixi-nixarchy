@@ -20,6 +20,10 @@ All changes are in `bridge/bridge.js`. Line numbers are at `master`
   - editors save the same way.
 - **When to start it:** in `start()` (`:498`), right after `loadSettings()`.
   Close it on exit.
+
+  > Note, 2026-12-25 (#279): the watch now starts before the first read, so a change saved during the start is
+  > followed.
+
 - **Debounce:** wait 150 ms after the last event, then call
   `followSettings()`. A burst of writes becomes one read.
 - **If the watch fails** (for example, the folder is missing): emit a
@@ -31,9 +35,18 @@ All changes are in `bridge/bridge.js`. Line numbers are at `master`
 1. **Read the file the way `loadSettings` does** (`:98`). Then:
    - **Missing file (`ENOENT`):** the target is Guide and ask. That's the
      strictest level, and the same default as a fresh start.
+
+     > Note, 2026-12-25 (#279): a missing file, or one without the key, no longer lets the shared file loosen a
+     > level that was set locally. The conversation keeps its level and says so once. A level that came from the
+     > shared file still follows it.
+
    - **Unreadable, or not a JSON object:** change nothing. A broken file
      never loosens anything. Emit one `diagnostic`, at most once until the
      file reads cleanly again.
+
+     > Note, 2026-12-25 (#279): this holds while a conversation runs. A conversation that starts with a file it
+     > cannot use starts at Guide, and one notice gives the reason.
+
 2. **Skip while a switch is in progress.** If a `trust` or `permission_mode`
    switch that came in on stdin hasn't settled yet, mark that a re-read is
    pending and return. When that switch settles, run `followSettings()` once
@@ -52,12 +65,18 @@ All changes are in `bridge/bridge.js`. Line numbers are at `master`
      - `applyTrustMode("guide")` if a session exists;
      - set `trust = "guide"`;
      - `leavingMechanic--` in `finally`.
+
+       > Note, 2026-12-25 (#279): `leavingMechanic` is gone. `trust` becomes Guide at once.
+
      - If `applyTrustMode` fails, stay at the stricter level: an
        `effectiveTrust()` of Guide for this bridge, and a `diagnostic`. Never
        stay looser than the file says.
    - **To Mechanic:**
      - `applyTrustMode("mechanic")`, then `trust = "mechanic"`;
      - on failure: a `diagnostic`, and `trust` stays Guide.
+
+       > Note, 2026-12-25 (#279): after such a failure the bridge also sets Guide's mode again.
+
    - **No write and no `ack`.** The file already says this; the change wasn't
      requested on stdin.
 4. **Apply the permission mode** (only after trust is settled):

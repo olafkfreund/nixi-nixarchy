@@ -60,6 +60,11 @@ It reads the settings files the way the bridge does, with these safeguards:
 - **The open is checked.** It opens with `O_RDONLY|O_NONBLOCK`, then `fstat`s the descriptor, which must be a
   regular file. It reads at most 64 KiB + 1 bytes.
 - **Missing or bad JSON counts as `{}`,** as in the bridge (`bridge/bridge.js:86-126`).
+
+  > Note, 2026-12-25 (#279): Changed for the local `nixi.json`. A file that is not a JSON object, or a link to a
+  > missing file, now turns the gate off, because the bridge starts at Guide there. A missing local file, and bad
+  > JSON in the shared file, still count as `{}`.
+
 - **Anything else turns the gate off:** a FIFO, a device, any other non-regular target, an overflow, or a read
   error. Dropping such a file could widen the gate, for example by hiding a local `trust: "guide"`.
 

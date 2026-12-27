@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -179,4 +179,13 @@ test("a stale database entry outside the home directory never reaches a row", as
   const result = await stubbedSearch("hit");
   assert.ok(!result.rows.some((row) => row.path === "/etc/shadow"),
     "plocate's out-of-home answer was served to the launcher");
+});
+
+test("a FIFO in place of nixi.json does not block the start (#279)", () => {
+  const fifoHome = mkdtempSync(join(tmpdir(), "nixi-files-fifo-"));
+  mkdirSync(join(fifoHome, ".config", "omarchy"), { recursive: true });
+  execFileSync("mkfifo", [join(fifoHome, ".config", "omarchy", "nixi.json")]);
+  const load = spawnSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(new URL("./files.js", import.meta.url).href)})`],
+    { env: { PATH: process.env.PATH, HOME: fifoHome }, timeout: 5000, killSignal: "SIGKILL" });
+  assert.equal(load.status, 0, String(load.error || load.stderr));
 });

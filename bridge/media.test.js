@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { blockMarkdown, prepareMediaDir } from "./media.js";
+import { blockMarkdown, prepareMediaDir, svgMarkdown } from "./media.js";
 import { runBridge } from "./testing/run-bridge.js";
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
@@ -40,6 +40,30 @@ test("a type outside the table is refused, whatever the agent calls it", sandbox
   for (const mimeType of ["image/tiff", "text/html", "image/png/../x", undefined])
     assert.equal(blockMarkdown({ ...png, mimeType }, dir).markdown, "", String(mimeType));
   assert.deepEqual(readdirSync(dir), []);
+}));
+
+test("an SVG from the agent draws nothing, as a block or as a file (#279)", sandbox((root, dir) => {
+  prepareMediaDir(dir);
+  // Qt opens the path it names while it draws the card: any picture of the owner's, or a device that never answers.
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><image xlink:href="/dev/ptmx"/></svg>';
+  const block = blockMarkdown({ type: "image", mimeType: "image/svg+xml", data: Buffer.from(svg).toString("base64") }, dir, true);
+  assert.equal(block.markdown, "");
+  assert.match(block.error, /not allowed/);
+  writeFileSync(join(root, "a.svg"), svg);
+  assert.match(blockMarkdown({ type: "resource_link", name: "a", uri: `file://${root}/a.svg` }, dir, true).markdown, /^\n\[a\]\(file:/);
+  // Nor under another image's name.
+  assert.equal(blockMarkdown({ ...png, data: Buffer.from(svg).toString("base64") }, dir).markdown, "");
+  assert.deepEqual(readdirSync(dir), []);
+}));
+
+test("an SVG saved by an older version is gone after the start, while charts survive (#279)", sandbox((root, dir) => {
+  mkdirSync(dir);
+  for (const name of ["f4031f8efbbe1b41.svg", "f4031f8efbbe1b41.png"]) writeFileSync(join(dir, name), "x");
+  const chart = svgMarkdown('<svg xmlns="http://www.w3.org/2000/svg"></svg>', "Store", dir);
+  assert.match(chart, new RegExp(`^\\n!\\[Store\\]\\(file://${dir}/chart-[0-9a-f]{16}\\.svg\\)\\n$`));
+  const [, chartName] = chart.match(/\/(chart-[0-9a-f]{16}\.svg)\)/);
+  prepareMediaDir(dir);
+  assert.deepEqual(readdirSync(dir).sort(), [chartName, "f4031f8efbbe1b41.png"].sort());
 }));
 
 test("undecodable, oversized or mislabelled data writes nothing", sandbox((root, dir) => {

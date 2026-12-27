@@ -30,6 +30,9 @@ option, and it is also less work.
 sends none renders no buttons and the existing "nothing pending" bindings are
 unaffected.
 
+> Note, 2026-12-25 (#279): Narrowed. Nixi leaves out `allow_always` on a card that changes the agent's mode, on a
+> notebook edit, and on Codex's request for permissions for the session. #90 and #116 narrowed it before.
+
 ### 2. Answer with the option, not a boolean
 
 `answerPermission(allow)` becomes `answerPermission(optionId)`, and
@@ -60,6 +63,9 @@ choice is a speed bump exactly where one belongs.
 Same mechanism, no extra cost, and "never ask me to do that again" is its own
 relief. Rendering every offered option rather than a hand-picked subset means
 this falls out rather than being a feature.
+
+> Note, 2026-12-25 (#279): not every offered option is shown any more; see the note in section 1. `reject_always`
+> is still shown.
 
 ### 5. Degradation
 

@@ -518,17 +518,19 @@ test("an allow sent for a card cancelled by the switch does nothing (#106)", asy
   assert.deepEqual(outcomes(run), ["cancelled"]);
 });
 
-test("a switch to Guide that fails clears the window and keeps Mechanic (#106, #40)", async () => {
+test("a switch to Guide that fails still leaves the bridge at Guide, and it holds (#106, #40, #279 O5)", async () => {
   const run = await runBridge({
     env: { ...hang, NIXI_MODE_TIMEOUT_MS: "300" }, settings: { trust: "mechanic" },
-    messages: [{ type: "trust", trust: "guide" }, { type: "permission_mode", mode: "yolo" }],
+    messages: [{ type: "trust", trust: "guide" }, { type: "permission_mode", mode: "yolo" }, write],
   });
   const [trustAck] = acks(run, "trust");
   assert.equal(trustAck.ok, false);
-  assert.equal(trustAck.trust, "mechanic");
-  assert.equal(run.settingsAfter.trust, "mechanic");
-  assert.equal(acks(run, "permission_mode")[0].ok, true, "the flag outlived the switch");
-  assert.equal(run.settingsAfter.permissionMode, "yolo");
+  assert.equal(trustAck.trust, "guide");
+  assert.match(trustAck.message, /Guide for this conversation/);
+  assert.equal(run.settingsAfter.trust, "mechanic", "nothing was saved");
+  assert.equal(acks(run, "permission_mode")[0].ok, false, "YOLO is not available at Guide");
+  assert.notEqual(run.settingsAfter.permissionMode, "yolo");
+  assert.deepEqual(outcomes(run), ["cancelled"]);
 });
 
 test("undo is refused during a switch to Guide (#106)", async () => {
@@ -900,7 +902,7 @@ test("the old per-kind event names are gone (#44)", async () => {
   }
 });
 
-test("a failed request acks with ok:false and keeps the level in force (#44)", async () => {
+test("a failed request acks with ok:false and reports the level in force (#44)", async () => {
   const run = await runBridge({
     env: { FAKE_AGENT_HANG: "mode", NIXI_MODE_TIMEOUT_MS: "300" },
     settings: { trust: "mechanic" },
@@ -909,8 +911,9 @@ test("a failed request acks with ok:false and keeps the level in force (#44)", a
   const ack = run.events.find((e) => e.type === "ack" && e.of === "trust");
   assert.ok(ack, "a hung request produced no ack at all -- the card would wait forever");
   assert.equal(ack.ok, false);
-  // The same guarantee #40 established: never report a level the session is not in.
-  assert.equal(ack.trust, "mechanic");
+  // The same guarantee #40 established: never report a level the bridge does not enforce. A failed switch to
+  // Guide is enforced all the same (#279 O5).
+  assert.equal(ack.trust, "guide");
 });
 
 // #102: opencode ends a turn on any refusal; the user must be told why it is empty.

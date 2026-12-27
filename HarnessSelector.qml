@@ -24,7 +24,7 @@ PanelWindow {
     radius: Style.cornerRadius
     color: selected ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.18) : "transparent"
     border.color: selected ? Commons.Color.accent : Commons.Color.menu.border
-    Text { id: chipLabel; anchors.centerIn: parent; text: parent.label; color: Commons.Color.menu.text; font.family: Style.font.family; font.pixelSize: parent.textSize }
+    Text { textFormat: Text.PlainText; id: chipLabel; anchors.centerIn: parent; text: parent.label; color: Commons.Color.menu.text; font.family: Style.font.family; font.pixelSize: parent.textSize }
     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: parent.clicked() }
   }
   visible: false
@@ -121,8 +121,9 @@ PanelWindow {
       anchors.margins: Style.space(26)
       spacing: Style.space(14)
 
-      Text { text: "Agent"; color: Commons.Color.menu.text; font.family: Style.font.family; font.pixelSize: Style.font.title * root.fontScale; font.bold: true }
+      Text { textFormat: Text.PlainText; text: "Agent"; color: Commons.Color.menu.text; font.family: Style.font.family; font.pixelSize: Style.font.title * root.fontScale; font.bold: true }
       Text {
+        textFormat: Text.PlainText
         width: parent.width
         text: "Applies to new conversations and survives shell restarts."
         color: Qt.rgba(Commons.Color.menu.text.r, Commons.Color.menu.text.g, Commons.Color.menu.text.b, 0.58)
@@ -144,7 +145,7 @@ PanelWindow {
         }
       }
 
-      Text { text: "Model"; color: Commons.Color.menu.text; font.family: Style.font.family; font.pixelSize: Style.font.body * root.fontScale }
+      Text { textFormat: Text.PlainText; text: "Model"; color: Commons.Color.menu.text; font.family: Style.font.family; font.pixelSize: Style.font.body * root.fontScale }
       ComboBox {
         id: modelSelect
         enabled: root.picksModel
@@ -160,7 +161,7 @@ PanelWindow {
         onActivated: root.draftModel = currentValue
       }
 
-      Text { text: "Thinking"; color: Commons.Color.menu.text; font.family: Style.font.family; font.pixelSize: Style.font.body * root.fontScale }
+      Text { textFormat: Text.PlainText; text: "Thinking"; color: Commons.Color.menu.text; font.family: Style.font.family; font.pixelSize: Style.font.body * root.fontScale }
       Row {
         spacing: Style.space(7)
         enabled: root.picksModel
@@ -178,8 +179,9 @@ PanelWindow {
         }
       }
 
-      Text { text: "Remembered"; color: Commons.Color.menu.text; font.family: Style.font.family; font.pixelSize: Style.font.body * root.fontScale }
+      Text { textFormat: Text.PlainText; text: "Remembered"; color: Commons.Color.menu.text; font.family: Style.font.family; font.pixelSize: Style.font.body * root.fontScale }
       Text {
+        textFormat: Text.PlainText
         visible: root.remembered.length === 0
         text: "Nothing remembered"
         color: Qt.rgba(Commons.Color.menu.text.r, Commons.Color.menu.text.g, Commons.Color.menu.text.b, 0.58)
@@ -193,6 +195,7 @@ PanelWindow {
           width: content.width
           spacing: Style.space(8)
           Text {
+            textFormat: Text.PlainText
             width: parent.width - removeChip.width - parent.spacing
             text: modelData.command + "  ·  " + String(modelData.lastUsed || modelData.added || "").slice(0, 10)
             color: Commons.Color.menu.text
@@ -212,7 +215,7 @@ PanelWindow {
         }
       }
 
-      Text { text: "Return to save"; color: Commons.Color.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption * root.fontScale }
+      Text { textFormat: Text.PlainText; text: "Return to save"; color: Commons.Color.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption * root.fontScale }
     }
   }
 }

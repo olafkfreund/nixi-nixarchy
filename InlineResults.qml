@@ -74,6 +74,7 @@ ListView {
     }
 
     Text {
+      textFormat: Text.PlainText
       anchors.left: parent.left
       anchors.leftMargin: Style.space(6)
       anchors.top: parent.top
@@ -87,6 +88,7 @@ ListView {
     }
 
     Text {
+      textFormat: Text.PlainText
       id: menuSlotHint
       anchors.top: parent.top
       anchors.right: parent.right
@@ -122,6 +124,7 @@ ListView {
       height: width
 
       Text {
+        textFormat: Text.PlainText
         anchors.centerIn: parent
         visible: !modelData.isApp && !parent.fileImage
         text: modelData.icon || ""
@@ -159,6 +162,7 @@ ListView {
       spacing: Style.space(1)
 
       Text {
+        textFormat: Text.PlainText
         id: rowTitle
         width: parent.width
         text: modelData.label
@@ -172,6 +176,7 @@ ListView {
         visible: String(modelData.path || "") !== ""
         spacing: Style.space(8)
         Text {
+          textFormat: Text.PlainText
           width: Math.max(0, parent.width - inlineActionHint.width
             - parent.spacing)
           text: modelData.path
@@ -181,6 +186,7 @@ ListView {
           elide: Text.ElideRight
         }
         Text {
+          textFormat: Text.PlainText
           id: inlineActionHint
           visible: Boolean(modelData.isPath) && parent.parent.parent.current
           width: visible ? implicitWidth : 0
@@ -203,6 +209,7 @@ ListView {
       spacing: Style.space(7)
 
       Text {
+        textFormat: Text.PlainText
         id: mathEquation
         readonly property real answerRoom: mathAnswer.implicitWidth + mathText.spacing
         width: Math.min(implicitWidth, Math.max(0, mathText.width - answerRoom))
@@ -213,6 +220,7 @@ ListView {
         elide: Text.ElideMiddle
       }
       Text {
+        textFormat: Text.PlainText
         id: mathAnswer
         width: Math.min(implicitWidth, mathText.width)
         text: modelData.isMath ? modelData.answer : ""

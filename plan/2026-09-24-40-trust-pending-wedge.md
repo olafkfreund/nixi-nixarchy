@@ -18,6 +18,11 @@ Approved decisions, carried over so this file stands alone:
   a fix and change nothing.
 - `applyTrustMode()` applies the ACP mode **first**, then persists and publishes,
   so a failure cannot report a trust level the session is not in.
+
+  > Note, 2026-12-25 (#279): A switch to Guide now applies when the bridge receives it, and holds for the
+  > conversation when the agent refuses it or it cannot be saved. The failed ack then carries Guide. For a switch
+  > to Mechanic this still holds.
+
 - A timeout releases the gate but must never misreport the mode.
 
 ## Steps
@@ -43,6 +48,9 @@ Approved decisions, carried over so this file stands alone:
    -> verify by a test asserting that after a failed mode change, the bridge's
    reported trust equals the pre-change value.
 
+   > Note, 2026-12-25 (#279): only for a switch to Mechanic. A failed switch to Guide leaves the conversation at
+   > Guide.
+
 4. `Conversation.qml:956-963` `setTrust()`: on each early return, set
    `statusText`. Two distinct messages: gate set -> "Still switching trust…";
    `!agent.running || !bridgeReady` -> "The agent is still starting — try again
@@ -64,6 +72,8 @@ Approved decisions, carried over so this file stands alone:
    reported trust unchanged; (b) a *successful* switch still persists and
    reports the new trust, guarding against step 3 breaking the happy path.
    -> verify by `node --test bridge/trust-policy.test.js`.
+
+   > Note, 2026-12-25 (#279): case (a) now expects Guide after an unanswered switch to Guide.
 
 8. Open the follow-up issue for collapsing the three ack triples, referencing
    this issue as the instance that motivated it.

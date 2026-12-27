@@ -7,7 +7,7 @@ import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { Readable, Writable } from "node:stream";
 import { join, resolve } from "node:path";
-import { mkdir, readFile, writeFile, rename, rm, realpath } from "node:fs/promises";
+import { mkdir, writeFile, rename, rm, realpath } from "node:fs/promises";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, chmodSync, watch } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolveHarness, resolveExecutable, resolveAdapter, adapterOverride, parseCommand, resolveAiMirror, resolveOmarchyAgent, installedDesktopAgents } from "./harness-policy.js";
@@ -16,7 +16,7 @@ import { groundPrompt } from "./grounding.js";
 import { createLearnedFilter, appendLearned } from "./learned.js";
 import { blockMarkdown, prepareMediaDir } from "./media.js";
 import { createChartFilter } from "./chart.js";
-import { resolveDesktopAgents, resolveTrust, trustPolicy, claudePermissions, opencodePermissions, isSecretPath, touchesSecret, isWhatsappRead } from "./trust-policy.js";
+import { SETTINGS_CAP, readLocalSettings, readLocalSettingsSync, resolveDesktopAgents, resolveTrust, trustPolicy, trustModes, claudePermissions, opencodePermissions, isSecretPath, touchesSecret, isWhatsappRead } from "./trust-policy.js";
 import { leanOptions } from "./lean.js";
 import { isClickOnly, isGogSend, isWhatsapp, herdrWriteDetail, gogSendDetail, isOmarchyAgent, omarchyScreenVerb, omarchyVerb } from "./send-policy.js";
 import { desktopAgentOf, desktopStepOf } from "./desktop-tool.js";
@@ -92,21 +92,11 @@ const settingsDir = join(process.env.HOME || process.cwd(), ".config", "omarchy"
 const settingsPath = join(settingsDir, "nixi.json");
 const sharedPath = join(settingsDir, "nixi-shared.json");
 
+// A broken shared file counts as empty.
 async function sharedSettings() {
-  try {
-    const data = JSON.parse(await readFile(sharedPath, "utf8"));
-    return data && typeof data === "object" && !Array.isArray(data)
-      ? { trust: data.trust, permissionMode: data.permissionMode } : {};
-  } catch { return {}; }
+  const { trust, permissionMode } = (await readLocalSettings(sharedPath)).value;
+  return { trust, permissionMode };
 }
-
-// "Ask for everything" (#27). Read once, synchronously: the agent's permission
-// rules are fixed when it is spawned (OpenCode) or its session starts (Claude),
-// so a change applies from the next session.
-const askBeforeReading = (() => {
-  try { return JSON.parse(readFileSync(settingsPath, "utf8")).askBeforeReading === true; }
-  catch { return false; }
-})();
 
 const installed = startupValue(() => installedDesktopAgents());
 const enabledDesktopAgents = value => resolveDesktopAgents(value).filter(name => installed.includes(name));
@@ -130,11 +120,8 @@ function emitSettings(source, desktopChanged) {
 const isOmarchyCall = (toolCall) => isOmarchyAgent(toolCall)
   || String(toolCall?._meta?.claudeCode?.toolName ?? "").startsWith("mcp__omarchy__");
 function omarchyOnDisk() {
-  try {
-    const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
-    if (!settings || typeof settings !== "object" || Array.isArray(settings)) return false;
-    return capped(enabledDesktopAgents(settings.desktopAgents)).includes("omarchy");
-  } catch { return false; }
+  const local = readLocalSettingsSync(settingsPath);
+  return local.state === "usable" && capped(enabledDesktopAgents(local.value.desktopAgents)).includes("omarchy");
 }
 const omarchyBlocked = (toolCall) => isOmarchyCall(toolCall) && (!desktopAgents.includes("omarchy") || !omarchyOnDisk());
 
@@ -164,22 +151,27 @@ async function pauseAt(name, { content = "", canFail = false } = {}) {
 let permissionMode = "permission";
 // Guide unless nixi.json says otherwise; unknown values are Guide too.
 let trust = "guide";
-// Switches to Guide received and not yet settled: `trust` only moves once the
-// agent confirms, but nothing may be approved in that window (#106). A count,
-// so a second /guide still covers the window when the first settles.
-let leavingMechanic = 0;
-const effectiveTrust = () => (leavingMechanic > 0 ? "guide" : trust);
+// #279, per key. switches: the number of the last switch received; only that one may loosen the level.
+// held: the number of a stricter switch that applies but is not saved (yet), else 0; the file cannot loosen
+// the level while it stands, and only a saved switch by the owner lifts it.
+// localGave: the local file, a saved switch or a broken start set the present level, not the shared file.
+const switches = { trust: 0, permissionMode: 0 };
+const held = { trust: 0, permissionMode: 0 };
+const localGave = { trust: false, permissionMode: false };
+let trustWrite = 0;           // the last trust switch whose write was queued
+const effectiveTrust = () => (held.trust ? "guide" : trust);
 
 async function loadSettings() {
   const shared = await sharedSettings();
-  let local = {};
-  try {
-    local = JSON.parse(await readFile(settingsPath, "utf8"));
-  } catch {}
-  desktopAgents = enabledDesktopAgents(local?.desktopAgents);
-  const settings = { ...shared, ...local };
+  const local = await readLocalSettings(settingsPath);
+  if (pausePoints.size) await pauseAt("start-read");
+  desktopAgents = enabledDesktopAgents(local.value.desktopAgents);
+  const broken = local.state === "broken";      // Guide, whatever the shared file says
+  const settings = broken ? {} : { ...shared, ...local.value };
   permissionMode = settings.permissionMode === "yolo" ? "yolo" : "permission";
   trust = resolveTrust(settings.trust);
+  for (const key in localGave) localGave[key] = broken || key in local.value;
+  return local;
 }
 
 // #146: another client (the card, the companion, an editor) may change nixi.json while this
@@ -190,7 +182,9 @@ let followBroken = false;     // one diagnostic per bad spell, not per event
 let followTimer = null;
 let followGen = 0;            // bumped by every file event and stdin switch: a follow that awaited is stale if it moved
 let following = false;        // one follow at a time; a request meanwhile reruns it after
+let settingsApplied = false;  // a follow that comes due before start() waits for it (#279)
 function followAgain() { followPending = false; followSettings().catch(() => {}); }
+// Returns what went wrong, if anything: it runs before emit() can.
 function watchSettings() {
   try {
     mkdirSync(settingsDir, { recursive: true });
@@ -204,7 +198,7 @@ function watchSettings() {
     watcher.on("error", (error) => emit({ type: "diagnostic", text: `Stopped following ${settingsPath}: ${error.message}` }));
     watcher.unref();              // never keeps the bridge alive on its own
   } catch (error) {
-    emit({ type: "diagnostic", text: `Not following ${settingsPath}: ${error.message}` });
+    return `Not following ${settingsPath}: ${error.message}`;
   }
 }
 function switchSettled() {
@@ -212,42 +206,61 @@ function switchSettled() {
   if (stdinSwitching === 0 && followPending && !following) followAgain();
 }
 async function followSettings() {
-  if (stdinSwitching > 0 || following || shuttingDown) { followPending = true; return; }
+  if (!settingsApplied || stdinSwitching > 0 || following || shuttingDown) { followPending = true; return; }
   following = true;
   try { await followOnce(); } finally {
     following = false;
     if (followPending && stdinSwitching === 0 && !shuttingDown) followAgain();
   }
 }
+// Once per key: an editor that deletes and then creates would repeat it on every save.
+const keptSaid = new Set();
+function sayKept(key) {
+  if (keptSaid.has(key)) return;
+  keptSaid.add(key);
+  emit({ type: "notice", text: key === "trust"
+    ? `\`${settingsPath}\` stopped setting the trust level, so this conversation stays at Guide. Set it in the file or type /mechanic to change it; a new conversation uses the shared settings.`
+    : `\`${settingsPath}\` stopped setting the permission mode, so this conversation keeps asking before each change. Set it in the file or switch YOLO on to change it; a new conversation uses the shared settings.` });
+}
 async function followOnce() {
   const gen = followGen;
   // After any await, a newer file event or stdin switch makes this reading stale: stop, read again.
   const stale = () => { if (gen !== followGen || stdinSwitching > 0) { followPending = true; return true; } return false; };
-  let settings;
   const shared = await sharedSettings();
   if (stale()) return;
-  try {
-    settings = JSON.parse(await readFile(settingsPath, "utf8"));
-    if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new Error("not a JSON object");
-  } catch (error) {
-    if (error.code === "ENOENT") settings = {};      // gone: the strictest level, as at a fresh start
-    else {
-      if (pausePoints.size) await pauseAt("follow-unreadable");
-      // Unreadable counts as off for Omarchy: resolve its waiting cards on this failed read, not a reread
-      // (diff review F4, r2). Trust is left as it is.
-      rejectBlockedPermissions({ unreadable: true });
-      if (!followBroken) emit({ type: "diagnostic", text: `${settingsPath} is unreadable; trust left as it is` });
-      followBroken = true;
-      return;
-    }
+  const { state, value: local } = await readLocalSettings(settingsPath);
+  if (state === "broken") {
+    if (pausePoints.size) await pauseAt("follow-unreadable");
+    // Unreadable counts as off for Omarchy: resolve its waiting cards on this failed read, not a reread
+    // (diff review F4, r2). Trust is left as it is.
+    rejectBlockedPermissions({ unreadable: true });
+    if (!followBroken) emit({ type: "diagnostic", text: `${settingsPath} is unreadable; trust left as it is` });
+    followBroken = true;
+    return;
   }
-  const nextDesktop = capped(enabledDesktopAgents(settings.desktopAgents));   // never past a held switch-off
-  const rev = settings.rev;
-  settings = { ...shared, ...settings };
+  const nextDesktop = capped(enabledDesktopAgents(local.desktopAgents));   // never past a held switch-off
+  const settings = { ...shared, ...local };
   followBroken = false;
   if (stale()) return;
-  const nextTrust = resolveTrust(settings.trust);
-  const nextMode = settings.permissionMode === "yolo" ? "yolo" : "permission";
+  let nextTrust = held.trust ? "guide" : resolveTrust(settings.trust);
+  let nextMode = settings.permissionMode === "yolo" && !held.permissionMode ? "yolo" : "permission";
+  // #279: a level set locally is not loosened because the local file stopped setting it.
+  if (!("trust" in local) && localGave.trust && trust === "guide" && nextTrust === "mechanic") {
+    nextTrust = "guide";
+    sayKept("trust");
+  }
+  if (!("permissionMode" in local) && localGave.permissionMode && permissionMode === "permission" && nextMode === "yolo") {
+    nextMode = "permission";
+    if (nextTrust === "mechanic") sayKept("permissionMode");   // YOLO means nothing at Guide
+  }
+  // The shared file owns a level only once one from it is really taken: missing, broken or equal changes nothing.
+  const noteSource = (key, was, now, wanted) => {
+    if (now !== wanted) return;
+    if (key in local) localGave[key] = true;
+    else if (now !== was && shared[key] !== undefined) localGave[key] = false;
+  };
+  const trustWas = trust;
+  const modeWas = permissionMode;
   const before = `${trust}/${permissionMode}`;
   if (nextTrust !== trust) {
     if (agentName === "codex") {
@@ -255,31 +268,29 @@ async function followOnce() {
       return shutdown().finally(() => process.exit(0));
     }
     if (nextTrust === "guide") {
-      leavingMechanic++;                       // bites on receipt, as a switch from the card does (#106)
+      trust = "guide";                         // bites on receipt, as a switch from the card does (#106)
       cancelAllPendingPermissions();
       revokeAll("Guide");
       try {
-        if (connection && sessionId) await applyTrustMode("guide");
-        trust = "guide";
+        if (connection && sessionId) await applyTrustMode("guide", true);
       } catch (error) {
-        trust = "guide";                       // never looser than the file: the next requests are cancelled
         emit({ type: "diagnostic", text: `Could not move the session to Guide: ${error.message}` });
-      } finally {
-        leavingMechanic--;
       }
     } else {
       try {
-        if (connection && sessionId) await applyTrustMode("mechanic");
+        if (connection && sessionId) await applyTrustMode("mechanic", true);
         if (stale()) {                         // a newer change came in while the agent answered: don't loosen on old news
-          if (connection && sessionId) await applyTrustMode(trust).catch(() => {});
+          await resetMode();
           return;
         }
         trust = "mechanic";
       } catch (error) {
         emit({ type: "diagnostic", text: `Could not move the session to Mechanic: ${error.message}` });
+        resetMode();
       }
     }
   }
+  noteSource("trust", trustWas, trust, nextTrust);
   if (stale()) {
     // A completed move to Guide still needs publishing; discard the stale file selection.
     if (`${trust}/${permissionMode}` !== before) emitSettings("file", false);
@@ -290,12 +301,20 @@ async function followOnce() {
     permissionMode = "yolo";                   // YOLO only at Mechanic, as the card's own switch
     allowAllPendingPermissions().catch(() => {});
   }
+  noteSource("permissionMode", modeWas, permissionMode, nextMode);
   const desktopChanged = desktopAgents.join() !== nextDesktop.join();
   desktopAgents = nextDesktop;
   rejectBlockedPermissions();
   if (desktopChanged || `${trust}/${permissionMode}` !== before) emitSettings("file", desktopChanged);
-  if (pausePoints.size) await pauseAt("follow-done", { content: JSON.stringify({ rev: rev ?? null }) });
+  if (pausePoints.size) await pauseAt("follow-done", { content: JSON.stringify({ rev: local.rev ?? null }) });
 }
+
+// The folder is watched before the first read, so a change saved during the start is followed. One read gives
+// the level and "Ask for everything" (#27); the latter is fixed for the session: the agent's permission rules
+// are set when it is spawned (OpenCode) or its session starts (Claude).
+const notWatching = watchSettings();
+const localAtStart = await loadSettings();
+const askBeforeReading = localAtStart.asksReading;
 
 // One write at a time per bridge, and rename() so the card never reads a
 // half-written file (#103).
@@ -311,20 +330,17 @@ function mergeSettings(patch, gen) {
     // rather than replace so changing one setting cannot drop the others.
     // Only a missing file starts empty. Anything unreadable fails the switch
     // rather than replacing the card's keys with this one patch.
-    let settings = {};
-    try {
-      settings = JSON.parse(await readFile(settingsPath, "utf8"));
-    } catch (error) {
-      if (error.code !== "ENOENT") throw new Error(`${settingsPath} is not valid JSON or not readable`);
-    }
-    if (!settings || typeof settings !== "object" || Array.isArray(settings))
-      throw new Error(`${settingsPath} does not hold a JSON object`);
+    const { state, value: settings, reason } = await readLocalSettings(settingsPath);
+    if (state === "broken") throw new Error(`${settingsPath} ${reason}`);
     Object.assign(settings, patch);
     if (desktopCeiling && !(gen !== undefined && gen === desktopGen))
       settings.desktopAgents = resolveDesktopAgents(settings.desktopAgents).filter(name => desktopCeiling.includes(name));
+    const body = `${JSON.stringify(settings, null, 2)}\n`;
+    if (Buffer.byteLength(body, "utf8") > SETTINGS_CAP)
+      throw new Error(`${settingsPath} would be larger than 64 KiB`);
     const tmp = `${settingsPath}.tmp-${process.pid}-${++settingsWrites}`;
     try {
-      await writeFile(tmp, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
+      await writeFile(tmp, body, { mode: 0o600 });
       if (pausePoints.size) await pauseAt("settings-rename", { canFail: true });
       await rename(tmp, settingsPath);
     } catch (error) {
@@ -340,13 +356,27 @@ async function savePermissionMode(mode) {
   const nextMode = mode === "yolo" ? "yolo" : "permission";
   if (nextMode === "yolo" && effectiveTrust() !== "mechanic")
     throw new Error("YOLO is only available in Mechanic");
+  const gen = ++switches.permissionMode;
+  if (nextMode === "permission") {             // stricter: applies on receipt and holds until it is saved (#279)
+    permissionMode = "permission";
+    held.permissionMode = gen;
+  }
   await mergeSettings({ permissionMode: nextMode });
-  // A switch to Guide that arrived during the write: take the YOLO back (#106).
+  localGave.permissionMode = true;
+  // A switch to Guide that arrived during the write: take the YOLO back (#106). Held until that is saved, or the
+  // file would bring it back at the next /mechanic (#279).
   if (nextMode === "yolo" && effectiveTrust() !== "mechanic") {
+    if (gen === switches.permissionMode) held.permissionMode = gen;
     await mergeSettings({ permissionMode: "permission" });
+    if (held.permissionMode === gen) held.permissionMode = 0;
     throw new Error("YOLO is only available in Mechanic");
   }
-  permissionMode = nextMode;
+  if (nextMode === "permission") {
+    if (held.permissionMode === gen) held.permissionMode = 0;
+  } else if (gen === switches.permissionMode) {
+    permissionMode = "yolo";
+    held.permissionMode = 0;
+  }
 }
 
 function currentPolicy() {
@@ -540,6 +570,8 @@ let runner = null;
 let desk = null;
 let signin = null;
 let turn = 0;                      // incremented at each prompt
+let modeStoppedThrough = -1;       // #279: the last turn whose cards the mode guard withdrew
+let sweeps = 0;                    // #279: how often all cards were withdrawn; an edit in backup then is too
 let stoppedThrough = 0;            // monotonic: every Stop raises it to the current turn
 let turnEnded = Promise.resolve(); // settles when the running prompt's finally has run
 const turnOf = new Map();          // Omarchy toolCallId -> the turn it was first reported in
@@ -550,6 +582,7 @@ const ranIds = new Set();          // ids that already started a run: one run pe
 const BIND_HOLD_MS = 1000;
 const OMARCHY_PREFIX = "mcp__omarchy__";
 const staleOmarchy = (toolCall, reqTurn) => isOmarchyCall(toolCall) && reqTurn <= stoppedThrough;
+const withdrawn = (reqTurn) => reqTurn <= modeStoppedThrough;
 
 // First sight only, never for a pruned id: a late report cannot re-enter an id under a later turn (r5 M-a).
 function noteOmarchyCall(id) {
@@ -615,12 +648,23 @@ async function guarded(toolCall, outcome, options, reqTurn) {
   // Only an allow* answer is a yes; a reject must not copy anything.
   const picked = options.find((o) => o.id === outcome.outcome.optionId);
   if (!String(picked?.kind || "").startsWith("allow")) return outcome;
-  // Every allow from every caller passes here: a switched-off Omarchy, or one from a stopped turn (#251), is
-  // refused at the last moment (#249).
-  if (omarchyBlocked(toolCall) || staleOmarchy(toolCall, reqTurn)) return choose(options, "reject_once");
-  if (effectiveTrust() !== "mechanic" || !EDIT_KINDS.has(toolCall?.kind)) return outcome;
-  for (const text of await changes.backup(toolCall)) emit({ type: "notice", text });
-  if (omarchyBlocked(toolCall) || staleOmarchy(toolCall, reqTurn)) return choose(options, "reject_once");
+  const stop = (answer) => {
+    // A late answer to an earlier turn must not touch the watchdog of the one running now.
+    if (reqTurn === turn) { toolsInProgress.delete(toolCall?.toolCallId); armStall(); }
+    return answer;
+  };
+  // Every allow from every caller passes here: a stopped turn (#279, #251) or a switched-off Omarchy (#249) is
+  // stopped at the last moment.
+  if (withdrawn(reqTurn)) return stop({ outcome: { outcome: "cancelled" } });
+  if (omarchyBlocked(toolCall) || staleOmarchy(toolCall, reqTurn)) return stop(choose(options, "reject_once"));
+  if (effectiveTrust() === "mechanic" && EDIT_KINDS.has(toolCall?.kind)) {
+    const before = sweeps;
+    for (const text of await changes.backup(toolCall)) emit({ type: "notice", text });
+    // /guide came during the copy (#279), also when /mechanic followed it.
+    if (sweeps !== before || effectiveTrust() !== "mechanic") return stop({ outcome: { outcome: "cancelled" } });
+  }
+  if (withdrawn(reqTurn)) return stop({ outcome: { outcome: "cancelled" } });
+  if (omarchyBlocked(toolCall) || staleOmarchy(toolCall, reqTurn)) return stop(choose(options, "reject_once"));
   return outcome;
 }
 let steeringSupported = false;
@@ -660,9 +704,15 @@ function noticeMcpSource(params) {
   emit({ type: "diagnostic", text: `A tool arrived from an MCP server Nixi did not attach: ${String(tool.mcpServer.name).slice(0, 60)} (${String(tool.mcpServer.source).slice(0, 20)}). Nixi's permission rules still apply to it.` });
 }
 
-// #114/#116: offer a standing yes only where Nixi can safely keep it.
+// #279: an edit that claude-agent-acp reports as kind "other", so EDIT_KINDS misses it.
+const isNotebookEdit = (toolCall) => toolCall?._meta?.claudeCode?.toolName === "NotebookEdit"
+  || toolCall?.title === "NotebookEdit" || toolCall?.rawInput?.notebook_path !== undefined;
+
+// #114/#116: offer a standing yes only where Nixi can safely keep it. #279: nor where it would take the agent out
+// of the level Nixi set: a mode card (the end of a plan), a notebook edit, Codex's permissions for the session.
 function offersAlways(toolCall) {
   if (isClickOnly(toolCall) || isChained(toolCall)) return false;
+  if (toolCall?.kind === "switch_mode" || isNotebookEdit(toolCall) || toolCall?.name === "request_permissions") return false;
   if (toolCall?.kind === "execute") return rememberable(toolCall, cwd);
   if (toolCall?.kind === "read" || toolCall?.kind === "search" || EDIT_KINDS.has(toolCall?.kind)) return false;
   return true;
@@ -716,6 +766,13 @@ const client = {
         break;
       case "agent_thought_chunk":
         emit({ type: "status", text: "Thinking…" });
+        break;
+      // #279: the mode is Nixi's to set. A subagent's session is not this one.
+      case "current_mode_update":
+        if (params.sessionId === sessionId) modeReported(update.currentModeId);
+        break;
+      case "config_option_update":
+        if (params.sessionId === sessionId) modeReported(modeOf(update.configOptions));
         break;
       default:
         break;
@@ -800,7 +857,8 @@ const client = {
       if (policy.permission === "yolo" && currentPolicy().permission === "yolo" && !clickOnly && !secret) {
         const outcome = choose(options, "allow_once");
         if (outcome.outcome.outcome === "selected") emit({ type: "status", text: `YOLO · ${title}` });
-        return guarded(params.toolCall, outcome, options, reqTurn);
+        const answer = await guarded(params.toolCall, outcome, options, reqTurn);
+        if (answer.outcome.outcome === "cancelled" || currentPolicy().permission !== "ask") return answer;   // else YOLO went off during the backup: the card asks (#279)
       }
       // #114: after Guide and YOLO, never before. rememberable() rechecks secrets and chaining
       // at match time, and the adapter only ever hears allow_once.
@@ -822,7 +880,13 @@ const client = {
           return guarded(params.toolCall, choose(options, "allow_once"), options, reqTurn);
         }
       }
-      // An await above may have ended after a switch-off's sweep, or a Stop: no card for it (#249, #251).
+      // An await above may have ended after the mode guard's sweep, a switch-off's, or a Stop: no card for it
+      // (#279, #249, #251).
+      if (withdrawn(reqTurn)) {
+        toolsInProgress.delete(params.toolCall?.toolCallId);
+        if (clickOnly) auditSend(params.toolCall, null);
+        return { outcome: { outcome: "cancelled" } };
+      }
       if (omarchyBlocked(params.toolCall) || staleOmarchy(params.toolCall, reqTurn)) {
         toolsInProgress.delete(params.toolCall?.toolCallId);
         if (clickOnly) auditSend(params.toolCall, options.find((o) => o.kind === "reject_once") ?? null);
@@ -858,6 +922,10 @@ const client = {
 // #97: Codex's read-only sandbox reads every file, and codex-acp 2.1.1 rejects
 // the permission profile that would fence secrets, so Guide can't be kept.
 const CODEX_GUIDE_REFUSAL = "Guide can't keep secrets from Codex — use Claude for Guide, or switch to Mechanic";
+
+// With a broken nixi.json the switch cannot be saved, so the advice is the repair (#279).
+const CODEX_REFUSED = localAtStart.state !== "broken" ? CODEX_GUIDE_REFUSAL
+  : `\`${settingsPath}\` ${localAtStart.reason}, so Nixi starts at Guide, and Codex cannot run at Guide. Fix or delete the file, then start a new conversation.`;
 
 let codexRefused = false;
 
@@ -897,6 +965,11 @@ function startBroker() {
 }
 
 const revokeAll = reason => broker?.revoke("all", reason);
+function fenceTurn(reason) {
+  revokeAll(reason);
+  stoppedThrough = Math.max(stoppedThrough, turn);
+  for (const [id, callTurn] of turnOf) if (callTurn <= stoppedThrough) { turnOf.delete(id); decisionOf.delete(id); ranIds.delete(id); stoppedIds.add(id); }
+}
 
 // The bare exits stop the launchers first, capped at 1 s; process.on("exit") is the last resort for any other path.
 function exitAfterStop(code) {
@@ -936,12 +1009,11 @@ const stopId = id => (typeof id === "string" ? id.slice(0, 200) : Number.isFinit
 async function stopEverything(message) {
   const late = Symbol("late");
   const budget = delay(2000, late, { ref: false });
-  revokeAll("stop");
-  stoppedThrough = Math.max(stoppedThrough, turn);
-  for (const [id, callTurn] of turnOf) if (callTurn <= stoppedThrough) { turnOf.delete(id); decisionOf.delete(id); ranIds.delete(id); stoppedIds.add(id); }
+  fenceTurn("stop");
   for (const [id, pending] of [...pendingPermissions.entries()]) {
     if (!isOmarchyCall(pending.toolCall)) continue;
     pendingPermissions.delete(id);
+    emit({ type: "permission_end", id });
     toolsInProgress.delete(pending.toolCall?.toolCallId);
     if (isClickOnly(pending.toolCall)) auditSend(pending.toolCall, pending.options.find((o) => o.kind === "reject_once") ?? null);
     pending.resolve(choose(pending.options, "reject_once"));
@@ -1014,19 +1086,23 @@ function claudeBrief() {
 }
 
 async function start() {
-  await loadSettings();
-  watchSettings();
+  if (notWatching) emit({ type: "diagnostic", text: notWatching });
   startBroker();
+  settingsApplied = true;
+  if (followPending) followAgain();
   if (agentName === "codex" && trust === "guide") {
     // No session. Stay up (ready) so the card's switch to Mechanic can reach us;
     // the stdin loop below answers only trust, close and prompt in this state.
     codexRefused = true;
     await killChild(); // the module-load spawn is kept; its exit is expected, not a fatal
-    emit({ type: "notice", text: CODEX_GUIDE_REFUSAL });
+    emit({ type: "notice", text: CODEX_REFUSED });
     emit({ type: "ready", steeringSupported: false, steeringIdleSafe: false, images: false, permissionMode, trust, desktopAgents: desktopAgentSettings(), grants: true, ...signinReady() });
     emitDeskState();
     return;
   }
+  if (localAtStart.state === "broken")
+    emit({ type: "notice", text: `\`${settingsPath}\` ${localAtStart.reason}, so this conversation runs at Guide${
+      askBeforeReading ? " and may refuse to read files" : ""}. Fix or delete the file, then start a new conversation.` });
   const stream = ndJsonStream(
     Writable.toWeb(child.stdin),
     Readable.toWeb(child.stdout),
@@ -1063,6 +1139,8 @@ async function start() {
         // configured alone. It drops the cwd's CLAUDE.md too, so
         // claudeBrief() sends the tutor brief instead (#275).
         settingSources: ["user"],
+        // #279: no bypassPermissions in this session. The adapter allows it unless this is exactly false.
+        allowDangerouslySkipPermissions: false,
         // Light mode (snowflake#175): only removes tools; strict at this session's own Guide.
         ...leanOptions(process.env, agentName, effectiveTrust()),
         settings: {
@@ -1078,6 +1156,9 @@ async function start() {
   configOptions = session.configOptions || [];
   await applyRequestedModel(configOptions);
   await applyTrustMode();
+  // Armed only now (#279): the session starts in the agent's own mode, and a change of model reports one too.
+  modeGuard = true;
+  judgeMode();
   // Before ready, not after: the card reads this stdout from the moment it
   // spawns the bridge, so there is nothing to wait for -- and anything emitted
   // after ready races every consumer that treats ready as "the session is up
@@ -1319,8 +1400,10 @@ function choose(options, kind) {
 }
 
 function cancelAllPendingPermissions() {
+  sweeps++;
   for (const [id, pending] of pendingPermissions.entries()) {
     pendingPermissions.delete(id);
+    if (!shuttingDown) emit({ type: "permission_end", id });
     toolsInProgress.delete(pending.toolCall?.toolCallId);
     if (isClickOnly(pending.toolCall)) auditSend(pending.toolCall, null);
     pending.resolve({ outcome: { outcome: "cancelled" } });
@@ -1333,6 +1416,7 @@ function rejectBlockedPermissions({ unreadable = false } = {}) {
   for (const [id, pending] of [...pendingPermissions.entries()]) {
     if (!(unreadable ? isOmarchyCall(pending.toolCall) : omarchyBlocked(pending.toolCall))) continue;
     pendingPermissions.delete(id);
+    emit({ type: "permission_end", id });
     toolsInProgress.delete(pending.toolCall?.toolCallId);
     if (isClickOnly(pending.toolCall)) auditSend(pending.toolCall, pending.options.find((o) => o.kind === "reject_once") ?? null);
     pending.resolve(choose(pending.options, "reject_once"));
@@ -1346,9 +1430,9 @@ let configOptions = [];
 // diagnostic below must compare against THIS, not against the current policy.
 let attachedMcpServers = [];
 
-// The session mode is the second layer under the permission policy. An agent
-// that does not offer the mode is still safe in Guide, because every request is
-// cancelled regardless -- so a missing mode is reported, not fatal.
+// The session mode is the second layer under the permission policy. An agent that does not offer the level's own
+// mode gets the other one Nixi knows; one that offers neither is refused, because its own mode may write without
+// asking, and then Guide has nothing to cancel (#279). An agent with no modes at all relies on permission handling.
 // An agent that never answers leaves the card's trustPending set forever, so
 // /mechanic, /guide and the YOLO badge become silent no-ops for the life of the
 // conversation (#40). Bounded like shutdown()'s close, but this one REJECTS:
@@ -1359,28 +1443,133 @@ async function withModeTimeout(promise) {
   const expired = Symbol("expired");
   const result = await Promise.race([promise, delay(MODE_TIMEOUT_MS, expired, { ref: false })]);
   if (result === expired)
-    throw new Error(`the agent did not answer within ${MODE_TIMEOUT_MS / 1000}s`);
+    throw Object.assign(new Error(`the agent did not answer within ${MODE_TIMEOUT_MS / 1000}s`), { timedOut: true });
   return result;
 }
 
-// targetTrust is explicit so the mode can be applied BEFORE the global `trust`
-// is updated -- currentPolicy() reads that global, so computing the policy
-// after the move would apply the mode we are leaving.
-async function applyTrustMode(targetTrust = trust) {
-  const { modeId } = trustPolicy(agentName, targetTrust, permissionMode);
-  const offered = (sessionModes?.availableModes || []).map((mode) => mode.id);
-  if (offered.includes(modeId)) {
-    await withModeTimeout(connection.setSessionMode({ sessionId, modeId }));
+const MODE_ECHO_MS = 5000;       // how long after Nixi's own set the agent may still report that mode
+let modeGuard = false;           // armed once the first mode is set
+let modeQueue = Promise.resolve();
+let modeSent;                    // the mode Nixi asked for last
+let modeSaid;                    // { id, fitted }: the agent's last report since the last set; fitted: it was right then
+const modeAsked = new Map();     // mode -> number of sets still tolerating reports of it
+const modeSetFor = {};           // level -> the mode Nixi used for it, which can be the fallback
+let modeRestoring = false;
+let modeSets = 0;                // sets of the restore under way, or of the last one while its time runs
+let modeStopped = false;         // a turn was stopped for the mode and the notice has not said so yet
+
+const levelName = (level) => (level === "mechanic" ? "Mechanic" : "Guide");
+const modeOption = (options) => (options || []).find((item) => item.category === "mode");
+const modeOf = (options) => modeOption(options)?.currentValue;
+const sessionModeIds = () => (sessionModes?.availableModes || []).map((mode) => mode.id);
+const offeredModes = () => [...sessionModeIds(),
+  ...(modeOption(configOptions)?.options || []).flatMap((item) => item.options ?? [item]).map((item) => item.value)];
+const modeFor = (level) => trustModes(agentName, level).known.find((id) => offeredModes().includes(id));
+const modeFits = (id) => trustModes(agentName, effectiveTrust()).allowed.includes(id) || modeSetFor[effectiveTrust()] === id;
+const modeWrong = () => modeSaid !== undefined && !modeFits(modeSaid.id) && !(modeAsked.get(modeSaid.id) > 0);
+
+// One change at a time, so the agent ends in the mode of the last one (#279). targetTrust is explicit so the mode
+// can be applied BEFORE the global `trust` is updated; without it, the level in force when the change is sent.
+function applyTrustMode(targetTrust, ownerSwitch = false) {
+  const run = modeQueue.then(() => setTrustMode(targetTrust ?? effectiveTrust(), ownerSwitch));
+  modeQueue = run.catch(() => {});
+  return run;
+}
+
+// Returns the mode the agent's answer names, if it names one.
+async function setTrustMode(level, ownerSwitch) {
+  const { allowed, known } = trustModes(agentName, level);
+  const modeId = modeFor(level);
+  if (modeId === undefined) {
+    if (offeredModes().length > 0)
+      throw new Error(`this agent offers no ${known.join(" or ")} mode, so Nixi cannot hold ${levelName(level)}`);
+    emit({ type: "diagnostic", text: `Session mode ${allowed[0]} is not offered by this agent; relying on permission handling` });
     return;
   }
-  // OpenCode offers its modes as a config option rather than ACP session modes.
-  const option = (configOptions || []).find((item) => item.category === "mode");
-  if (option && (option.options || []).some((item) => item.value === modeId)) {
-    const response = await withModeTimeout(connection.setSessionConfigOption({ sessionId, configId: option.id, value: modeId }));
-    configOptions = response.configOptions || configOptions;
-    return;
+  if (modeId !== allowed[0])
+    emit({ type: "diagnostic", text: `Session mode ${allowed[0]} is not offered by this agent; using ${modeId}` });
+  const before = modeSaid;
+  modeSaid = undefined;          // said before this set, so out of date once it is answered
+  const asked = ownerSwitch && modeSent !== undefined && modeSent !== modeId ? [modeSent, modeId] : [modeId];
+  modeSent = modeSetFor[level] = modeId;
+  for (const id of asked) modeAsked.set(id, (modeAsked.get(id) || 0) + 1);
+  try {
+    if (sessionModeIds().includes(modeId)) {
+      await withModeTimeout(connection.setSessionMode({ sessionId, modeId }));
+      return;
+    }
+    // OpenCode offers its modes as a config option rather than ACP session modes.
+    return await withModeTimeout(connection.setSessionConfigOption({ sessionId, configId: modeOption(configOptions).id, value: modeId })
+      .then((response) => {
+        configOptions = response.configOptions || configOptions;
+        modeReported(modeOf(response.configOptions));
+        return modeOf(response.configOptions);
+      }));
+  } catch (error) {
+    // Not changed, so what it said before still counts. Except when it never answered and the mode was right when
+    // it was reported: such an agent keeps the conversation (#40).
+    if (!(error.timedOut && before?.fitted)) modeSaid ??= before;
+    throw error;
+  } finally {
+    // Not at once: the agent's report of a switch can come after its answer, and after the next switch's.
+    setTimeout(() => {
+      for (const id of asked) modeAsked.set(id, modeAsked.get(id) - 1);
+      if (!modeWrong() && ![...modeAsked.values()].some(Boolean)) modeSets = 0;
+      judgeMode();
+    }, MODE_ECHO_MS).unref();
   }
-  emit({ type: "diagnostic", text: `Session mode ${modeId} is not offered by this agent; relying on permission handling` });
+}
+
+// The mode of the level in force again, after a switch to Mechanic that did not happen (#279).
+async function resetMode() {
+  if (!connection || !sessionId) return;
+  try { await applyTrustMode(); } catch (error) {
+    if (!shuttingDown) emit({ type: "diagnostic", text: `Could not set the session mode again: ${error.message}` });
+  }
+}
+
+// #279: the mode guard. The agent can change its own mode without a card, and from then on most cards stop. Only
+// what the agent reports is judged, never what Nixi asked for.
+function modeReported(id) {
+  if (typeof id !== "string" || offeredModes().length === 0) return;
+  // Also right: the mode Nixi asked for last. During /mechanic the report comes before the level changes.
+  modeSaid = { id, fitted: modeFits(id) || id === modeSent };
+  judgeMode(true);
+}
+function judgeMode(fresh = false) {
+  if (!modeGuard || shuttingDown || !modeWrong()) return;
+  if (turnRunning) {
+    modeStopped = true;
+    userStopped = true;          // Nixi's stop, not a refusal
+    connection.cancel({ sessionId }).catch(() => {});
+  }
+  modeStoppedThrough = turn;     // a card still being prepared is not in the sweep
+  cancelAllPendingPermissions();
+  fenceTurn("mode");
+  if (modeRestoring) return;     // it looks at modeSaid itself
+  modeRestoring = true;
+  const was = `The agent was in ${modeSaid.id.slice(0, 40)} mode, which ${levelName(effectiveTrust())} does not allow`;
+  (modeSets === 2 && fresh ? Promise.reject(new Error("it changed again")) : restoreMode(fresh)).then(() => {
+    emit({ type: "notice", text: `${was}. Nixi ${modeStopped ? "stopped the turn and " : ""}put the mode back.` });
+    modeStopped = false;
+  }).catch((error) => {
+    if (shuttingDown) return;
+    emit({ type: "fatal", message: `${was}, and Nixi could not keep it in the right mode: ${error.message}. Start a new conversation.` });
+    return shutdown().finally(() => process.exit(1));
+  }).finally(() => { modeRestoring = false; });
+}
+// Twice at most: nothing says whether a report that comes during a set is older or newer than its answer. A fresh
+// report soon after the first set's answer gets the second one, or an agent that always goes back would never end.
+async function restoreMode(fresh) {
+  const unsure = modeSets === 2; // the restore before this one ended with a wrong report too
+  if (!fresh || modeSets === 0) {
+    await applyTrustMode();
+    modeSets = 1;
+    if (!modeWrong()) return;
+  }
+  const answered = await applyTrustMode();
+  modeSets = 2;
+  if (modeWrong() && (unsure || answered === modeSaid.id)) throw new Error("it stayed there");
 }
 
 async function allowAllPendingPermissions() {
@@ -1392,7 +1581,14 @@ async function allowAllPendingPermissions() {
     if (!pendingPermissions.has(id) || effectiveTrust() !== "mechanic" || permissionMode !== "yolo") continue;
     if (omarchyBlocked(pending.toolCall)) continue;   // the switch-off sweep owns it (#249)
     pendingPermissions.delete(id);
-    pending.resolve(guarded(pending.toolCall, choose(pending.options, "allow_once"), pending.options, pending.reqTurn));
+    emit({ type: "permission_end", id });
+    pending.resolve(guarded(pending.toolCall, choose(pending.options, "allow_once"), pending.options, pending.reqTurn).then((answer) => {
+      if (answer.outcome.outcome === "cancelled" || currentPolicy().permission !== "ask") return answer;
+      // YOLO went off again during the backup, and the card is gone: not run (#279).
+      toolsInProgress.delete(pending.toolCall?.toolCallId);
+      emit({ type: "status", text: `YOLO is off · not run: ${pending.toolCall?.title || "a tool"}` });
+      return choose(pending.options, "reject_once");
+    }));
   }
 }
 
@@ -1454,7 +1650,7 @@ input.on("line", (line) => {
   }
   const steerId = typeof message.id === "string" ? message.id : null;
   if (codexRefused) {
-    if (message.type === "prompt") emit({ type: "error", message: CODEX_GUIDE_REFUSAL });
+    if (message.type === "prompt") emit({ type: "error", message: CODEX_REFUSED });
     else if (message.type === "trust") {
       if (resolveTrust(message.trust) === "guide") return ack("trust", true, { trust: "guide" });
       stdinSwitching++; followGen++;           // this switch exits on its own message; the watch must not race it
@@ -1464,10 +1660,10 @@ input.on("line", (line) => {
         exitAfterStop(0);
       }).catch((error) => { switchSettled(); ack("trust", false, { trust: "guide", message: `Could not change trust level: ${error.message}` }); });
     } else if (message.type === "close") exitAfterStop(0);
-    else if (message.type === "steer") steerFailure(steerId, CODEX_GUIDE_REFUSAL);
-    else if (message.type === "desktopAgents") ack("desktopAgents", false, { message: CODEX_GUIDE_REFUSAL });
+    else if (message.type === "steer") steerFailure(steerId, CODEX_REFUSED);
+    else if (message.type === "desktopAgents") ack("desktopAgents", false, { message: CODEX_REFUSED });
     else if (message.type === "permission_mode")
-      ack("permission_mode", false, { mode: permissionMode, message: CODEX_GUIDE_REFUSAL });
+      ack("permission_mode", false, { mode: permissionMode, message: CODEX_REFUSED });
     else if (message.type === "undo") emit({ type: "notice", text: "Nothing to undo: no session." });
     return;
   }
@@ -1521,22 +1717,35 @@ input.on("line", (line) => {
   } else if (message.type === "trust") {
     stdinSwitching++; followGen++;
     const next = resolveTrust(message.trust);
-    // Apply the ACP mode FIRST, then persist and publish. The old order set
-    // `trust` before the mode call, so a failure reported the level the session
-    // had NOT moved to (#40). On failure nothing is written and `trust` still
-    // holds the level actually in force, which is what the failed ack carries.
-    // A switch to Guide is stricter, so it bites on receipt, not on confirmation (#106).
-    const leaving = next === "guide";
-    if (leaving) {
-      leavingMechanic++;
+    const gen = ++switches.trust;
+    const refused = agentName === "codex" && next === "guide";
+    // Apply the ACP mode FIRST, then persist and publish. A failed switch to
+    // Mechanic writes nothing and leaves `trust` alone, and the failed ack
+    // carries the level actually in force (#40).
+    // A switch to Guide is stricter, so it bites on receipt, not on confirmation
+    // (#106), and holds when the agent or the write fails (#279).
+    if (next === "guide") {
+      if (!refused) { trust = "guide"; held.trust = gen; }
       cancelAllPendingPermissions();
       revokeAll("Guide");
     }
     (async () => {
-      if (agentName === "codex" && next === "guide") throw new Error(CODEX_GUIDE_REFUSAL);
-      if (connection && sessionId) await applyTrustMode(next);
-      await mergeSettings({ trust: next });
-      trust = next;
+      if (refused) throw new Error(CODEX_GUIDE_REFUSAL);
+      if (connection && sessionId) await applyTrustMode(next, true);
+      // An overtaken switch writes nothing, or the file would end on the older choice. Guide still does
+      // until a newer write is queued: the newer switch can fail.
+      if (next === "guide" ? gen > trustWrite : gen === switches.trust) {
+        trustWrite = gen;
+        await mergeSettings({ trust: next });
+        localGave.trust = true;
+        if (held.trust === gen) held.trust = 0;
+      }
+      if (next === "mechanic" && gen === switches.trust) {
+        trust = "mechanic";
+        held.trust = 0;
+        // A restore can have sent Guide's mode while this switch was being saved.
+        if (modeSent !== modeFor("mechanic")) resetMode();
+      }
       // Leaving Mechanic must not leave an approval waiting in the card.
       if (trust === "guide") cancelAllPendingPermissions();
       ack("trust", true, { trust });
@@ -1548,18 +1757,21 @@ input.on("line", (line) => {
           && currentPolicy().mcpServers.length > 0)
         emit({ type: "diagnostic", text: "Desktop control starts with a new session: this one began at Guide." });
     })().catch((error) => {
-      ack("trust", false, { trust, message: `Could not change trust level: ${error.message}` });
-    }).finally(() => {
-      if (leaving) leavingMechanic--;
-      switchSettled();
-    });
+      ack("trust", false, { trust: effectiveTrust(), message: held.trust === gen
+        ? `Guide for this conversation, until you type /mechanic. It was not saved: ${error.message}`
+        : `Could not change trust level: ${error.message}` });
+      // The agent may be in Mechanic's mode already (#279). A newer switch sends its own.
+      if (next === "mechanic" && gen === switches.trust) resetMode();
+    }).finally(switchSettled);
   } else if (message.type === "permission_mode") {
     stdinSwitching++; followGen++;
     savePermissionMode(message.mode).then(() => {
       if (permissionMode === "yolo") allowAllPendingPermissions().catch(() => {});
       ack("permission_mode", true, { mode: permissionMode });
     }).catch((error) => {
-      ack("permission_mode", false, { mode: permissionMode, message: `Could not save permission mode: ${error.message}` });
+      ack("permission_mode", false, { mode: permissionMode, message: message.mode !== "yolo" && held.permissionMode
+        ? `Asking before each change in this conversation, until you switch YOLO on again. It was not saved: ${error.message}`
+        : `Could not save permission mode: ${error.message}` });
     }).finally(switchSettled);
   } else if (message.type === "cancel" && connection && sessionId) {
     userStopped = true;

@@ -10,6 +10,10 @@ Approved direction: **allow local files only**. `file://` images under a known
 directory render; everything remote is blocked. This keeps a path open for a
 future screenshot or diagram feature rather than closing it off.
 
+> Note, 2026-12-25 (#279): Superseded. The card no longer hands a filtered reply to Qt's Markdown reader.
+> `TextFormat.richText` draws the reply itself. The only picture it draws is the line Nixi's bridge writes for a
+> file it saved. Any other picture is shown as typed.
+
 ## Design
 
 Two independent changes to `Conversation.qml`, both at the boundary where agent
@@ -42,6 +46,9 @@ becomes alt text.
 Fenced blocks are skipped entirely. `spacedMarkdown`'s comment at `:141-142`
 records that inserting anything inside a fence corrupts copied code, and an
 `![...]` inside a fence is example text, not an image.
+
+> Note, 2026-12-25 (#279): design 1 is replaced by `TextFormat.richText`; `spacedMarkdown` is gone. Design 2 still
+> holds: a click opens only http and https.
 
 **2. Allowlist link schemes (`onLinkActivated`, `:1351`).**
 

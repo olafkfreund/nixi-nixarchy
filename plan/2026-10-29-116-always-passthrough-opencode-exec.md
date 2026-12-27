@@ -19,6 +19,9 @@ reviewers:
   - kinds other than `execute`, `read`, `search` and `EDIT_KINDS` (fetch, think,
     other/MCP, none).
 
+  > Note, 2026-12-25 (#279): Three more are left out: a card that changes the agent's mode, a notebook edit, and
+  > Codex's request for permissions for the session.
+
   The herdr and chained filters stay for every kind. **Hide**, never "show and answer
   once".
 - OpenCode `edit` denies are generated from `EXEC_WRITE_PATHS` by the same transform
@@ -36,6 +39,9 @@ reviewers:
    - else, for `kind === "execute"`: `rememberable(toolCall, cwd)`;
    - else false for `read`, `search` or `EDIT_KINDS`;
    - else true.
+
+   > Note, 2026-12-25 (#279): `offersAlways` now first returns false for a card that changes the agent's mode, a
+   > notebook edit, and Codex's request for permissions for the session.
 
    Give it a one-line comment citing #114 and #116.
    Verify: `cd bridge && node --test` (all green; existing #114 tests unchanged).

@@ -994,12 +994,13 @@ def test_card_grows_with_content():
 
 def test_yolo_keeps_click_confirm_cards():
     """#95: the bridge keeps a herdr write pending when YOLO is switched on, so the
-    card must keep it too. CI does not run QML, so this reads the source."""
+    card must keep it too, and a secret path (#279). It drops only what permission_end names. CI does not run QML, so this reads the source."""
     card = card_source()
     assert "event.options, event.confirm)" in card, "the permission event's confirm is dropped"
-    yolo = card[card.index('if (permissionMode === "yolo")'):][:80]
-    assert "clearUnconfirmedPermissions()" in yolo, "switching to YOLO clears every card again"
-    assert 'r.confirm === "click"' in card, "the click-confirm cards are no longer kept"
+    ack = card[card.index('of === "permission_mode"'):][:400]
+    assert "clear" not in ack.lower(), "switching to YOLO clears cards the bridge still waits for"
+    ended = card[card.index('event.type === "permission_end"'):][:120]
+    assert "dismissPermission(" in ended, "a request the bridge answered keeps its card"
     print("  ok  YOLO keeps cards that need a click")
 
 

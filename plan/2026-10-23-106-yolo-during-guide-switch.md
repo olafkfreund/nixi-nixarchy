@@ -15,6 +15,10 @@ spec: spec/2026-10-23-106-yolo-during-guide-switch.md
   - set synchronously when a `trust` message asking for Guide arrives;
   - cleared in a `finally` when that switch settles (success or failure).
   - `const effectiveTrust = () => (leavingMechanic ? "guide" : trust);`
+
+  > Note, 2026-12-25 (#279): superseded. The flag is replaced by a hold that does not end when the switch fails;
+  > see the note in the spec.
+
 - **On receiving a switch to Guide:** set the flag, then `cancelAllPendingPermissions()` at once.
   An `allow` sent later for such a card finds no pending entry and is ignored (`answerPermission`
   already returns early).
@@ -26,8 +30,16 @@ spec: spec/2026-10-23-106-yolo-during-guide-switch.md
   second guard.
 - **#40 unchanged:** a failed switch writes nothing and acks the level in force. Cards cancelled at
   receipt stay cancelled; the agent re-asks if it still needs the tool.
+
+  > Note, 2026-12-25 (#279): superseded. A failed switch to Guide still changes no file, but the conversation
+  > stays at Guide and the ack says so.
+
 - **The switch to Mechanic is unchanged:** it takes effect only once confirmed.
 - **Out of scope:** the relative order of two trust switches in flight (pre-existing).
+
+  > Note, 2026-12-25 (#279): now handled. Mode changes run one after the other, and an older switch never loosens
+  > what a newer one set.
+
 - **Branch:** `fix/106-yolo-during-guide-switch` from `master`. Worktree:
   `/mnt/code/Source-home/GitHub/nixi-nixarchy-106` (`bridge/node_modules` is a symlink to the main
   checkout).

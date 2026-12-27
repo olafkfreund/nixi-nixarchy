@@ -75,6 +75,11 @@ can be followed without opening the intent or the spec.
   - It opens each file `O_RDONLY|O_NONBLOCK`, `fstat`s the descriptor (it must be a regular file), and reads at most
     64 KiB + 1 bytes.
   - A missing file, or invalid JSON, counts as `{}`, as in the bridge.
+
+    > Note, 2026-12-25 (#279): Changed for the local `nixi.json`. A file that is not a JSON object, or a link to a
+    > missing file, now turns the gate off, because the bridge starts at Guide there. A missing local file, and
+    > bad JSON in the shared file, still count as `{}`.
+
   - A FIFO, a device, any other non-regular target, an overflow or a read error turns the gate **off**. Dropping such
     a file could widen the gate.
   - `nixi_safeio` is used only for the state file and its lock.

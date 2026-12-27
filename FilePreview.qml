@@ -114,6 +114,7 @@ Item {
     spacing: Style.space(8)
     visible: conversation.filePreviewThumbnail === "" && conversation.filePreviewText === ""
     Text {
+      textFormat: Text.PlainText
       anchors.horizontalCenter: parent.horizontalCenter
       text: "󰈙"
       color: Qt.rgba(conversation.foreground.r, conversation.foreground.g, conversation.foreground.b, 0.38)
@@ -121,6 +122,7 @@ Item {
       font.pixelSize: Style.space(54)
     }
     Text {
+      textFormat: Text.PlainText
       width: parent.width
       text: conversation.filePreviewName
       color: conversation.foreground

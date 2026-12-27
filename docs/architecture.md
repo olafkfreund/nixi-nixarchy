@@ -56,7 +56,7 @@ Omarchy Shell
 
 The durable mode is `permission` or `yolo`, stored in
 `~/.config/omarchy/nixi.json`. Missing, malformed, or unknown values resolve to
-`permission`.
+`permission`. "Reading `nixi.json`" below says what a damaged file does.
 
 - Ask mode queues every ACP permission request and requires an explicit button
   or `Y` / `N` response.
@@ -66,13 +66,17 @@ The durable mode is `permission` or `yolo`, stored in
 - Switching to YOLO resolves already queued permissions through the same ACP
   option-selection rule.
 - A switch to a stricter trust level (Guide) takes effect when the bridge
-  receives it: pending permissions are cancelled at once and YOLO is refused,
-  even if the agent's mode call then fails. Undo and `LEARNED.md` writes are
+  receives it: pending permissions are cancelled at once and YOLO is refused.
+  If the agent refuses the mode or the switch cannot be saved, Guide still holds
+  for the conversation until a later switch by the owner is saved, and the
+  failed `ack` carries Guide (#279). If the agent had reported a mode that Guide
+  does not allow, the mode guard then ends the conversation. Switching YOLO off works the same way. An
+  older switch that is answered late never loosens what a newer one set. Undo and `LEARNED.md` writes are
   refused from that moment too, and the card drops its pending cards when it
   sends the switch. A switch to a more permissive level (Mechanic) takes effect
   only once the agent confirms it.
-- The UI does not commit or clear its permission queue until the bridge has
-  persisted the requested mode and acknowledged it. A failed write retains
+- The UI does not commit YOLO or clear its permission queue for it until the
+  bridge has persisted YOLO and acknowledged it. A failed write retains
   Ask mode and the visible request.
 - Tool input, query parameters, credentials, and permission payloads are not
   written to the settings file.
@@ -90,6 +94,10 @@ The durable mode is `permission` or `yolo`, stored in
   it would also approve whatever is chained after it. The `permission` event
   carries `summary`, the tool's own plain description when it has one, and
   the detail shows that description once.
+- `allow_always` is also never offered where it would take the agent out of the
+  level Nixi set (#279): on a card that changes the agent's mode, such as the end
+  of a plan, on a notebook edit, and on Codex's request for permissions for the
+  session.
 - Remembered approvals (#114): the bridge, not the adapter, keeps an "always".
   Picking `allow_always` on a rememberable request (`kind: "execute"`, not
   chained, not a herdr write, no secret substring) records `agent` + `cwd` + the
@@ -122,10 +130,24 @@ The durable mode is `permission` or `yolo`, stored in
   voice companion may *read* herdr locally (`agent list`, `agent read`). It never
   writes to a session; every send goes through the bridge and its card.
 - Detection is deliberately a fail-safe, not a parser: any Bash command that
-  mentions `herdr` or `HERDR_SOCKET` (also with quotes and backslashes removed)
-  counts, and Claude's own `Bash(*herdr*)` / `Bash(*HERDR_SOCKET*)` ask rules
+  mentions `herdr` or `HERDR_SOCKET`, in any of the readings below, counts, and Claude's own `Bash(*herdr*)` / `Bash(*HERDR_SOCKET*)` ask rules
   beat a user's standing allow rules, so a herdr write always reaches the bridge.
   Cancelled and denied sends are audited too, as `decision: "cancelled"` / `"deny"`.
+- The command rules in `bridge/send-policy.js` (herdr, WhatsApp, `gog`, flux,
+  phone, Omarchy's agent tools and Nixi's settings files) read a command through
+  one shared list, `spellings()`: the text with quotes and backslashes removed,
+  and with `${…}` either dropped or replaced by its default word (#279).
+  **This is not a shell parser, and it cannot be complete.** It misses, in
+  general terms:
+  - names put together by the shell when it runs the command: from variables,
+    from the output of another command, from brace lists or from escape codes;
+  - several kinds of `${…}` at once, or one inside another;
+  - quoting that is too deeply nested to follow;
+  - names that are not in the command at all: an alias, a wrapper or a script.
+
+  Such a command gets the ordinary card at Mechanic, and in YOLO it runs without
+  one. Guide cancels every request, whatever the command says. Claude's own ask
+  rules match before the bridge sees a command, and have limits of their own.
 - Known limits: `$H agent prompt` with `H` set earlier has no "herdr" text and
   is not caught. In YOLO, a non-herdr command injected through a session
   summary still runs on its own. A send to a session whose own agent runs with
@@ -134,6 +156,34 @@ The durable mode is `permission` or `yolo`, stored in
   session (`--session` is not supported).
 
 ## Message and scrolling invariants
+
+A reply is untrusted text. `TextFormat.richText` reads its Markdown and writes
+Qt rich text itself: every tag is a constant, and everything the agent wrote is
+escaped (#279). Do not give a reply, or any other text from outside, to Qt's
+Markdown or HTML reader as it is, because both load what the text points at
+without a click.
+
+- **Drawn:** headings, lists, tables, quotes, rules, code, bold, italic, strike,
+  links, `<br>` and `<kbd>`.
+- **Shown as typed:** all other HTML, footnotes, reference links, indented code,
+  task boxes and less common entity names. Underlined headings are not drawn as
+  headings; a line of dashes under one is a rule.
+- **Pictures:** only the line that `bridge/media.js` writes for a file it saved
+  in the media directory. The two must change together. Any other picture is
+  shown as typed. An SVG from the agent is never saved, because Qt reads any
+  local path an SVG names; the only SVG is the chart the bridge draws itself,
+  saved under its own `chart-<hash>.svg` name. Every start of the bridge
+  deletes only old-form `<hash>.svg` files, so charts of other open
+  conversations survive.
+- **Links:** only http and https open, and only on a click. The label is the
+  agent's text and need not say where the link goes.
+- **Limits:** 8 levels of nested blocks (a quote counts as two), 8 of nested emphasis, 2000 table cells and 2048 characters in a link
+  target. What is larger is shown as text.
+
+All other text from outside is shown as plain text.
+`bridge/qml-plain-text.test.js` holds the list of what may show text that is not
+fixed and fails on anything else. `tools/reply-fetch-check.sh`, a flake check,
+draws hostile replies in real Qt and fails when one makes a request.
 
 ACP text is streamed as chunks. `bridge.js` forwards each chunk's `messageId`.
 `Conversation.qml` appends chunks with the same ID to the current assistant
@@ -184,6 +234,30 @@ an error, so a half-done hand edit never loses the other writer's keys. Two wind
 card's single event-loop turn between its re-read and its write, and two
 bridges writing within milliseconds. Each writer merges a fresh read, so only
 that writer's own key can be lost.
+
+**Reading `nixi.json`** (#279). `readLocalSettings` in `bridge/trust-policy.js`
+(and its synchronous twin) gives one of three answers. `bin/nixi-watch-attention`
+follows the same rules.
+
+- **Missing:** the shared file, `nixi-shared.json`, or the defaults apply.
+- **Usable:** a JSON object. Its keys win over the shared file.
+- **Broken:** something is there that cannot be used: it cannot be read, is not a
+  JSON object, is not a regular file, is over 64 KiB, or is a link to a missing
+  file. It never counts as missing.
+
+A conversation that starts with a broken file runs at Guide and asks before each
+change, whatever the shared file says. One notice gives the reason and the repair
+and never quotes the file. `askBeforeReading` is then on only when the text
+mentions that setting or could not be read. A file that breaks while a
+conversation runs changes nothing in its level, but Omarchy's agent tools count
+as off. A broken shared file counts as empty.
+
+When the local file stops setting `trust` or `permissionMode`, a conversation
+that got its level locally does not take a looser one from the shared file. It
+keeps its level and says so once. A level that came from the shared file keeps
+following it, and a stricter result always applies. New conversations read the
+files afresh. When the level changes outside the card, the bridge's `settings`
+event updates the badge and the waiting cards (`SettingsModel.js`).
 
 The font scale is owned by the `Ask.qml` manager, not by a conversation, so
 every overlay and pinned window shares one value and one writer persists it. Agent CLIs remain responsible for any data they
@@ -247,6 +321,22 @@ permission mode in `nixi.json`; anything else is Guide.
 - Guide: every ACP permission request the bridge receives is cancelled and never
   reaches the card. The agent is also put in its most restrictive mode, through
   ACP session modes or, for OpenCode, the `mode` config option.
+- **The agent's mode is Nixi's to set (#279).** Mode changes run one after the
+  other. After the first one, the bridge compares every mode the agent reports
+  with the level in force. A mode the level does not allow stops the turn,
+  withdraws the waiting cards, is put back and is explained in one notice. If it
+  cannot be put back, the conversation ends with a reason. Guide's mode is
+  allowed at every level. An agent that does not offer the level's own mode gets
+  the other one Nixi knows, and one that offers neither is refused. Claude's
+  bypass mode is switched off for the session.
+
+  The guard judges only modes the agent reports. It tolerates the requested mode
+  while the call runs and for 5 seconds after it succeeds, fails or times out.
+  When the owner switches levels, the same tolerance covers the mode Nixi last
+  sent. Permission requests still follow the level in force. When the tolerance
+  ends, the guard checks the last reported mode against that level. A change of
+  permissions without a change of mode is not seen. An agent that has no modes
+  relies on the permission requests alone.
 
   Read, Grep and Glob are the documented exception, in both trust levels. They
   are granted in the permissions object handed to Claude Code at `newSession`
@@ -341,7 +431,8 @@ permission mode in `nixi.json`; anything else is Guide.
 - `bridge/changes.js` (#90) backs up files before the agent edits them. For a
   permission request of kind `edit`, `delete` or `move` answered with an allow
   option at Mechanic, the bridge copies each `toolCall.locations[].path` and only
-  then answers, so the agent cannot skip the backup. Such requests never offer
+  then answers, so the agent cannot skip the backup. A switch to Guide during the
+  copy cancels the edit, and after YOLO off it is not allowed without a card. Such requests never offer
   "allow always". Copies and a `manifest.json` (with sha256 before and after) go
   in `${XDG_STATE_HOME:-~/.local/state}/nixi/changes/<turn>/`, mode 0700/0600,
   newest 20 turns kept. At the end of a turn that touched `~/.config/hypr/`, the

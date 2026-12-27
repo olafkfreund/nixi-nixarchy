@@ -106,6 +106,10 @@ The companion half (the Settings switch) is nixoarchy-snowflake's, under Post-me
     `$HOME/.config/omarchy/nixi.json` through `resolveDesktopAgents`. If `omarchy` is missing, it returns
     `isError` "Omarchy is switched off" and nothing runs. A missing or unreadable file fails closed. This is the
     guarantee behind every bridge check.
+
+    > Note, 2026-12-25 (#279): the file is now read by one parser that every reader of `nixi.json` shares. A file
+    > that is missing or cannot be used counts as off, as before.
+
   - **Running.**
     - `execFile` of `<path>/bin/omarchy-agent-computer` or `…-browser`, never a shell.
     - argv `[verb, ...positionals, ...options, "--json"]`.
@@ -182,6 +186,9 @@ The companion half (the Settings switch) is nixoarchy-snowflake's, under Post-me
 - **The shell side door.**
   - `isOmarchyAgent(toolCall)` matches `omarchy agent computer`, `omarchy agent browser`, `omarchy-agent-` and
     `omarchy_computer`. It works on `isWhatsapp`'s normalized forms, with runs of whitespace also collapsed.
+
+    > Note, 2026-12-25 (#279): all command rules now share one list of readings, `spellings()`.
+
   - `omarchyScreenVerb(toolCall)` is true when such a command has `--foreground` or the verb `borrow`, `show` or
     `hide`. Those commands are refused with `reject_once` and **no card** until A4, in ask and YOLO alike.
   - Every other Omarchy shell command joins `isClickOnly`: no YOLO auto-allow, no YOLO release, no "Always", and
@@ -210,6 +217,9 @@ The companion half (the Settings switch) is nixoarchy-snowflake's, under Post-me
   - Reading the file closes the 150 ms window before the file follow reads a hand edit (`bridge.js:150`), plan
     review F2.
   - A missing or unreadable file counts as off, so it fails closed.
+
+    > Note, 2026-12-25 (#279): the file is now read by one parser that every reader of `nixi.json` shares. A file
+    > that is missing or cannot be used counts as off, as before.
 
   **Narrowing applies on receipt** (round 2 F5). A `desktopAgents` message whose list drops a name narrows the
   in-memory list at once, before `mergeSettings` writes. Widening still waits for the write. If the write fails,

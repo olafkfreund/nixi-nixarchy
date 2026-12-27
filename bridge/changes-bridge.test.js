@@ -115,10 +115,116 @@ test("Guide cancels the edit: no backup, no change (i)", async () => {
   assert.deepEqual(seen.turns, []);
 });
 
+// The backup of a Hyprland file runs hyprctl first, which can take seconds.
+const slowly = (home) => writeFileSync(join(home, "bin", "hyprctl"), "#!/bin/sh\nsleep 1\n");
+const midBackup = (...messages) => async ({ until, write }) => {
+  write(edit("new"));
+  await until((e) => e.type === "status" && /^(Working|YOLO · )/.test(e.text), "the allow");
+  for (const message of messages) write(message);
+  await until((e) => e.type === "done", "the turn");
+};
+const heard = (run) => run.agent.filter((e) => e.method === "permissionOutcome").map((e) => e.outcome.optionId ?? e.outcome.outcome);
+
+test("/guide during the backup: the edit is not allowed any more (#279)", async () => {
+  for (const permissionMode of ["permission", "yolo"]) {
+    const seen = {};
+    const run = await runBridge(setup({ prepare: slowly, settings: { trust: "mechanic", permissionMode },
+      messages: [midBackup({ type: "trust", trust: "guide" }), snap(seen)] }));
+    assert.deepEqual(heard(run), ["cancelled"], permissionMode);
+    assert.equal(seen.file, "old\n");
+  }
+});
+
+test("/guide and then /mechanic during the backup: the edit stays cancelled (#279)", async () => {
+  for (const permissionMode of ["permission", "yolo"]) {
+    const seen = {};
+    const run = await runBridge(setup({ prepare: slowly, settings: { trust: "mechanic", permissionMode },
+      messages: [midBackup({ type: "trust", trust: "guide" }, { type: "trust", trust: "mechanic" }), snap(seen)] }));
+    assert.deepEqual(run.events.filter((e) => e.type === "ack" && e.of === "trust").map((e) => e.ok), [true, true]);
+    assert.deepEqual(heard(run), ["cancelled"], permissionMode);
+    assert.equal(seen.file, "old\n");
+  }
+});
+
+test("YOLO off during the backup: the card asks after all (#279)", async () => {
+  const run = await runBridge(setup({ prepare: slowly, settings: { trust: "mechanic", permissionMode: "yolo" },
+    onPermission: (e) => ({ type: "permission", id: e.id, optionId: "reject" }), messages: [midBackup({ type: "permission_mode", mode: "permission" })] }));
+  assert.equal(run.events.filter((e) => e.type === "permission").length, 1);
+  assert.deepEqual(heard(run), ["reject"]);
+});
+
+test("YOLO on and off again during the backup of a waiting card's edit: not run (#279)", async () => {
+  const run = await runBridge(setup({ prepare: slowly, onPermission: () => ({ type: "permission_mode", mode: "yolo" }),
+    messages: [async ({ until, write }) => {
+      write(edit("new"));
+      await until((e) => e.type === "ack" && e.of === "permission_mode" && e.mode === "yolo", "YOLO");
+      write({ type: "permission_mode", mode: "permission" });
+      await until((e) => e.type === "done", "the turn");
+    }] }));
+  assert.deepEqual(heard(run), ["reject"]);
+  assert.ok(run.events.some((e) => e.type === "status" && /^YOLO is off · not run/.test(e.text)));
+});
+
 test("a turn that fails still closes its change set, and is checked (j)", async () => {
   const seen = {};
   const run = await runBridge(setup({ messages: [edit("BROKEN THEN_FAIL"), snap(seen)] }));
   assert.ok(run.events.some((e) => e.type === "error"), "the turn should have failed");
   assert.equal(seen.file, "old\n");
   assert.match(notices(run.events).join("\n"), /bindings\.lua/);
+});
+
+test("/guide, /mechanic and YOLO off during a YOLO backup: the edit stays cancelled, with no card (#279)", async () => {
+  const seen = {};
+  const run = await runBridge(setup({ prepare: slowly, settings: { trust: "mechanic", permissionMode: "yolo" },
+    onPermission: (e) => ({ type: "permission", id: e.id, optionId: "reject" }),
+    messages: [midBackup({ type: "trust", trust: "guide" }, { type: "trust", trust: "mechanic" }, { type: "permission_mode", mode: "permission" }), snap(seen)] }));
+  assert.equal(run.events.filter((e) => e.type === "permission").length, 0, "a card was shown for a cancelled edit");
+  assert.deepEqual(heard(run), ["cancelled"]);
+  assert.equal(seen.file, "old\n");
+});
+
+test("/guide, /mechanic and YOLO off during the backup of a waiting card's edit: stays cancelled, not rejected (#279)", async () => {
+  const seen = {};
+  const run = await runBridge(setup({ prepare: slowly, onPermission: () => ({ type: "permission_mode", mode: "yolo" }),
+    messages: [async ({ until, write }) => {
+      write(edit("new"));
+      const card = await until((e) => e.type === "permission", "the card");
+      await until((e) => e.type === "permission_end" && e.id === card.id, "the card ended for YOLO");
+      write({ type: "trust", trust: "guide" });
+      write({ type: "trust", trust: "mechanic" });
+      write({ type: "permission_mode", mode: "permission" });
+      await until((e) => e.type === "done", "the turn");
+    }, snap(seen)] }));
+  assert.deepEqual(heard(run), ["cancelled"]);
+  assert.equal(seen.file, "old\n");
+});
+
+test("stall guard: a backup cancelled by /guide drops the tool limit (#279)", async () => {
+  const brief = (home) => writeFileSync(join(home, "bin", "hyprctl"), "#!/bin/sh\nsleep 0.4\n");
+  for (const path of ["yolo", "waiting-card"]) {
+    let guidedAt = 0, stalledAt = 0;
+    // idle limit 1.2 s, tool limit 3.6 s: stalling well before 3.6 s means the idle limit applied.
+    const run = await runBridge(setup({
+      prepare: brief,
+      env: { NIXI_TURN_STALL_MS: "1200" },
+      settings: { trust: "mechanic", permissionMode: path === "yolo" ? "yolo" : "permission" },
+      onPermission: path === "yolo" ? allow : () => ({ type: "permission_mode", mode: "yolo" }),
+      messages: [async ({ until, write }) => {
+        write(edit("new THEN_STALL"));
+        if (path === "yolo") {
+          await until((e) => e.type === "status" && /^YOLO · /.test(e.text), "YOLO allow");
+        } else {
+          const card = await until((e) => e.type === "permission", "the card");
+          await until((e) => e.type === "permission_end" && e.id === card.id, "the card ended for YOLO");
+        }
+        write({ type: "trust", trust: "guide" });
+        await until((e) => e.type === "ack" && e.of === "trust" && e.trust === "guide", "guide ack");
+        guidedAt = Date.now();
+        await until((e) => e.type === "error" && e.message.includes("stopped responding"), "stall error");
+        stalledAt = Date.now();
+      }],
+    }));
+    assert.deepEqual(heard(run), ["cancelled"], path);
+    assert.ok(stalledAt - guidedAt < 2500, `${path}: stalled after ${stalledAt - guidedAt} ms (expected idle limit, not tool limit)`);
+  }
 });

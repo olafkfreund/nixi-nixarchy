@@ -145,6 +145,10 @@ Alternatives).
 - If the list lacks `omarchy`, the call returns `isError: true` with "Omarchy is switched off", and the launcher
   never runs.
 - A missing or unreadable file resolves to the absent-key default, `["ai-mirror"]`, so it fails closed.
+
+  > Note, 2026-12-25 (#279): the file is now read by one parser that every reader of `nixi.json` shares. A file
+  > that is missing or cannot be used counts as off, as before.
+
 - This is the guarantee. Whatever the permission path did (a card answered after the switch-off, a YOLO release
   of a queued call, an `allow_always` that Claude Code kept, or a standing user allow that never asked the
   bridge), a call cannot run while Omarchy is off. The bridge-side checks in §5 only make the refusal visible
@@ -270,6 +274,10 @@ reachable. A test proves this (O5).
     or `omarchy_computer`.
   - It runs on the same normalized forms `isWhatsapp` uses (`:60-71`): quotes and backslashes stripped, and
     `${x:-default}` defaults expanded. It also collapses runs of whitespace, which `isWhatsapp` does not.
+
+    > Note, 2026-12-25 (#279): all command rules now share one list of readings, `spellings()`. It is still not a
+    > shell parser; `docs/architecture.md` lists what it misses.
+
 - A second helper, `omarchyScreenVerb(toolCall)`, is true when such a command also contains `--foreground`, or
   uses the verb `borrow`, `show` or `hide`.
 
@@ -334,6 +342,9 @@ lacks `omarchy`:
 - the **in-memory** `desktopAgents`;
 - a fresh read of the **persisted** `nixi.json`, through `resolveDesktopAgents`. An unreadable file counts as off.
   This read closes the 150 ms before the file follow picks up a hand edit (`bridge.js:150`).
+
+  > Note, 2026-12-25 (#279): the file is now read by one parser that every reader of `nixi.json` shares. A file
+  > that is missing or cannot be used counts as off, as before.
 
 **Narrowing applies on receipt (round 2 F5).** A `desktopAgents` message whose list drops `omarchy` (or any name)
 narrows the in-memory list at once, before `mergeSettings` writes. Narrowing can only take servers and rules away,

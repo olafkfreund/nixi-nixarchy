@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isHerdrWrite, herdrWriteDetail, isGogSend, isClickOnly, gogSendDetail, isWhatsapp, isOmarchyAgent, omarchyScreenVerb, omarchyVerb, isNixiSettings } from "./send-policy.js";
+import { isHerdrWrite, herdrWriteDetail, isGogSend, isClickOnly, gogSendDetail, isWhatsapp, isOmarchyAgent, omarchyScreenVerb, omarchyVerb, isNixiSettings, isPhoneAct, withDefaults, withoutSubstitutions } from "./send-policy.js";
 
 const call = (command) => ({ rawInput: { command } });
 
@@ -290,3 +290,152 @@ test("review F2: an Omarchy launcher the parse cannot read is refused, not carde
     assert.ok(!omarchyScreenVerb(call(command)), command);
 });
 
+// #279 O9: a quoted `${` … `}` pair made both ${…} readings drop the command between the braces, and the raw reading
+// still had quotes inside the name. Every rule now also reads the command with only the quotes removed.
+// Each rule with a command whose name is split by quotes.
+const SPLIT = [
+  [isHerdrWrite, 'her""dr agent prompt 1 hi'],
+  [isHerdrWrite, 'nc -U $HERDR""_SOCKET_PATH'],
+  [isGogSend, 'g""og gmail send --to a@b.c'],
+  [isPhoneAct, 'ad""b shell input tap 1 1'],
+  [isPhoneAct, 'omar""chy phone press Send'],
+  [isClickOnly, 'fl""ux send x'],                      // isFlux is not exported
+  [isClickOnly, 'flux""-cli x'],
+  [isWhatsapp, 'cat ~/.local/share/what""sapp/mess""ages.db'],
+  [isWhatsapp, 'sqlite3 ~/.local/state/ni""xi/x.db'],
+  [isOmarchyAgent, 'omar""chy agent comp""uter click 1 1'],
+  [omarchyScreenVerb, 'omar""chy agent comp""uter click 1 1'],   // refused with no card, as the plain spelling is
+  [omarchyScreenVerb, 'omar""chy agent browser open x --fore""ground'],
+  [isNixiSettings, 'cat ~/.config/omar""chy/nix""i.json'],
+  [isNixiSettings, "echo {} > ~/.config/omarchy/nixi-sha''red.json"],
+];
+
+test("a quoted ${ … } pair around a name split by quotes hides nothing (#279)", () => {
+  const wrap = (inner, open = "'${'", close = "'-}'") => `: ${open};${inner} ${close}`;
+  for (const [rule, inner] of SPLIT) {
+    // each operator the defaults reading accepts, both quote kinds, a backslash-split name, and an argv
+    for (const close of ["'-}'", "':-}'", "'=}'", "'+}'", "'?}'", '"-}"']) {
+      for (const open of ["'${'", '"${"', "'${X'"]) {
+        const command = wrap(inner, open, close);
+        assert.equal(rule(call(command)), true, `${rule.name || "rule"}: ${command}`);
+        assert.equal(isClickOnly(call(command)), true, command);
+        assert.equal(isClickOnly(call(["bash", "-c", command])), true, command);
+      }
+    }
+    assert.equal(rule(call(wrap(inner.replaceAll('""', "\\\n")))), true, inner);
+  }
+  assert.equal(omarchyVerb(call(wrap('omar""chy agent comp""uter click 1 1'))), "click");
+});
+
+// The same names split by an expansion: a $ { } that is quoted or escaped is text to the shell, and once the quotes
+// were gone it paired with a real one. `: '${'; her${X}dr` and `her${X:+'}'}dr` both ran herdr with no card.
+test("a quoted or escaped $ { } does not pair with a real one (#279)", () => {
+  const splits = ["${X}", "${X-}", "${X:+zz}", "${X:+'}'}", "${X:+\\}}", '${X:+"}"}', "${X:+'${'}", "$''", '"${X}"'];
+  const defaults = ["${U:-C}", "${U=C}", "$'C'", "${U:-'C'}", '"${U:-C}"'];
+  const prefixes = ["", ": '${'; ", ": '${X:-'; ", "echo \\${; ", ": '${' '}' '${'; ", ': "a}"; ', ": $'\\'${'; ", "echo '${'\n",
+    ': "$"{; ', ': "$$"{; ', ': "$\\\n"{; '];                          // a $ that ends "…" is text too, or the end of $$
+  const suffixes = ["", " '}'", " '-}'", " \\}", ' "}"'];
+  for (const [rule, inner] of SPLIT) {
+    const names = [...splits.map((split) => inner.replace(/""|''/g, () => split)),
+      ...defaults.map((form) => inner.replace(/(?:""|'')(.)/g, (all, letter) => form.replace("C", () => letter)))];
+    for (const name of names) for (const prefix of prefixes) for (const suffix of suffixes) {
+      const command = prefix + name + suffix;
+      assert.equal(rule(call(command)), true, `${rule.name || "rule"}: ${command}`);
+      assert.equal(isClickOnly(call(command)), true, command);
+      assert.equal(isClickOnly(call(["bash", "-c", command])), true, command);
+    }
+  }
+  assert.equal(omarchyVerb(call(": '${'; omar${X}chy agent computer click 1 1")), "click");
+  // quoted text is not joined to its neighbours: these are not the names
+  for (const command of ["echo her'{'dr", "echo 'her{' dr", 'echo "$a{b}" her"}"dr', "awk '{print $1}' her.txt dr.txt", "jq '.her | {dr}' f.json"])
+    assert.equal(isClickOnly(call(command)), false, command);
+});
+
+// unaccounted() no longer reads a run of options once for each launcher named in it; its answers are the old ones.
+test("a launcher named in another launcher's options is read as before (#279)", () => {
+  for (const [command, refused] of [
+    ["omarchy-agent-computer -omarchy-agent-computer ask what", false],
+    ["omarchy agent computer -omarchy_computer --json ask what", false],
+    ["omarchy-agent-computer -omarchy-agent-browser ask what", false],
+    ["omarchy-agent-computer -omarchy-agent-computer click 1 1", true],
+    ["omarchy-agent-computer -omarchy-agent-computerx ask what", true],
+    ["omarchy-agent-computer -omarchy-agent-computer asks", true],
+    ["omarchy-agent-computer --x=omarchy -y$ ask what", true],
+    ["omarchy-agent-computer -a ask x; omarchy-agent-computer -a click", true],
+  ]) assert.equal(omarchyScreenVerb(call(command)), refused, command);
+});
+
+// What this rule finds is refused with no card, so a search that only names omarchy must not match (#279).
+test("a quoted omarchy before a backslash or a default word gets a card, not a refusal (#279)", () => {
+  for (const command of [`rg "omarchy" 'foo\\.nix'`, `rg -i "nixi|omarchy" 'plugins\\x'`, `git log --grep "omarchy" --format='%h\\t%s'`,
+    'grep -r "omarchy" "${DIR:-.}"', `rg 'omarchy' "\${1:-src}"`, 'cp -r "$HOME/omarchy" "${DEST:-backup}"']) {
+    assert.equal(omarchyScreenVerb(call(command)), false, command);
+    assert.equal(isOmarchyAgent(call(command)), false, command);   // or it is refused while Omarchy is switched off
+    assert.equal(isClickOnly(call(command)), true, command);
+  }
+  for (const command of ["omarchy $(echo agent) computer click 1 1", '"omarchy" $(echo agent) computer click 1 1', "omarchy ${X:-agent} computer click 1 1"])
+    assert.equal(omarchyScreenVerb(call(command)), true, command);
+  // Only the new readings find the computed argument here: still never without a click.
+  assert.equal(isClickOnly(call(": '${'; omar${X}chy $(echo agent) computer click 1 1")), true);
+});
+
+// Quotes inside an expansion put unquoted() out of step; its count of open ${ must outlive the quote it began in.
+test("a default word in its own quotes is read after a quoted brace (#279)", () => {
+  assert.equal(isHerdrWrite(call(": '${'; her\"${X:-\"d\"}\"r agent prompt 1 hi")), true);
+});
+
+// The two readings flux and phone had before the shared list. Each line is caught by one of them alone.
+test("flux and phone keep their older readings (#279)", () => {
+  for (const command of [
+    '$""{; fl"${Y:-"a"}"ux send x}', '${X}"$"{; {a"${Y:-"a"}"d"$"b shell input tap 1 1',   // ${…} dropped, then quotes and $
+    `"$'C'\\\nfl""ux send x`, `"$'C'\\\na""db shell input tap 1 1`,                       // default words, then quotes
+  ]) assert.equal(isClickOnly(call(command)), true, command);
+});
+
+test("herdr is read through ${…} as its siblings are (#279)", () => {
+  for (const command of [
+    "her${X}dr agent prompt 1 hi", "her${U:-d}r agent prompt 1 hi", "her$'d'r agent prompt 1 hi",
+    'h${X}e"r"${Y}dr pane send-text 1 hi', "nc -U $HERDR${X}_SOCKET_PATH", "her${U:=d}r agent prompt 1 hi",
+  ]) {
+    assert.equal(isHerdrWrite(call(command)), true, command);
+    assert.equal(isClickOnly(call(command)), true, command);
+  }
+  // the extra readings do not make ordinary commands herdr writes
+  for (const command of ['echo "${HOME}/drafts"', "ls $OTHER/$DRAFTS", 'rsync -a "${src:-.}/" "$dst/"', "git log --format='%h %s' -- her dr"])
+    assert.equal(isHerdrWrite(call(command)), false, command);
+});
+
+test("the one-pass ${…} readings give the text the two regexes gave (#279)", () => {
+  const parts = ["${", "$", "{", "}", ":", "-", "=", "+", "?", "a", "her", "dr", " ", "'", '"', "\\", ":-", "${X}", "${U:-d}", "\n"];
+  let seed = 279;
+  const next = (n) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+  for (let round = 0; round < 20000; round++) {
+    const text = Array.from({ length: 1 + next(14) }, () => parts[next(parts.length)]).join("");
+    assert.equal(withDefaults(text), text.replace(/\$\{[^}:]*:?[-=+?]([^}]*)\}/g, "$1"), JSON.stringify(text));
+    assert.equal(withoutSubstitutions(text), text.replace(/\$\{[^}]*\}/g, ""), JSON.stringify(text));
+  }
+});
+
+// Each of these but the two quoted ones held the bridge before #279: the first for hours (two ways to read every option), the
+// rest for a second or more at the 128 kB one argument may have. Those two are for unquoted(). The limit is loose for a
+// slow machine.
+test("a hostile command is read quickly (#279)", () => {
+  const size = 32768;
+  for (const [name, command] of [
+    ["options", "omarchy agent computer" + " --x".repeat(26) + " click"],
+    ["unclosed ${", "${".repeat(size / 2)],
+    ["unclosed ${a:-", "her${a:-".repeat(size / 8)],
+    ["flux options", "flux" + " --flux".repeat(size / 7)],
+    ["phone and blanks only", "omarchy phone " + " ".repeat(4 * size)],
+    ["phone blanks", "omarchy phone x" + " ".repeat(size) + "y"],
+    ["launchers in options", "omarchy-agent-computer" + " -omarchy-agent-computer".repeat(size / 6) + " ask"],   // 128 kB
+    ["quoted braces", "'${' her\"${a}\"} '-}' ".repeat(size / 20)],
+    ["quoted dollars", '"' + "$\\\n".repeat(size / 3) + '"'],
+    ["gog flags", "gog " + "-a x ".repeat(26214) + "send"],                                                       // 128 kB
+  ]) {
+    const started = process.cpuUsage();              // not the clock: other programs' work must not fail this
+    isClickOnly(call(command)); omarchyScreenVerb(call(command)); omarchyVerb(call(command)); gogSendDetail(call(command));
+    const { user, system } = process.cpuUsage(started);
+    assert.ok(user + system < 500_000, `${name}: ${Math.round((user + system) / 1000)} ms`);
+  }
+});

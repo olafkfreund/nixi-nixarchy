@@ -51,6 +51,8 @@ exit 0
     mkdirSync(dirname(join(home, path)), { recursive: true });
     writeFileSync(join(home, path), text);
   }
+  // options.prepare(home): anything options.files cannot make before the start (a link, a folder).
+  options.prepare?.(home);
   if (options.configDir) mkdirSync(join(home, ".config", "nixi"), { recursive: true });
   // options.codexProjectDir: plant <cwd>/.codex, the directory codex reads a
   // project config layer from and Nixi never creates (#74).

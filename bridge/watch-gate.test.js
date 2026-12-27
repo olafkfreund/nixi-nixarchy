@@ -9,20 +9,15 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveHarness } from "./harness-policy.js";
-import { resolveDesktopAgents, resolveTrust, trustPolicy } from "./trust-policy.js";
+import { readLocalSettingsSync, resolveDesktopAgents, resolveTrust, trustPolicy } from "./trust-policy.js";
 
 const helper = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "nixi-watch-attention");
 const OVERSIZED = 70 * 1024;
 
-// What bridge.js and Ask.qml make of a raw settings file: JSON.parse, or {} when it throws.
-function parsed(raw) {
-  try {
-    const value = JSON.parse(raw);
-    return value && typeof value === "object" ? value : {};
-  } catch { return {}; }
-}
-
-function bridgeSays(home, local, shared, mirror, adapters) {
+// The local file through the bridge's own reader (#279): a broken one starts the bridge at Guide, whatever the
+// shared file says, and Guide attaches nothing.
+function bridgeSays(home, shared, mirror, adapters) {
+  const { state, value: local } = readLocalSettingsSync(join(home, ".config", "omarchy", "nixi.json"));
   // Ask.qml: the local key when present (String(x || "")), else the shared one; the bridge sees it as NIXI_AGENT.
   const selection = String(("agent" in local ? local.agent : shared.agent) || "");
   let agent;
@@ -31,7 +26,7 @@ function bridgeSays(home, local, shared, mirror, adapters) {
   } catch {
     return false;
   }
-  const trust = resolveTrust("trust" in local ? local.trust : shared.trust);   // {...shared, ...local}
+  const trust = state === "broken" ? "guide" : resolveTrust("trust" in local ? local.trust : shared.trust);   // {...shared, ...local}
   return trustPolicy(agent, trust, "ask", mirror, resolveDesktopAgents(local.desktopAgents)).mcpServers.length > 0;
 }
 
@@ -47,15 +42,17 @@ function helperSays(home, mirror) {
   return r.stdout === "true\n";
 }
 
-function scene(root, n, { local, localRaw, shared, defaultAgent, oversized }) {
+function scene(root, n, { local, localRaw, localLink, shared, sharedRaw, defaultAgent, oversized }) {
   const home = join(root, `home-${n}`);
   const cfg = join(home, ".config", "omarchy");
   mkdirSync(join(cfg, "defaults"), { recursive: true });
-  if (localRaw !== undefined) writeFileSync(join(cfg, "nixi.json"), localRaw);
+  if (localLink) symlinkSync(join(root, `not-mounted-${n}`, "nixi.json"), join(cfg, "nixi.json"));
+  else if (localRaw !== undefined) writeFileSync(join(cfg, "nixi.json"), localRaw);
   else if (local !== undefined) {
     const text = JSON.stringify(oversized ? { ...local, pad: "x".repeat(OVERSIZED) } : local);
     writeFileSync(join(cfg, "nixi.json"), text);
   }
+  if (sharedRaw !== undefined) writeFileSync(join(cfg, "nixi-shared.json"), sharedRaw);
   if (shared !== undefined) {
     // Home Manager writes the shared file as a symlink into the store.
     const target = join(root, `shared-${n}.json`);
@@ -113,6 +110,14 @@ for (const [name, raw, allowed] of [
 // A valid integer past Python's default digit limit must not discard a restrictive local file (r2 F2).
 fixtures.push(["huge integer in local guide over shared mechanic", { localRaw: '{"trust": "guide", "agent": "claude", "pad": '
   + "9".repeat(5000) + "}", shared: { trust: "mechanic", agent: "claude" }, defaultAgent: "claude" }]);
+// #279: a local file that is there and cannot be used is not a missing one. The shared file would attach ai-mirror
+// in every one of these; the bridge starts at Guide instead, and the helper must agree.
+const BROKEN_LOCAL = [["cut short", { localRaw: '{"trust": "guide",' }], ["null", { localRaw: "null" }], ["an array", { localRaw: "[]" }],
+  ["a string", { localRaw: '"mechanic"' }], ["empty", { localRaw: "" }], ["a link to a missing file", { localLink: true }]];
+for (const [name, local] of BROKEN_LOCAL)
+  fixtures.push([`broken local (${name}) over shared mechanic`, { ...local, shared: { trust: "mechanic", agent: "claude" } }]);
+// The strict rule is the local file's alone: a broken shared file is still {} to the bridge (sharedSettings).
+fixtures.push(["broken shared under local mechanic", { local: { trust: "mechanic", agent: "claude" }, sharedRaw: "{bad" }]);
 // Every agent, level and desktopAgents value never-laxer pins (testing/never-laxer-cases.js).
 for (const agent of ["claude", "codex", "opencode", "unknown-agent"])
   for (const trust of ["guide", "mechanic"])
@@ -132,10 +137,10 @@ test("the watch helper's gate is never wider than the bridge's own ai-mirror att
   let compared = 0;
   fixtures.forEach(([name, files, allowed, adapters = {}], n) => {
     const home = scene(root, n, files);
-    const local = files.localRaw !== undefined ? parsed(files.localRaw) : files.local || {};
-    const shared = files.shared || {};
-    const expected = bridgeSays(home, local, shared, mirror, adapters);
+    const expected = bridgeSays(home, files.shared || {}, mirror, adapters);
     const actual = helperSays(home, mirror);
+    if (name.startsWith("broken local")) assert.equal(expected, false, `${name}: the bridge attaches nothing`);
+    if (name.startsWith("broken shared")) assert.equal(expected, true, `${name}: the bridge still attaches`);
     if (allowed) {
       // The stated differences: the helper is off in both, whatever the bridge would do.
       assert.equal(actual, false, `${name}: the helper must stay off (${allowed})`);
@@ -157,11 +162,11 @@ test("the adapter-fallback case really differs, and the helper stays off (#266)"
   writeFileSync(mirror[0], '#!/bin/sh\n[ "$1 $2" = "watch --help" ] && exit 0\nexit 2\n');
   chmodSync(mirror[0], 0o755);
   const on = scene(root, 0, { local: { trust: "mechanic", agent: "claude" } });
-  assert.equal(bridgeSays(on, { trust: "mechanic", agent: "claude" }, {}, mirror, {}), true);
+  assert.equal(bridgeSays(on, {}, mirror, {}), true);
   assert.equal(helperSays(on, mirror), true, "Mechanic + Claude: both on");
   const fallback = scene(root, 1, { local: { trust: "mechanic" } });
   const adapters = { NIXI_CLAUDE_ACP_COMMAND: JSON.stringify(["claude-agent-acp"]) };
-  assert.equal(bridgeSays(fallback, { trust: "mechanic" }, {}, mirror, adapters), true,
+  assert.equal(bridgeSays(fallback, {}, mirror, adapters), true,
     "the bridge falls back to Claude");
   assert.equal(helperSays(fallback, mirror), false, "the helper stays off: the stated under-notify limit");
 });

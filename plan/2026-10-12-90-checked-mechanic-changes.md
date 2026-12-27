@@ -38,6 +38,10 @@ spec: spec/2026-10-12-90-checked-mechanic-changes.md
   options from `edit | delete | move` requests before they reach the card.
   `reject_always`, and every other kind, are untouched. This narrows #53 for
   file edits, as approved.
+
+  > Note, 2026-12-25 (#279): "allow always" is also left out on a card that changes the agent's mode, on a
+  > notebook edit, and on Codex's request for permissions for the session.
+
 - **Hyprland check at turn end.**
   - On the first backup of a path under `~/.config/hypr/` in a turn, before the
     write, the bridge records `hyprctl configerrors` as a baseline.

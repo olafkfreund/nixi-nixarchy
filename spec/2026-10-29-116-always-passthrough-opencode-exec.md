@@ -19,6 +19,9 @@ one of these holds:
   `read`, `search` or an `EDIT_KINDS` kind (`fetch`, `think`, `other`/MCP tools,
   or no kind).
 
+  > Note, 2026-12-25 (#279): Three more are left out: a card that changes the agent's mode, a notebook edit, and
+  > Codex's request for permissions for the session.
+
 So "always" is now hidden for:
 
 - every `read` and `search` request (they only ask for a secret path or under

@@ -446,6 +446,7 @@ Item {
         Math.max(1, Style.space(2)))
 
       Text {
+        textFormat: Text.PlainText
         id: copyToastText
         anchors.centerIn: parent
         text: "✓  Copied!"

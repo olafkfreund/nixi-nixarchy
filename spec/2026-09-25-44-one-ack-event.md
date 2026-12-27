@@ -105,6 +105,10 @@ branch cannot settle the right kind.
 2. New bridge tests: every request answers with `{type:"ack", of, ok}`; **none**
    of the six old event names is emitted; a hung request acks `ok:false` and
    still reports the level in force (#40's guarantee).
+
+   > Note, 2026-12-25 (#279): a hung switch to Guide now acks `ok:false` with Guide, because Guide is in force
+   > from the moment the switch is received.
+
 3. New `tools/test_nixi.py` assertions: `pendingAck` exists, all three names are
    derived from it, none is assigned directly, `restartSession` clears via
    `clearAcks()` and names no individual kind, and neither file carries an old

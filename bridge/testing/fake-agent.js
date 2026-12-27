@@ -14,6 +14,8 @@ const log = (entry) => appendFileSync(process.env.FAKE_AGENT_LOG, JSON.stringify
 // setSessionMode calls so far; FAKE_AGENT_HANG=mode uses it to spare the
 // one at session start. See setSessionMode below.
 let modeCalls = 0;
+let lastMode = "";
+let modeReports = 0;
 let stopTurn = () => {};
 let steeringTurnRunning = false;
 const steeringOutcome = process.env.FAKE_AGENT_STEERING;
@@ -63,11 +65,18 @@ new AgentSideConnection((conn) => ({
     // can send the bridge a message between its policy snapshot and its ready.
     if (process.env.FAKE_AGENT_SLOW_SESSION)
       await new Promise((r) => setTimeout(r, Number(process.env.FAKE_AGENT_SLOW_SESSION)));
+    // FAKE_AGENT_MODES={json}: that mode catalog, as given (#279: a renamed mode, Claude's start in auto).
+    if ((process.env.FAKE_AGENT_MODES || "").startsWith("{"))
+      return { sessionId: "fake-session", modes: JSON.parse(process.env.FAKE_AGENT_MODES),
+        configOptions: [{ id: "model", name: "Model", category: "model", type: "select", currentValue: "default",
+          options: [{ value: "default", name: "Default" }] }] };
     // FAKE_AGENT_MODES=config: modes only as a config option, the way OpenCode offers them.
-    if (process.env.FAKE_AGENT_MODES === "config") return {
+    // config-groups: the same options in a group, as ACP allows.
+    const modeOptions = [{ value: "build", name: "build" }, { value: "plan", name: "plan" }];
+    if (/^config/.test(process.env.FAKE_AGENT_MODES || "")) return {
       sessionId: "fake-session",
       configOptions: [{ id: "mode", name: "Session Mode", category: "mode", type: "select", currentValue: "build",
-        options: [{ value: "build", name: "build" }, { value: "plan", name: "plan" }] }],
+        options: process.env.FAKE_AGENT_MODES === "config-groups" ? [{ group: "g", name: "G", options: modeOptions }] : modeOptions }],
     };
     return {
       sessionId: "fake-session",
@@ -86,21 +95,52 @@ new AgentSideConnection((conn) => ({
   },
   async setSessionMode(params) {
     log({ method: "setSessionMode", modeId: params.modeId });
+    // #279 FAKE_AGENT_MODE_REPORT, for every mode change after the one at session start, as current_mode_update:
+    //   echo: the mode asked for, before the answer.
+    //   stale: after the answer, the mode asked for the time before, then this one (claude-agent-acp after two quick
+    //   changes); stale-only: the second report never comes.
+    //   any other value: that mode, before the answer; "once:" in front: only the first time; "twice:": the first
+    //   two times; "late:": also 50 ms after the answer; "after:": only then; "start:": only for the one at session start.
+    const report = process.env.FAKE_AGENT_MODE_REPORT;
+    const say = (currentModeId) => conn.sessionUpdate({ sessionId: params.sessionId, update: { sessionUpdate: "current_mode_update", currentModeId } });
+    const before = lastMode;
+    lastMode = params.modeId;
+    if (report?.startsWith("start:")) { if (!before) await say(report.slice("start:".length)); }
+    else if (report?.startsWith("after:") && before) setTimeout(() => say(report.slice("after:".length)), 50);
+    else if (report && before && modeReports++ < (report.startsWith("once:") ? 1 : report.startsWith("twice:") ? 2 : Infinity)) {
+      const other = report.replace(/^(once|twice|late):/, "");
+      if (report === "stale") setTimeout(() => say(before).then(() => say(params.modeId)), 50);
+      else if (report === "stale-only") setTimeout(() => say(before), 50);
+      else await say(report === "echo" ? params.modeId : other);
+      if (report.startsWith("late:")) setTimeout(() => say(other), 50);
+    }
+    // #279 FAKE_AGENT_REFUSE_MODE=<mode>: that mode is refused, except at session start.
+    if (before && process.env.FAKE_AGENT_REFUSE_MODE === params.modeId) throw new RequestError(-32603, "Fake mode refused");
     // FAKE_AGENT_HANG=mode: accept the request and never answer, the way a
     // wedged agent does. The bridge must time out rather than wait forever,
     // or the card's trust controls are dead for the conversation (#40).
     // Only from the SECOND call on: the first is the one at session start,
     // which runs before `ready` is emitted, so hanging it would fail the
-    // session instead of exercising a later trust change.
-    if (process.env.FAKE_AGENT_HANG === "mode" && ++modeCalls > 1) await new Promise(() => {});
+    // session instead of exercising a later trust change. mode2: from the third call on (#279).
+    if (/^mode2?$/.test(process.env.FAKE_AGENT_HANG || "") && ++modeCalls > (process.env.FAKE_AGENT_HANG === "mode2" ? 2 : 1)) await new Promise(() => {});
     // FAKE_AGENT_SLOW_MODE=<ms>: answer mode changes late (not the one at session start), so a newer
-    // settings change can arrive while one is still being applied (#146).
-    if (process.env.FAKE_AGENT_SLOW_MODE && ++modeCalls > 1)
+    // settings change can arrive while one is still being applied (#146). FAKE_AGENT_SLOW_MODE_ID limits it to
+    // one mode, so a later switch can be answered first (#279).
+    if (process.env.FAKE_AGENT_SLOW_MODE && ++modeCalls > 1
+        && (process.env.FAKE_AGENT_SLOW_MODE_ID || params.modeId) === params.modeId)
       await new Promise((r) => setTimeout(r, Number(process.env.FAKE_AGENT_SLOW_MODE)));
     return {};
   },
   async setSessionConfigOption(params) {
     log({ method: "setSessionConfigOption", configId: params.configId, value: params.value });
+    // #279 FAKE_AGENT_MODEL_REPORT=<mode>: a change of model reports that mode, as Claude's does when it leaves auto.
+    if (process.env.FAKE_AGENT_MODEL_REPORT && params.configId === "model")
+      await conn.sessionUpdate({ sessionId: params.sessionId,
+        update: { sessionUpdate: "current_mode_update", currentModeId: process.env.FAKE_AGENT_MODEL_REPORT } });
+    // #279 FAKE_AGENT_MODE_ANSWER=<mode>: the answer names that mode, whatever was asked for.
+    if (process.env.FAKE_AGENT_MODE_ANSWER && params.configId === "mode")
+      return { configOptions: [{ id: "mode", name: "Session Mode", category: "mode", type: "select",
+        currentValue: process.env.FAKE_AGENT_MODE_ANSWER, options: [{ value: "build", name: "build" }, { value: "plan", name: "plan" }] }] };
     return {};
   },
   async authenticate() { return {}; },
@@ -112,6 +152,32 @@ new AgentSideConnection((conn) => ({
     log({ method: "prompt", text, blocks: (params.prompt || []).map((block) => block.type),
       images: images.map((block) => ({ mimeType: block.mimeType,
         sha256: createHash("sha256").update(Buffer.from(block.data, "base64")).digest("hex") })) });
+    // #279 PLEASE_MODE <id> [config] [child] [card] [run] [both]: the agent changes its own mode during the turn, reported as
+    // current_mode_update, as the mode config option, or for another session; `card`: while a permission request
+    // waits; `run`: right after the request for a command, with no pause; `both`: one change as two reports, as claude-agent-acp sends it. Then the turn waits 1.5 s for a cancel.
+    if (text.startsWith("PLEASE_MODE ")) {
+      const [, id, ...flags] = text.split(" ");
+      const cancelled = new Promise((resolve) => { stopTurn = () => resolve(true); });
+      if (flags.includes("card") || flags.includes("run") || flags.includes("omarchy")) {
+        const toolCall = flags.includes("omarchy")
+          ? { toolCallId: "g3", title: "mcp__omarchy__agent_browser_open", kind: "other",
+              _meta: { claudeCode: { toolName: "mcp__omarchy__agent_browser_open" } }, rawInput: { url: "example.com" } }
+          : flags.includes("run")
+          ? { toolCallId: "g2", title: "uname -r", kind: "execute", rawInput: { command: "uname -r" } }
+          : { toolCallId: "g1", title: "Fetch example.com", kind: "fetch" };
+        conn.requestPermission({ sessionId: params.sessionId, toolCall,
+          options: permissionOptions() }).then(({ outcome }) => log({ method: "permissionOutcome", toolCallId: toolCall.toolCallId, outcome }));
+        if (flags.includes("card")) await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      const asMode = { sessionUpdate: "current_mode_update", currentModeId: id };
+      const asOption = { sessionUpdate: "config_option_update", configOptions: [{ id: "mode", name: "Mode", category: "mode",
+        type: "select", currentValue: id, options: [{ value: id, name: id }] }] };
+      for (const update of flags.includes("both") ? [asMode, asOption] : [flags.includes("config") ? asOption : asMode])
+        await conn.sessionUpdate({ sessionId: flags.includes("child") ? "child-session" : params.sessionId, update });
+      const stopped = await Promise.race([cancelled, new Promise((resolve) => setTimeout(resolve, 1500, false))]);
+      stopTurn = () => {};
+      return { stopReason: stopped ? "cancelled" : "end_turn" };
+    }
     // #251 PLEASE_EXIT: the agent dies during the turn, with code 0.
     if (text.includes("PLEASE_EXIT")) { log({ method: "exit" }); process.exit(0); }
     // #251 PLEASE_REPORT <json>: tool_call updates only, as given, then the turn ends.
@@ -202,6 +268,7 @@ new AgentSideConnection((conn) => ({
         await conn.sessionUpdate({ sessionId: params.sessionId, update: { sessionUpdate: "tool_call_update", toolCallId: "t4", status: "completed" } });
       }
       if (text.includes("THEN_FAIL")) throw new Error("fake agent failed after the edit");
+      if (text.includes("THEN_STALL")) await new Promise(() => {});
       return { stopReason: "end_turn" };
     }
     // #102 stall guard. STALL_SILENT: never answer. STALL_TOOL: a tool starts, then
@@ -316,8 +383,9 @@ new AgentSideConnection((conn) => ({
     // PLEASE_TOOL <json>: the tool call (or an array of them, requested together) as given (#249).
     if (text.startsWith("PLEASE_TOOL ")) {
       const calls = [].concat(JSON.parse(text.slice("PLEASE_TOOL ".length)));
-      await Promise.all(calls.map(async (call) => {
-        const { outcome } = await conn.requestPermission({ sessionId: params.sessionId, toolCall: call, options: permissionOptions() });
+      // #279: a call may bring its own `options`, as the adapters build them per tool.
+      await Promise.all(calls.map(async ({ options = permissionOptions(), ...call }) => {
+        const { outcome } = await conn.requestPermission({ sessionId: params.sessionId, toolCall: call, options });
         log({ method: "permissionOutcome", toolCallId: call.toolCallId, outcome });
       }));
       return { stopReason: "end_turn" };

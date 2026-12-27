@@ -1,7 +1,7 @@
 // #249: the Omarchy MCP adapter, driven over stdio against fake launchers only.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, symlinkSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -544,4 +544,14 @@ test("sign-in tool: listed with NIXI_SIGNIN_CARD=1 and the socket, forwarded as 
     } finally { off.stop(); }
   }
   rmSync(home, { recursive: true, force: true });
+});
+
+test("a FIFO in place of nixi.json counts as switched off and does not freeze the adapter (#279)", async () => {
+  const a = start();
+  try {
+    rmSync(a.settingsFile);
+    execFileSync("mkfifo", [a.settingsFile]);
+    assert.match(text(await a.call("agent_browser_back", {})), /Omarchy is switched off/);
+    assert.equal(a.runs().length, 0);
+  } finally { a.child.kill("SIGKILL"); a.stop(); }
 });

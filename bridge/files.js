@@ -3,9 +3,10 @@
 import { createInterface } from "node:readline";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readLocalSettingsSync } from "./trust-policy.js";
 
 const home = process.env.HOME || process.cwd();
 // `@` is a general file finder, so its scope is the whole home directory.
@@ -16,12 +17,8 @@ const searchRoots = [basePath];
 const existingRoots = (names) => names.map((name) => join(basePath, name)).filter((path) => existsSync(path));
 const priorityFileRoots = existingRoots(["Downloads", "Documents", "Desktop", "Projects", "Work"]);
 const settingsPath = join(process.env.XDG_CONFIG_HOME || join(home, ".config"), "omarchy", "nixi.json");
-let configuredRepoDepth = 6;
-try {
-  const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
-  if (settings.repoSearchDepth !== undefined)
-    configuredRepoDepth = Number(settings.repoSearchDepth);
-} catch {}
+const { repoSearchDepth: savedRepoDepth = 6 } = readLocalSettingsSync(settingsPath).value;
+const configuredRepoDepth = Number(savedRepoDepth);
 // Zero means unlimited. Bound positive values to keep accidental settings
 // from generating nonsensical fd arguments.
 const repoSearchDepth = Number.isFinite(configuredRepoDepth)
