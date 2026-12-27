@@ -1700,6 +1700,7 @@ test("grant: the mode guard revokes a waiting grant and fences the turn (#279)",
     await ctx.until(e => e.type === "grant_request_end" && e.id === request.id, "grant_request_end");
     const done = await pending;
     assert.equal(done.isError, true, "the waiting grant was not revoked");
+    assert.match(JSON.stringify(done), /The grant ended \(mode\)/, "it only expired");
     const after = await a.run(late.toolCallId, "agent_desktop_read", { window: "w" });
     assert.equal(after.isError, true, "the late call bound before the stop must be refused");
     assert.equal(grantRequests(ctx).length, 1, "no new grant request for the fenced call");

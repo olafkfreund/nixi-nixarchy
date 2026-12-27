@@ -649,8 +649,8 @@ async function guarded(toolCall, outcome, options, reqTurn) {
   const picked = options.find((o) => o.id === outcome.outcome.optionId);
   if (!String(picked?.kind || "").startsWith("allow")) return outcome;
   const stop = (answer) => {
-    toolsInProgress.delete(toolCall?.toolCallId);
-    armStall();
+    // A late answer to an earlier turn must not touch the watchdog of the one running now.
+    if (reqTurn === turn) { toolsInProgress.delete(toolCall?.toolCallId); armStall(); }
     return answer;
   };
   // Every allow from every caller passes here: a stopped turn (#279, #251) or a switched-off Omarchy (#249) is
