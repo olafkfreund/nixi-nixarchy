@@ -185,3 +185,36 @@ test("OpenCode with a broken local file: reads are fenced only when the file ask
     assert.equal(run.agent.find((event) => event.method === "permissionOutcome")?.outcome.outcome, outcome, raw);
   }
 });
+
+test("mergeSettings refuses a save that pretty-printing pushes over 64 KiB, leaving the file intact (#279)", async () => {
+  // Compact JSON is ~48 KiB (usable), but 2-space pretty-printing expands each element onto its own line (>80 KiB).
+  const compact = JSON.stringify({ trust: "guide", a: Array(12000).fill("x") });
+  assert.ok(Buffer.byteLength(compact, "utf8") < 64 * 1024);
+  let after, dir;
+  const run = await runBridge({
+    files: { [localPath]: compact },
+    messages: [{ type: "trust", trust: "mechanic" }, ({ home }) => {
+      after = readFileSync(join(home, localPath), "utf8");
+      dir = readdirSync(join(home, ".config", "omarchy"));
+      writeFileSync(join(home, localPath), "{}");
+    }],
+  });
+  const ack = run.events.find((e) => e.type === "ack" && e.of === "trust");
+  assert.equal(ack.ok, false);
+  assert.match(ack.message, /64 KiB/);
+  assert.equal(after, compact, "the original file was replaced");
+  assert.deepEqual(dir, ["nixi.json"], "a temp file was left behind");
+});
+
+test("readLocalSettings and readLocalSettingsSync cap reads at 64 KiB + 1 even when stat.size is 0 (#279)", async () => {
+  const rchar = () => Number(/^rchar:\s*(\d+)/m.exec(readFileSync("/proc/self/io", "utf8"))[1]);
+  // /proc/kallsyms is a regular file with stat.size === 0 and megabytes of content.
+  for (const [label, fn] of [["sync", readLocalSettingsSync], ["async", readLocalSettings]]) {
+    const before = rchar();
+    const answer = await fn("/proc/kallsyms");
+    const delta = rchar() - before;
+    assert.deepEqual([answer.state, answer.asksReading], ["broken", true], label);
+    assert.match(answer.reason, /larger than 64 KiB/, label);
+    assert.ok(delta < 128 * 1024, `${label}: read ${delta} bytes from /proc/kallsyms instead of stopping at 64 KiB + 1`);
+  }
+});

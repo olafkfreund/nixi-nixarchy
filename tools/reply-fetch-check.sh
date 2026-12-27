@@ -34,6 +34,7 @@ grep -E 'DRAWN ([0-9]+) of \1$' "$work/replies.log" || fail "not every reply was
 draw picture
 [ ! -s "$work/hits" ] || fail "a picture made a request" picture
 grep 'PICTURES true$' "$work/picture.log" || fail "the bridge's own pictures were not drawn" picture
+PYTHONDONTWRITEBYTECODE=1 python3 "$here/fixtures/reply-fetch/reply_fetch.py" --check-pictures "$work" || fail "the reply did not draw the bridge's own pictures" picture
 draw time
 grep 'TIME ' "$work/time.log" || fail "nothing was timed" time
 ! grep -q 'TIME BAD' "$work/time.log" || fail "layout time grows with the square of the reply" time

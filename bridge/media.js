@@ -36,17 +36,18 @@ function looksLike(mime, bytes) {
   }
 }
 
-// Created 0700; refuses a symlinked directory. Drops every SVG, then oldest-first pruning to the
-// count and byte budget, so the directory is a bounded cache, not a transcript.
+// Created 0700; refuses a symlinked directory. Drops old-form SVGs (pre-#279, bare 16-hex names),
+// keeping Nixi's own chart-<hash>.svg files so charts of other open conversations survive, then
+// oldest-first pruning to the count and byte budget, so the directory is a bounded cache, not a transcript.
 export function prepareMediaDir(dir, limits = LIMITS) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (!lstatSync(dir).isDirectory()) throw new Error("media directory is not a directory");
   const files = [];
   for (const name of readdirSync(dir)) {
     try {
-      // Before #279 the agent's SVGs were saved here under the same kind of name as a chart, and the card would
-      // still draw one. The charts of earlier conversations go with them.
-      if (name.endsWith(".svg")) { unlinkSync(join(dir, name)); continue; }
+      // Before #279 the agent's SVGs were saved here as <16-hex>.svg. Charts now use chart-<16-hex>.svg
+      // (the only SVG form TextFormat.js draws), so removing only the old form spares open conversations' charts.
+      if (/^[0-9a-f]{16}\.svg$/.test(name)) { unlinkSync(join(dir, name)); continue; }
       const stat = lstatSync(join(dir, name));
       if (stat.isFile()) files.push({ name, size: stat.size, time: stat.mtimeMs });
     } catch {}
@@ -145,11 +146,12 @@ export function blockMarkdown(block, dir, localFiles = false) {
   }
 }
 
-// A chart the bridge drew itself (MediaModel.chartSvg), saved like any image.
+// A chart the bridge drew itself (MediaModel.chartSvg), saved under its own chart-<hash>.svg name
+// so TextFormat.js never draws an old agent SVG that survived cleanup.
 // Returns the markdown image, or null when it could not be written.
 export function svgMarkdown(svg, title, dir) {
   const bytes = Buffer.from(svg, "utf8");
   if (bytes.length > LIMITS.bytes) return null;
-  const path = save(dir, bytes, createHash("sha256").update(bytes).digest("hex").slice(0, 16), "svg");
+  const path = save(dir, bytes, `chart-${createHash("sha256").update(bytes).digest("hex").slice(0, 16)}`, "svg");
   return path ? image(path, title || "chart") : null;
 }

@@ -23,7 +23,7 @@
 // needs an explicit yes. YOLO (auto-approve) is upstream's and is only honoured
 // from Mechanic; it can never be reached from Guide.
 
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -38,7 +38,7 @@ export function resolveTrust(value) {
 //            hand the level to the shared one.
 // `reason` never quotes the file. asksReading is askBeforeReading; for a broken file it is true when the text
 // mentions that setting or could not be read. bin/nixi-watch-attention mirrors these rules.
-const SETTINGS_CAP = 64 * 1024;                                 // its SETTINGS_CAP
+export const SETTINGS_CAP = 64 * 1024;                          // its SETTINGS_CAP
 const SETTINGS_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK; // opening a FIFO must not block
 const unread = (reason) => ({ state: "broken", value: {}, reason, asksReading: true });
 function unsuitable(stat) {
@@ -60,11 +60,35 @@ function parseSettings(bytes) {
   return { state: "usable", value, asksReading: value.askBeforeReading === true };
 }
 
+// Read at most cap + 1 bytes so a file that grows after stat (or has stat.size === 0, like /proc) cannot
+// exhaust memory before parseSettings rejects it, matching _read_capped in bin/nixi-watch-attention (#279).
+async function readCapped(handle, cap) {
+  const buf = Buffer.allocUnsafe(cap + 1);
+  let total = 0;
+  while (total < buf.length) {
+    const { bytesRead } = await handle.read(buf, total, buf.length - total, null);
+    if (bytesRead === 0) break;
+    total += bytesRead;
+  }
+  return buf.subarray(0, total);
+}
+
+function readCappedSync(fd, cap) {
+  const buf = Buffer.allocUnsafe(cap + 1);
+  let total = 0;
+  while (total < buf.length) {
+    const bytesRead = readSync(fd, buf, total, buf.length - total, null);
+    if (bytesRead === 0) break;
+    total += bytesRead;
+  }
+  return buf.subarray(0, total);
+}
+
 export async function readLocalSettings(path) {
   let handle;
   try {
     handle = await open(path, SETTINGS_FLAGS);
-    return unsuitable(await handle.stat()) ?? parseSettings(await handle.readFile());
+    return unsuitable(await handle.stat()) ?? parseSettings(await readCapped(handle, SETTINGS_CAP));
   } catch (error) {
     return unopened(error, await lstat(path).then((stat) => stat.isSymbolicLink(), () => false));
   } finally { await handle?.close().catch(() => {}); }
@@ -75,7 +99,7 @@ export function readLocalSettingsSync(path) {
   let fd;
   try {
     fd = openSync(path, SETTINGS_FLAGS);
-    return unsuitable(fstatSync(fd)) ?? parseSettings(readFileSync(fd));
+    return unsuitable(fstatSync(fd)) ?? parseSettings(readCappedSync(fd, SETTINGS_CAP));
   } catch (error) {
     let isLink = false;
     try { isLink = lstatSync(path).isSymbolicLink(); } catch {}

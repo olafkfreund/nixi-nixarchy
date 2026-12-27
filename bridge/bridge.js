@@ -16,7 +16,7 @@ import { groundPrompt } from "./grounding.js";
 import { createLearnedFilter, appendLearned } from "./learned.js";
 import { blockMarkdown, prepareMediaDir } from "./media.js";
 import { createChartFilter } from "./chart.js";
-import { readLocalSettings, readLocalSettingsSync, resolveDesktopAgents, resolveTrust, trustPolicy, trustModes, claudePermissions, opencodePermissions, isSecretPath, touchesSecret, isWhatsappRead } from "./trust-policy.js";
+import { SETTINGS_CAP, readLocalSettings, readLocalSettingsSync, resolveDesktopAgents, resolveTrust, trustPolicy, trustModes, claudePermissions, opencodePermissions, isSecretPath, touchesSecret, isWhatsappRead } from "./trust-policy.js";
 import { leanOptions } from "./lean.js";
 import { isClickOnly, isGogSend, isWhatsapp, herdrWriteDetail, gogSendDetail, isOmarchyAgent, omarchyScreenVerb, omarchyVerb } from "./send-policy.js";
 import { desktopAgentOf, desktopStepOf } from "./desktop-tool.js";
@@ -272,13 +272,13 @@ async function followOnce() {
       cancelAllPendingPermissions();
       revokeAll("Guide");
       try {
-        if (connection && sessionId) await applyTrustMode("guide");
+        if (connection && sessionId) await applyTrustMode("guide", true);
       } catch (error) {
         emit({ type: "diagnostic", text: `Could not move the session to Guide: ${error.message}` });
       }
     } else {
       try {
-        if (connection && sessionId) await applyTrustMode("mechanic");
+        if (connection && sessionId) await applyTrustMode("mechanic", true);
         if (stale()) {                         // a newer change came in while the agent answered: don't loosen on old news
           await resetMode();
           return;
@@ -335,9 +335,12 @@ function mergeSettings(patch, gen) {
     Object.assign(settings, patch);
     if (desktopCeiling && !(gen !== undefined && gen === desktopGen))
       settings.desktopAgents = resolveDesktopAgents(settings.desktopAgents).filter(name => desktopCeiling.includes(name));
+    const body = `${JSON.stringify(settings, null, 2)}\n`;
+    if (Buffer.byteLength(body, "utf8") > SETTINGS_CAP)
+      throw new Error(`${settingsPath} would be larger than 64 KiB`);
     const tmp = `${settingsPath}.tmp-${process.pid}-${++settingsWrites}`;
     try {
-      await writeFile(tmp, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
+      await writeFile(tmp, body, { mode: 0o600 });
       if (pausePoints.size) await pauseAt("settings-rename", { canFail: true });
       await rename(tmp, settingsPath);
     } catch (error) {
@@ -849,7 +852,7 @@ const client = {
         const outcome = choose(options, "allow_once");
         if (outcome.outcome.outcome === "selected") emit({ type: "status", text: `YOLO · ${title}` });
         const answer = await guarded(params.toolCall, outcome, options, reqTurn);
-        if (currentPolicy().permission !== "ask") return answer;   // else YOLO went off during the backup: the card asks (#279)
+        if (answer.outcome.outcome === "cancelled" || currentPolicy().permission !== "ask") return answer;   // else YOLO went off during the backup: the card asks (#279)
       }
       // #114: after Guide and YOLO, never before. rememberable() rechecks secrets and chaining
       // at match time, and the adapter only ever hears allow_once.
@@ -956,6 +959,11 @@ function startBroker() {
 }
 
 const revokeAll = reason => broker?.revoke("all", reason);
+function fenceTurn(reason) {
+  revokeAll(reason);
+  stoppedThrough = Math.max(stoppedThrough, turn);
+  for (const [id, callTurn] of turnOf) if (callTurn <= stoppedThrough) { turnOf.delete(id); decisionOf.delete(id); ranIds.delete(id); stoppedIds.add(id); }
+}
 
 // The bare exits stop the launchers first, capped at 1 s; process.on("exit") is the last resort for any other path.
 function exitAfterStop(code) {
@@ -995,12 +1003,11 @@ const stopId = id => (typeof id === "string" ? id.slice(0, 200) : Number.isFinit
 async function stopEverything(message) {
   const late = Symbol("late");
   const budget = delay(2000, late, { ref: false });
-  revokeAll("stop");
-  stoppedThrough = Math.max(stoppedThrough, turn);
-  for (const [id, callTurn] of turnOf) if (callTurn <= stoppedThrough) { turnOf.delete(id); decisionOf.delete(id); ranIds.delete(id); stoppedIds.add(id); }
+  fenceTurn("stop");
   for (const [id, pending] of [...pendingPermissions.entries()]) {
     if (!isOmarchyCall(pending.toolCall)) continue;
     pendingPermissions.delete(id);
+    emit({ type: "permission_end", id });
     toolsInProgress.delete(pending.toolCall?.toolCallId);
     if (isClickOnly(pending.toolCall)) auditSend(pending.toolCall, pending.options.find((o) => o.kind === "reject_once") ?? null);
     pending.resolve(choose(pending.options, "reject_once"));
@@ -1390,6 +1397,7 @@ function cancelAllPendingPermissions() {
   sweeps++;
   for (const [id, pending] of pendingPermissions.entries()) {
     pendingPermissions.delete(id);
+    if (!shuttingDown) emit({ type: "permission_end", id });
     toolsInProgress.delete(pending.toolCall?.toolCallId);
     if (isClickOnly(pending.toolCall)) auditSend(pending.toolCall, null);
     pending.resolve({ outcome: { outcome: "cancelled" } });
@@ -1402,6 +1410,7 @@ function rejectBlockedPermissions({ unreadable = false } = {}) {
   for (const [id, pending] of [...pendingPermissions.entries()]) {
     if (!(unreadable ? isOmarchyCall(pending.toolCall) : omarchyBlocked(pending.toolCall))) continue;
     pendingPermissions.delete(id);
+    emit({ type: "permission_end", id });
     toolsInProgress.delete(pending.toolCall?.toolCallId);
     if (isClickOnly(pending.toolCall)) auditSend(pending.toolCall, pending.options.find((o) => o.kind === "reject_once") ?? null);
     pending.resolve(choose(pending.options, "reject_once"));
@@ -1530,6 +1539,7 @@ function judgeMode(fresh = false) {
   }
   modeStoppedThrough = turn;     // a card still being prepared is not in the sweep
   cancelAllPendingPermissions();
+  fenceTurn("mode");
   if (modeRestoring) return;     // it looks at modeSaid itself
   modeRestoring = true;
   const was = `The agent was in ${modeSaid.id.slice(0, 40)} mode, which ${levelName(effectiveTrust())} does not allow`;
@@ -1565,8 +1575,9 @@ async function allowAllPendingPermissions() {
     if (!pendingPermissions.has(id) || effectiveTrust() !== "mechanic" || permissionMode !== "yolo") continue;
     if (omarchyBlocked(pending.toolCall)) continue;   // the switch-off sweep owns it (#249)
     pendingPermissions.delete(id);
+    emit({ type: "permission_end", id });
     pending.resolve(guarded(pending.toolCall, choose(pending.options, "allow_once"), pending.options, pending.reqTurn).then((answer) => {
-      if (currentPolicy().permission !== "ask") return answer;
+      if (answer.outcome.outcome === "cancelled" || currentPolicy().permission !== "ask") return answer;
       // YOLO went off again during the backup, and the card is gone: not run (#279).
       toolsInProgress.delete(pending.toolCall?.toolCallId);
       emit({ type: "status", text: `YOLO is off · not run: ${pending.toolCall?.title || "a tool"}` });

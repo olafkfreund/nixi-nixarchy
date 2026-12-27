@@ -26,7 +26,7 @@ const rich = (text, root = ROOT) => T.richText(text, root);
 // Every piece richText may write. Anything else in its output is a hole.
 const entity = "&(?:amp|lt|gt|quot);";
 const PIECE = new RegExp([
-  `<p><img src="file://${ROOT}/[0-9a-f]{16}\\.(?:png|jpg|webp|svg|gif)"/></p>`,
+  `<p><img src="file://${ROOT}/(?:[0-9a-f]{16}\\.(?:png|jpg|webp|gif)|chart-[0-9a-f]{16}\\.svg)"/></p>`,
   '[^<>&"]', entity, '<code style="white-space:pre-wrap">',
   "</?(?:p|i|b|s|code|pre|h[1-6]|ul|ol|li|blockquote|tr|th|td)>", "<(?:br|hr)/>", "</(?:a|table)>",
   '<ol start="\\d{1,9}">', '<t[hd] align="(?:left|center|right)">',
@@ -85,7 +85,7 @@ test("a reply is written only in markup the renderer chose (#279)", () => {
   for (const payload of PAYLOADS) {
     const html = rich(payload);
     onlyOwnMarkup(html, payload);
-    assert.ok(!/<img(?! src="file:\/\/\/home\/u\/\.local\/share\/nixi\/images\/[0-9a-f]{16}\.)/.test(html), payload);
+    assert.ok(!/<img(?! src="file:\/\/\/home\/u\/\.local\/share\/nixi\/images\/(?:[0-9a-f]{16}\.(?:png|jpg|webp|gif)|chart-[0-9a-f]{16}\.svg)")/.test(html), payload);
   }
 });
 
@@ -105,9 +105,10 @@ test("no mix of Markdown and HTML pieces gets markup through (#279)", () => {
 
 test("only the bridge's own picture line draws a picture (#42, #279)", () => {
   assert.equal(rich(PICTURE), `<p><img src="file://${ROOT}/0123456789abcdef.png"/></p>`);
-  assert.match(rich(`A chart:\n![CPU (last hour)](file://${ROOT}/00aa00aa00aa00aa.svg)\ndone`), /<p>A chart:<\/p><p><img src="[^"]*00aa00aa00aa00aa\.svg"\/><\/p><p>done<\/p>/);
+  assert.match(rich(`A chart:\n![CPU (last hour)](file://${ROOT}/chart-00aa00aa00aa00aa.svg)\ndone`), /<p>A chart:<\/p><p><img src="[^"]*chart-00aa00aa00aa00aa\.svg"\/><\/p><p>done<\/p>/);
   for (const no of [
     `see ${PICTURE} here`,                                  // not a line of its own
+    `![old svg](file://${ROOT}/00aa00aa00aa00aa.svg)`,      // old SVG name form from before #279
     `![image](file://${ROOT}/../images/0123456789abcdef.png)`,
     `![image](file://${ROOT}/%2e%2e/images/0123456789abcdef.png)`,
     `![image](file://${ROOT}/sub/0123456789abcdef.png)`,

@@ -22,7 +22,7 @@ function sandbox(fn) {
 test("a valid block becomes an image with a non-empty alt, however it is split", sandbox((dir) => {
   const text = `Sizes:\n${BLOCK}Done.\n`;
   const whole = run([text], dir);
-  assert.match(whole, /^Sizes:\n\n!\[Store\]\(file:\/\/.+\/[0-9a-f]{16}\.svg\)\nDone\.\n$/);
+  assert.match(whole, /^Sizes:\n\n!\[Store\]\(file:\/\/.+\/chart-[0-9a-f]{16}\.svg\)\nDone\.\n$/);
   for (let i = 1; i < text.length; i++) assert.equal(run([text.slice(0, i), text.slice(i)], dir), whole, `split at ${i}`);
   assert.equal(readdirSync(dir).length, 1, "the same chart is one file");
   const [, path] = whole.match(/file:\/\/(.+\.svg)/);
@@ -58,5 +58,5 @@ test("through the bridge, at Guide: split chart drawn, bad one left as code", as
   const run = await runBridge({ messages: [{ type: "prompt", text: "PLEASE_CHART" }] });
   const shown = run.events.filter((e) => e.type === "text").map((e) => e.text).join("");
   assert.match(shown, new RegExp(
-    `^Sizes:\\n\\n!\\[Store\\]\\(file://${run.home}/\\.local/share/nixi/images/[0-9a-f]{16}\\.svg\\)\\nDone\\.\\n\`\`\`nixi-chart\\nbad line\\n\`\`\`\\n$`));
+    `^Sizes:\\n\\n!\\[Store\\]\\(file://${run.home}/\\.local/share/nixi/images/chart-[0-9a-f]{16}\\.svg\\)\\nDone\\.\\n\`\`\`nixi-chart\\nbad line\\n\`\`\`\\n$`));
 });

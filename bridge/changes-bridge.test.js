@@ -172,3 +172,28 @@ test("a turn that fails still closes its change set, and is checked (j)", async 
   assert.equal(seen.file, "old\n");
   assert.match(notices(run.events).join("\n"), /bindings\.lua/);
 });
+
+test("/guide, /mechanic and YOLO off during a YOLO backup: the edit stays cancelled, with no card (#279)", async () => {
+  const seen = {};
+  const run = await runBridge(setup({ prepare: slowly, settings: { trust: "mechanic", permissionMode: "yolo" },
+    onPermission: (e) => ({ type: "permission", id: e.id, optionId: "reject" }),
+    messages: [midBackup({ type: "trust", trust: "guide" }, { type: "trust", trust: "mechanic" }, { type: "permission_mode", mode: "permission" }), snap(seen)] }));
+  assert.equal(run.events.filter((e) => e.type === "permission").length, 0, "a card was shown for a cancelled edit");
+  assert.deepEqual(heard(run), ["cancelled"]);
+  assert.equal(seen.file, "old\n");
+});
+
+test("/guide, /mechanic and YOLO off during the backup of a waiting card's edit: stays cancelled, not rejected (#279)", async () => {
+  const seen = {};
+  const run = await runBridge(setup({ prepare: slowly, onPermission: () => ({ type: "permission_mode", mode: "yolo" }),
+    messages: [async ({ until, write }) => {
+      write(edit("new"));
+      await until((e) => e.type === "ack" && e.of === "permission_mode" && e.mode === "yolo", "YOLO");
+      write({ type: "trust", trust: "guide" });
+      write({ type: "trust", trust: "mechanic" });
+      write({ type: "permission_mode", mode: "permission" });
+      await until((e) => e.type === "done", "the turn");
+    }, snap(seen)] }));
+  assert.deepEqual(heard(run), ["cancelled"]);
+  assert.equal(seen.file, "old\n");
+});

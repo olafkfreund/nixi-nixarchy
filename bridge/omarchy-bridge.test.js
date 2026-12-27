@@ -1686,3 +1686,19 @@ test("never-laxer: an owner desk_show changes no grants event and opens no card;
     assert.ok(grantsEvents(ctx).every(e => e.foreground === false));
   });
 });
+
+test("grant: the mode guard revokes a waiting grant and fences the turn (#279)", async () => {
+  await withGrants({}, async (ctx, g) => {
+    const call = mcp("agent_desktop_windows");
+    await g.report(call);
+    const a = await g.adapter();
+    const pending = a.run(call.toolCallId, "agent_desktop_windows");
+    const request = await ctx.until(e => e.type === "grant_request" && e.scope === "agent-desktop", "grant_request");
+    ctx.send({ type: "prompt", text: "PLEASE_MODE acceptEdits" });
+    await ctx.until(e => e.type === "notice" && /mode, which Mechanic does not allow/.test(e.text), "mode notice");
+    await ctx.until(e => e.type === "grant_request_end" && e.id === request.id, "grant_request_end");
+    const done = await pending;
+    assert.equal(done.isError, true, "the waiting grant was not revoked");
+    assert.equal(g.runs().length, 0, "the launcher must not run");
+  });
+});

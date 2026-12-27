@@ -171,8 +171,10 @@ without a click.
 - **Pictures:** only the line that `bridge/media.js` writes for a file it saved
   in the media directory. The two must change together. Any other picture is
   shown as typed. An SVG from the agent is never saved, because Qt reads any
-  local path an SVG names; the only SVG is the chart the bridge draws itself.
-  Every start of the bridge deletes the SVGs of earlier conversations.
+  local path an SVG names; the only SVG is the chart the bridge draws itself,
+  saved under its own `chart-<hash>.svg` name. Every start of the bridge
+  deletes only old-form `<hash>.svg` files, so charts of other open
+  conversations survive.
 - **Links:** only http and https open, and only on a click. The label is the
   agent's text and need not say where the link goes.
 - **Limits:** 8 levels of nested blocks (a quote counts as two), 8 of nested emphasis, 2000 table cells and 2048 characters in a link

@@ -159,19 +159,29 @@ def write_pages(port, work, script):
     count = "var drawn = 0; for (var i = 0; i < all.children.length; i++) if (all.children[i].contentHeight > 0 && all.children[i].length > 0) drawn++;"
     (work / "replies.qml").write_text(page(ours, replies, 4000, count + f' console.log("DRAWN " + drawn + " of {len(replies)}");'))
 
-    # A picture the bridge saved is drawn, and an SVG does not call out either. The bridge saves only SVG it drew itself.
+    # A picture the bridge saved is drawn by the reply itself, and an SVG does not call out either.
+    # The bridge saves only SVG charts it drew itself, under chart-<hash>.svg; an old <hash>.svg is not drawn.
     svg = ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="40" height="20">'
            f'<style>@import url({url}svg_css);</style><image width="10" height="10" href="{url}svg_href"/>'
-           f'<image width="10" height="10" xlink:href="{url}svg_xlink"/><rect width="40" height="20" fill="red"/></svg>')
-    (work / "images/00000000000000aa.svg").write_text(svg)
+           f'<image width="10" height="10" xlink:href="{url}svg_xlink"/><rect width="40" height="20" fill="#00ff00"/></svg>')
+    old_svg = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#0000ff"/></svg>'
+    (work / "images/chart-00000000000000aa.svg").write_text(svg)
     (work / "images/00000000000000bb.png").write_bytes(png())
-    lines = f"a chart\n![chart](file://{root}/00000000000000aa.svg)\n![image](file://{root}/00000000000000bb.png)\nend"
-    (work / "picture.qml").write_text(page(ours, [
-        f'  Image {{ id: svg; source: "file://{root}/00000000000000aa.svg" }}',
-        f'  Image {{ id: png; source: "file://{root}/00000000000000bb.png" }}',
-        reply(lines).replace("{", "{ id: pictures;", 1), reply(lines, "").replace("{", "{ id: none;", 1)], 3000,
-        'console.log("PICTURES " + (svg.status === Image.Ready && png.status === Image.Ready && (pictures.text.match(/<img /g) || []).length === 2'
-        ' && none.text.indexOf("<img ") < 0));'))
+    (work / "images/00000000000000cc.svg").write_text(old_svg)
+    lines = (f"a chart\n![chart](file://{root}/chart-00000000000000aa.svg)\n"
+             f"![image](file://{root}/00000000000000bb.png)\n"
+             f"![old](file://{root}/00000000000000cc.svg)\nend")
+    pic_out = json.dumps(str(work / "pictures.png"))
+    none_out = json.dumps(str(work / "none.png"))
+    (work / "picture.qml").write_text(
+        ours + "Window { visible: true; width: 600; height: 400; color: \"white\"\n Column { id: all\n"
+        + reply(lines).replace("{", "{ id: pictures;", 1) + "\n"
+        + reply(lines, "").replace("{", "{ id: none;", 1) + "\n }\n"
+        + " Timer { interval: 3000; running: true; onTriggered: {\n"
+        + f"  pictures.grabToImage(function(p) {{\n   var okP = p.saveToFile({pic_out})\n"
+        + f"   none.grabToImage(function(n) {{\n    var okN = n.saveToFile({none_out})\n"
+        + '    console.log("PICTURES " + (okP && okN && (pictures.text.match(/<img /g) || []).length === 2 && none.text.indexOf("<img ") < 0))\n'
+        + "    Qt.quit()\n   })\n  })\n } }\n}\n")
 
     # Qt lays out some long texts in quadratic time, which node cannot see (#279).
     (work / "time.qml").write_text(ours + """Window { visible: true; width: 600; height: 400
@@ -209,5 +219,75 @@ def listen(work):
     server.serve_forever()
 
 
+def _png_pixels(path):
+    """Yield (r, g, b) tuples from an 8-bit RGB or RGBA PNG written by Qt's grabToImage."""
+    data = path.read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError(f"{path} is not a PNG")
+    pos, idat = 8, bytearray()
+    width = height = ctype = 0
+    while pos < len(data):
+        length = struct.unpack(">I", data[pos:pos + 4])[0]
+        kind = data[pos + 4:pos + 8]
+        chunk = data[pos + 8:pos + 8 + length]
+        pos += 12 + length
+        if kind == b"IHDR":
+            width, height, depth, ctype = struct.unpack(">IIBB", chunk[:10])
+            if depth != 8 or ctype not in (2, 6):
+                raise ValueError(f"unexpected PNG format: depth={depth} ctype={ctype}")
+        elif kind == b"IDAT":
+            idat.extend(chunk)
+        elif kind == b"IEND":
+            break
+    bpp = 3 if ctype == 2 else 4
+    stride = width * bpp
+    raw = zlib.decompress(bytes(idat))
+    prev = bytearray(stride)
+    for y in range(height):
+        off = y * (stride + 1)
+        flt = raw[off]
+        row = bytearray(raw[off + 1:off + 1 + stride])
+        for i in range(stride):
+            a = row[i - bpp] if i >= bpp else 0
+            b = prev[i]
+            c = prev[i - bpp] if i >= bpp else 0
+            if flt == 1:
+                row[i] = (row[i] + a) & 0xff
+            elif flt == 2:
+                row[i] = (row[i] + b) & 0xff
+            elif flt == 3:
+                row[i] = (row[i] + ((a + b) >> 1)) & 0xff
+            elif flt == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                row[i] = (row[i] + (a if pa <= pb and pa <= pc else (b if pb <= pc else c))) & 0xff
+        for x in range(0, stride, bpp):
+            yield row[x], row[x + 1], row[x + 2]
+        prev = row
+
+
+def check_pictures(work):
+    def colours(path):
+        red = green = blue = False
+        for r, g, b in _png_pixels(path):
+            if r > 200 and g < 50 and b < 50:
+                red = True
+            elif g > 200 and r < 50 and b < 50:
+                green = True
+            elif b > 200 and r < 50 and g < 50:
+                blue = True
+        return red, green, blue
+
+    red, green, blue = colours(work / "pictures.png")
+    if not (red and green and not blue):
+        sys.exit(f"pictures.png pixels wrong: red(png)={red} green(chart svg)={green} blue(old svg)={blue}")
+    nred, ngreen, nblue = colours(work / "none.png")
+    if nred or ngreen or nblue:
+        sys.exit(f"none.png drew a picture with empty root: red={nred} green={ngreen} blue={nblue}")
+
+
 if __name__ == "__main__":
-    listen(Path(sys.argv[1]))
+    if len(sys.argv) == 3 and sys.argv[1] == "--check-pictures":
+        check_pictures(Path(sys.argv[2]))
+    else:
+        listen(Path(sys.argv[1]))

@@ -968,16 +968,19 @@ Item {
     permissionSettle.stop()
   }
 
-  // Switching to YOLO clears the queued cards, except a herdr write (#95): the
-  // bridge keeps those pending and they still need their own click.
-  function clearUnconfirmedPermissions() {
-    var keep = permissionQueue.filter(function(r) { return r.confirm === "click" })
-    if (pendingPermission.confirm === "click") { permissionQueue = keep; return }
-    pendingPermission = noPermission
-    permissionQueue = keep
-    permissionSettled = false
-    permissionSettle.stop()
-    if (keep.length > 0) showNextPermission()
+  // The bridge answered this request itself (YOLO came on, a stop, a switch to Guide). A card it does not name
+  // still needs its own answer: a herdr write (#95), a secret path (#279).
+  function dismissPermission(id) {
+    var was = pendingPermission.id
+    var next = SettingsModel.dismiss(pendingPermission, permissionQueue, id, noPermission)
+    if (!next.changed) return
+    pendingPermission = next.pending
+    permissionQueue = next.queue
+    if (pendingPermission.id !== was) {
+      permissionSettled = false
+      if (pendingPermission.id !== "") permissionSettle.restart()
+      else permissionSettle.stop()
+    }
   }
 
   // options is the agent's own list of choices and the card renders one button
@@ -1062,7 +1065,6 @@ Item {
         } else if (of === "permission_mode") {
           permissionMode = event.mode === "yolo" ? "yolo" : "permission"
           if (event.ok) {
-            if (permissionMode === "yolo") clearUnconfirmedPermissions()
             permissionModeConfirmed(permissionMode)
           } else {
             statusText = String(event.message || "Could not change permission mode")
@@ -1078,7 +1080,8 @@ Item {
         trust = followed.trust
         permissionMode = followed.permissionMode
         if (followed.cards === "clear") clearPermissions()
-        else if (followed.cards === "unconfirmed") clearUnconfirmedPermissions()
+      } else if (event.type === "permission_end") {
+        dismissPermission(String(event.id || ""))
       } else if (event.type === "learned") {
         // The tutor recorded something about this machine. The write used to be
         // invisible: hidden from the transcript, appended to LEARNED.md, and

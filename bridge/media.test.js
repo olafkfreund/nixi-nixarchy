@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { blockMarkdown, prepareMediaDir } from "./media.js";
+import { blockMarkdown, prepareMediaDir, svgMarkdown } from "./media.js";
 import { runBridge } from "./testing/run-bridge.js";
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
@@ -56,11 +56,14 @@ test("an SVG from the agent draws nothing, as a block or as a file (#279)", sand
   assert.deepEqual(readdirSync(dir), []);
 }));
 
-test("an SVG saved by an older version is gone after the start (#279)", sandbox((root, dir) => {
+test("an SVG saved by an older version is gone after the start, while charts survive (#279)", sandbox((root, dir) => {
   mkdirSync(dir);
   for (const name of ["f4031f8efbbe1b41.svg", "f4031f8efbbe1b41.png"]) writeFileSync(join(dir, name), "x");
+  const chart = svgMarkdown('<svg xmlns="http://www.w3.org/2000/svg"></svg>', "Store", dir);
+  assert.match(chart, new RegExp(`^\\n!\\[Store\\]\\(file://${dir}/chart-[0-9a-f]{16}\\.svg\\)\\n$`));
+  const [, chartName] = chart.match(/\/(chart-[0-9a-f]{16}\.svg)\)/);
   prepareMediaDir(dir);
-  assert.deepEqual(readdirSync(dir), ["f4031f8efbbe1b41.png"]);
+  assert.deepEqual(readdirSync(dir).sort(), [chartName, "f4031f8efbbe1b41.png"].sort());
 }));
 
 test("undecodable, oversized or mislabelled data writes nothing", sandbox((root, dir) => {

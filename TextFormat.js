@@ -303,8 +303,9 @@ var RULE = /^ {0,3}([-*_])[ \t]*(?:\1[ \t]*){2,}$/
 var QUOTE = /^ {0,3}> ?/
 var ITEM = /^( {0,3})([-*+]|(\d{1,9})[.)])( +|$)/
 // The one picture line the bridge writes (media.js image()): a file it saved
-// itself, named by hash, directly in the image directory.
-var PICTURE = /^!\[[^\[\]]*\]\(file:\/\/(.*)\/[0-9a-f]{16}\.(?:png|jpg|webp|svg|gif)\)$/
+// itself, named by hash, directly in the image directory. Charts use
+// chart-<hash>.svg so an old agent SVG under <hash>.svg is never drawn (#279).
+var PICTURE = /^!\[[^\[\]]*\]\(file:\/\/(.*)\/(?:[0-9a-f]{16}\.(?:png|jpg|webp|gif)|chart-[0-9a-f]{16}\.svg)\)$/
 
 // The spaces and the list and quote markers a line begins with, tabs written as
 // spaces up to every fourth column, and what follows them. Stops at limit columns.

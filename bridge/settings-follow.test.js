@@ -650,3 +650,22 @@ test("a settings folder that cannot be watched is said, and starts at Guide (#27
   assert.equal(run.events.find((e) => e.type === "ready").trust, "guide");
   assert.equal(run.events.filter((e) => e.type === "diagnostic" && /^Not following /.test(e.text)).length, 1);
 });
+
+test("YOLO in the file emits permission_end only for cards the bridge answered, not secret paths (#279)", async () => {
+  const secretCall = { toolCallId: "sec1", title: "Read ~/.ssh/id_rsa", kind: "read", rawInput: { file_path: "~/.ssh/id_rsa" } };
+  const plainCall = { toolCallId: "pln1", title: "Write ~/probe", kind: "edit" };
+  let secretCard, plainCard;
+  const run = await runBridge({ settings: { trust: "mechanic", permissionMode: "permission" }, messages: [async (ctx) => {
+    ctx.send({ type: "prompt", text: "PLEASE_TOOL " + JSON.stringify([secretCall, plainCall]) });
+    await ctx.until(() => ctx.events.filter((e) => e.type === "permission").length === 2, "both cards");
+    secretCard = ctx.events.find((e) => e.type === "permission" && e.toolCallId === "sec1");
+    plainCard = ctx.events.find((e) => e.type === "permission" && e.toolCallId === "pln1");
+    await put({ trust: "mechanic", permissionMode: "yolo" }, { trust: "mechanic", permissionMode: "yolo" })(ctx);
+    await ctx.until((e) => e.type === "permission_end" && e.id === plainCard.id, "permission_end for plain card");
+    // Secret card is still waiting; answer it now so the turn finishes.
+    ctx.send({ type: "permission", id: secretCard.id, optionId: "reject" });
+    await ctx.until((e) => e.type === "done" || e.type === "error", "turn end");
+  }] });
+  const ended = run.events.filter((e) => e.type === "permission_end").map((e) => e.id);
+  assert.deepEqual(ended, [plainCard.id]);
+});

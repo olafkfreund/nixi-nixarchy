@@ -190,6 +190,18 @@ test("a late Mechanic report after /guide leaves the owner's turn running (M4b)"
   assert.deepEqual(modesSet(run), ["default", "plan"]);
 });
 
+test("a late Mechanic report after a file switch to Guide leaves the owner's turn running (M4b)", async (t) => {
+  const run = await runBridge({ settings: mechanic, script: await quick(t, "400"), env: { FAKE_AGENT_MODE_REPORT: "stale" },
+    messages: [sleep(500),
+      async ({ write, until }) => { write({ type: "prompt", text: "HOLD_TURN" }); await until((e) => e.type === "text", "the turn"); },
+      async ({ home, until }) => {
+        writeFileSync(join(home, ".config", "omarchy", "nixi.json"), JSON.stringify({ trust: "guide" }));
+        await until((e) => e.type === "settings" && e.source === "file" && e.trust === "guide", "settings guide");
+      }, sleep(500)] });
+  untouched(run);
+  assert.deepEqual(modesSet(run), ["default", "plan"]);
+});
+
 test("a Mechanic report that outlasts /guide's tolerance stops the owner's turn (M4b)", async () => {
   const run = await runBridge({ settings: mechanic, env: { FAKE_AGENT_MODE_REPORT: "stale-only" },
     messages: [sleep(5200), ...switchDuringTurn("guide"), sleep(500),
