@@ -1437,7 +1437,7 @@ let modeGuard = false;           // armed once the first mode is set
 let modeQueue = Promise.resolve();
 let modeSent;                    // the mode Nixi asked for last
 let modeSaid;                    // { id, fitted }: the agent's last report since the last set; fitted: it was right then
-const modeAsked = new Map();     // mode -> Nixi's own sets of it, in flight or settled within MODE_ECHO_MS
+const modeAsked = new Map();     // mode -> number of sets still tolerating reports of it
 const modeSetFor = {};           // level -> the mode Nixi used for it, which can be the fallback
 let modeRestoring = false;
 let modeSets = 0;                // sets of the restore under way, or of the last one while its time runs
@@ -1455,14 +1455,14 @@ const modeWrong = () => modeSaid !== undefined && !modeFits(modeSaid.id) && !(mo
 
 // One change at a time, so the agent ends in the mode of the last one (#279). targetTrust is explicit so the mode
 // can be applied BEFORE the global `trust` is updated; without it, the level in force when the change is sent.
-function applyTrustMode(targetTrust) {
-  const run = modeQueue.then(() => setTrustMode(targetTrust ?? effectiveTrust()));
+function applyTrustMode(targetTrust, ownerSwitch = false) {
+  const run = modeQueue.then(() => setTrustMode(targetTrust ?? effectiveTrust(), ownerSwitch));
   modeQueue = run.catch(() => {});
   return run;
 }
 
 // Returns the mode the agent's answer names, if it names one.
-async function setTrustMode(level) {
+async function setTrustMode(level, ownerSwitch) {
   const { allowed, known } = trustModes(agentName, level);
   const modeId = modeFor(level);
   if (modeId === undefined) {
@@ -1475,8 +1475,9 @@ async function setTrustMode(level) {
     emit({ type: "diagnostic", text: `Session mode ${allowed[0]} is not offered by this agent; using ${modeId}` });
   const before = modeSaid;
   modeSaid = undefined;          // said before this set, so out of date once it is answered
+  const asked = ownerSwitch && modeSent !== undefined && modeSent !== modeId ? [modeSent, modeId] : [modeId];
   modeSent = modeSetFor[level] = modeId;
-  modeAsked.set(modeId, (modeAsked.get(modeId) || 0) + 1);
+  for (const id of asked) modeAsked.set(id, (modeAsked.get(id) || 0) + 1);
   try {
     if (sessionModeIds().includes(modeId)) {
       await withModeTimeout(connection.setSessionMode({ sessionId, modeId }));
@@ -1497,7 +1498,7 @@ async function setTrustMode(level) {
   } finally {
     // Not at once: the agent's report of a switch can come after its answer, and after the next switch's.
     setTimeout(() => {
-      modeAsked.set(modeId, modeAsked.get(modeId) - 1);
+      for (const id of asked) modeAsked.set(id, modeAsked.get(id) - 1);
       if (!modeWrong() && ![...modeAsked.values()].some(Boolean)) modeSets = 0;
       judgeMode();
     }, MODE_ECHO_MS).unref();
@@ -1713,7 +1714,7 @@ input.on("line", (line) => {
     }
     (async () => {
       if (refused) throw new Error(CODEX_GUIDE_REFUSAL);
-      if (connection && sessionId) await applyTrustMode(next);
+      if (connection && sessionId) await applyTrustMode(next, true);
       // An overtaken switch writes nothing, or the file would end on the older choice. Guide still does
       // until a newer write is queued: the newer switch can fail.
       if (next === "guide" ? gen > trustWrite : gen === switches.trust) {

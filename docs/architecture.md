@@ -328,8 +328,11 @@ permission mode in `nixi.json`; anything else is Guide.
   the other one Nixi knows, and one that offers neither is refused. Claude's
   bypass mode is switched off for the session.
 
-  Limits: only what the agent reports can be judged. A mode Nixi asked for itself
-  is tolerated while that change runs and for 5 seconds after it. A change of
+  The guard judges only modes the agent reports. It tolerates the requested mode
+  while the call runs and for 5 seconds after it succeeds, fails or times out.
+  When the owner switches levels, the same tolerance covers the mode Nixi last
+  sent. Permission requests still follow the level in force. When the tolerance
+  ends, the guard checks the last reported mode against that level. A change of
   permissions without a change of mode is not seen. An agent that has no modes
   relies on the permission requests alone.
 

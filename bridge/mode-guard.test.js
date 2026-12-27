@@ -182,6 +182,23 @@ function untouched(run) {
 
 // ---- the owner's own switches
 
+test("a late Mechanic report after /guide leaves the owner's turn running (M4b)", async () => {
+  const run = await runBridge({ settings: mechanic, env: { FAKE_AGENT_MODE_REPORT: "stale" },
+    messages: [sleep(5200), ...switchDuringTurn("guide"), sleep(5200)] });
+  assert.deepEqual(acks(run), [[true, "guide"]]);
+  untouched(run);
+  assert.deepEqual(modesSet(run), ["default", "plan"]);
+});
+
+test("a Mechanic report that outlasts /guide's tolerance stops the owner's turn (M4b)", async () => {
+  const run = await runBridge({ settings: mechanic, env: { FAKE_AGENT_MODE_REPORT: "stale-only" },
+    messages: [sleep(5200), ...switchDuringTurn("guide"), sleep(500),
+      ({ events }) => assert.ok(!events.some((e) => e.type === "done"), "the turn stopped during the tolerance"), noticed] });
+  assert.equal(cancels(run), 1);
+  assert.deepEqual(modesSet(run), ["default", "plan", "plan"]);
+  assert.match(notices(run)[0].text, /default mode, which Guide does not allow/);
+});
+
 test("the owner's own switch stops nothing, also when the agent answers it late (O8)", async (t) => {
   const env = { FAKE_AGENT_MODE_REPORT: "echo", FAKE_AGENT_SLOW_MODE: "800" };
   const run = await runBridge({ env, script: await quick(t, saves), messages: [...switchDuringTurn("mechanic"), sleep(1700)] });
