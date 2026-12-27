@@ -148,6 +148,11 @@ test("links: one per label, and only http and https may be opened (#42)", () => 
   assert.equal(rich("[docs](https://nix.dev/a_(b)?x=1&y=2)"), '<p><a href="https://nix.dev/a_(b)?x=1&amp;y=2">docs</a></p>');
   assert.equal(rich("see https://nix.dev/x. and <http://a.example>"), '<p>see <a href="https://nix.dev/x">https://nix.dev/x</a>. and <a href="http://a.example">http://a.example</a></p>');
   // A label that is an address is one link to the target, not a second link that swallows it.
+  // An address with Markdown escapes or character references opens what it stands for, as before our own renderer.
+  for (const [typed, href] of [["https://e.org/F_\\(m\\)", "https://e.org/F_(m)"], ["https://e.org/a\\)b", "https://e.org/a)b"],
+    ["https://e.org/?a=1&amp;b=2", "https://e.org/?a=1&amp;b=2"], ["https://e.org/?q=&quot;&#60;", "https://e.org/?q=&quot;&lt;"],
+    ["https://e.org/\\&amp;", "https://e.org/&amp;amp;"], ["https://e.org/a\\b", "https://e.org/a\\b"], ["https://e.org/&#10;x", "https://e.org/&amp;#10;x"]])
+    assert.equal(rich(`[x](${typed})`), `<p><a href="${href}">x</a></p>`, typed);
   assert.equal(rich("[https://nix.dev](https://nix.dev)"), '<p><a href="https://nix.dev">https://nix.dev</a></p>');
   assert.equal(rich("See [the manual at https://nix.dev/manual](https://nix.dev/manual/nix)."), '<p>See <a href="https://nix.dev/manual/nix">the manual at https://nix.dev/manual</a>.</p>');
   assert.equal(rich("[a [b](http://b.example) <http://c.example>](http://a.example)"), '<p><a href="http://a.example">a b http://c.example</a></p>');
@@ -202,10 +207,11 @@ test("entities are shown as their characters, and never make markup (#279)", () 
   assert.equal(rich('&lt;img src="x"&gt; &#60;b&#62; &#x3c;br&#x3e;'), "<p>&lt;img src=&quot;x&quot;&gt; &lt;b&gt; &lt;br&gt;</p>");
   // Once only, and not as Markdown.
   assert.equal(rich("&amp;lt; &#38;lt; &#42;a&#42; &#91;a](http://a.example)"), '<p>&amp;lt; &amp;lt; *a* [a](<a href="http://a.example">http://a.example</a>)</p>');
-  // Typed: in code, behind a backslash, in a link target, and what is no entity.
+  // Typed: in code, behind a backslash, and what is no entity. In a link target it is read, and stays inside the attribute.
   assert.equal(rich("`&lt;`\n\n```\n&lt;\n```"), `<p>${CODE}&amp;lt;</code></p><pre>&amp;lt;</pre>`);
   assert.equal(rich("\\&lt; &\\#60; &lt\\;"), "<p>&amp;lt; &amp;#60; &amp;lt;</p>");
-  assert.equal(rich("[a](http://a.example/?x&lt;y)"), '<p><a href="http://a.example/?x&amp;lt;y">a</a></p>');
+  assert.equal(rich("[a](http://a.example/?x&lt;y)"), '<p><a href="http://a.example/?x&lt;y">a</a></p>');
+  assert.equal(rich("[a](http://a.example/&quot;&gt;&lt;img)"), '<p><a href="http://a.example/&quot;&gt;&lt;img">a</a></p>');
   for (const no of ["&nosuch;", "&constructor;", "&toString;", "&lt", "&;", "&#;", "&#x;", "&#0;", "&#9;", "&#10;", "&#x1b;", "&#127;", "&#x9f;",
     "&#xD800;", "&#xdfff;", "&#xFFFC;", "&#65532;", "&#x110000;", "&#9999999;"])
     assert.equal(rich(no), `<p>${no.replace("&", "&amp;")}</p>`, no);

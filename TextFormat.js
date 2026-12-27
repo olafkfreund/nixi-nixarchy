@@ -47,6 +47,14 @@ function decode(text) {
   })
 }
 
+// What a backslash makes plain: ASCII punctuation.
+var ESCAPABLE = /[!-\/:-@\[-`{-~]/
+
+// The address a [label](target) stands for. In \&amp; the "&" is text and begins no entity.
+function target(typed) {
+  return typed.split(/(\\[!-\/:-@\[-`{-~])/).map(function(part, i) { return i % 2 ? part.charAt(1) : decode(part) }).join("")
+}
+
 // Only http and https may be handed to the desktop. The link target and its
 // visible label are both agent-authored, so a label need not describe where it
 // goes, and xdg-open dispatches any other scheme to a registered handler. This
@@ -181,7 +189,7 @@ function inline(text) {
       var next = text.charAt(i + 1)
       if (next === "\n") { flush(); out.push("<br/>"); i += 2; continue }
       // Written on its own: in \&lt; the "&" is text and begins no entity.
-      if (/[!-\/:-@\[-`{-~]/.test(next)) { flush(); out.push(esc(next)); i += 2; continue }
+      if (ESCAPABLE.test(next)) { flush(); out.push(esc(next)); i += 2; continue }
     } else if (c === "\n") {
       // Two spaces before the line end are a hard break. Flushed per line, so
       // the text waiting in buf never grows past one line.
@@ -245,6 +253,7 @@ function inline(text) {
       var stop = Math.min(text.length, from + LIMIT)
       for (; to < stop; to++) {
         var d = text.charAt(to)
+        if (d === "\\" && ESCAPABLE.test(text.charAt(to + 1))) { to++; continue }
         if (/\s/.test(d) || d === "<" || d === ">" || (d === ")" && depth === 0)) break
         if (d === "(") depth++
         else if (d === ")") depth--
@@ -260,7 +269,7 @@ function inline(text) {
         var label = close("[", "", 0, false)
         holds(label.deep)
         unlink(label.at)
-        out[label.at] = '<a href="' + esc(text.slice(from, to)) + '">'
+        out[label.at] = '<a href="' + esc(target(text.slice(from, to))) + '">'
         anchors.push([label.at, out.length])
         out.push("</a>")
         i = end + 1

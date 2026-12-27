@@ -89,7 +89,7 @@ def _read_settings(path, local=False):
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:
         if local and os.path.islink(path):
-            raise Unsafe(path)
+            raise Unsafe(path) from None
         return {}
     except OSError as e:
         raise Unsafe(path) from e
