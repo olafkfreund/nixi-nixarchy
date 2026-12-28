@@ -16,6 +16,7 @@ const log = (entry) => appendFileSync(process.env.FAKE_AGENT_LOG, JSON.stringify
 let modeCalls = 0;
 let lastMode = "";
 let modeReports = 0;
+let modeCallsAll = 0;
 let stopTurn = () => {};
 let steeringTurnRunning = false;
 const steeringOutcome = process.env.FAKE_AGENT_STEERING;
@@ -101,12 +102,19 @@ new AgentSideConnection((conn) => ({
     //   changes); stale-only: the second report never comes.
     //   any other value: that mode, before the answer; "once:" in front: only the first time; "twice:": the first
     //   two times; "late:": also 50 ms after the answer; "after:": only then; "start:": only for the one at session start.
+    //   nth:<n>:<ms>:<mode> (#281): only for the nth change, <ms> after it was asked for, that mode and then the one asked
+    //   for; nth-only: without the latter.
     const report = process.env.FAKE_AGENT_MODE_REPORT;
+    const nth = /^nth(-only)?:(\d+):(\d+):(.+)$/.exec(report || "");
     const say = (currentModeId) => conn.sessionUpdate({ sessionId: params.sessionId, update: { sessionUpdate: "current_mode_update", currentModeId } });
     const before = lastMode;
     lastMode = params.modeId;
     if (report?.startsWith("start:")) { if (!before) await say(report.slice("start:".length)); }
     else if (report?.startsWith("after:") && before) setTimeout(() => say(report.slice("after:".length)), 50);
+    else if (nth) {
+      const [, only, n, ms, other] = nth;
+      if (before && ++modeReports === Number(n)) setTimeout(() => say(other).then(() => only || say(params.modeId)), Number(ms));
+    }
     else if (report && before && modeReports++ < (report.startsWith("once:") ? 1 : report.startsWith("twice:") ? 2 : Infinity)) {
       const other = report.replace(/^(once|twice|late):/, "");
       if (report === "stale") setTimeout(() => say(before).then(() => say(params.modeId)), 50);
@@ -122,6 +130,8 @@ new AgentSideConnection((conn) => ({
     // Only from the SECOND call on: the first is the one at session start,
     // which runs before `ready` is emitted, so hanging it would fail the
     // session instead of exercising a later trust change. mode2: from the third call on (#279).
+    // mode#<n>: only the nth call (#281).
+    if (process.env.FAKE_AGENT_HANG === `mode#${++modeCallsAll}`) await new Promise(() => {});
     if (/^mode2?$/.test(process.env.FAKE_AGENT_HANG || "") && ++modeCalls > (process.env.FAKE_AGENT_HANG === "mode2" ? 2 : 1)) await new Promise(() => {});
     // FAKE_AGENT_SLOW_MODE=<ms>: answer mode changes late (not the one at session start), so a newer
     // settings change can arrive while one is still being applied (#146). FAKE_AGENT_SLOW_MODE_ID limits it to

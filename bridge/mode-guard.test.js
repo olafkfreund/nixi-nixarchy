@@ -336,6 +336,104 @@ test("a follow to Mechanic that fails puts Guide's mode back too, and a failure 
   }
 });
 
+// ---- a slow agent or disk (#281)
+
+// A switch to Mechanic whose save takes `ms`, or never ends, or fails after it. `also`: more changes to the copy.
+const slowSave = (t, { ms = 1000, fails = false, also = [] } = {}) => copyWith(t, "bridge.js", "const MODE_ECHO_MS", "5000", "400",
+  { load: false, also: [["await mergeSettings({ trust: next })", "await mergeSettings",
+    `await new Promise((r) => { if (${ms}) setTimeout(r, ${ms}); }); if (${fails}) throw new Error("disk"); await mergeSettings`], ...also] });
+const stoppedOnce = (run) => {
+  assert.equal(cancels(run), 1);
+  assert.equal(fatals(run).length, 0);
+  assert.equal(notices(run).length, 1);
+  assert.match(notices(run)[0].text, /default mode, which Guide does not allow\. Nixi stopped the turn/);
+};
+
+test("#281 O1: a /mechanic that is saved slowly stops nothing", async (t) => {
+  const run = await runBridge({ settings: {}, script: await slowSave(t), env: { FAKE_AGENT_MODE_REPORT: "echo" },
+    messages: [...switchDuringTurn("mechanic"), sleep(700)] });
+  assert.deepEqual(acks(run), [[true, "mechanic"]]);
+  untouched(run);
+  assert.deepEqual(modesSet(run), ["plan", "default"]);
+});
+
+test("#281 O2: a /mechanic that is saved slowly and fails stops nothing, and Guide's mode is put back", async (t) => {
+  // The old mode is reported 700 ms into the reset: the time after the failed save is over, the reset's own is not.
+  const env = { FAKE_AGENT_SLOW_MODE: "1000", FAKE_AGENT_SLOW_MODE_ID: "plan", FAKE_AGENT_MODE_REPORT: "nth:2:700:default" };
+  const run = await runBridge({ settings: {}, script: await slowSave(t, { fails: true }), env,
+    messages: [...switchDuringTurn("mechanic"), sleep(1800)] });
+  assert.deepEqual(acks(run), [[false, "guide"]]);
+  untouched(run);
+  assert.deepEqual(modesSet(run), ["plan", "default", "plan"]);
+});
+
+// The first /guide is never answered; the second comes when the time for the first is over.
+const guideTwice = [...switchDuringTurn("guide"), sleep(700), ({ write }) => write({ type: "trust", trust: "guide" }), ackCount(2)];
+const unanswered = { FAKE_AGENT_HANG: "mode#2", NIXI_MODE_TIMEOUT_MS: "300" };
+
+test("#281 O3: a second /guide after one that was not answered stops nothing for a late report of the old mode", async (t) => {
+  const run = await runBridge({ settings: mechanic, script: await quick(t), env: { ...unanswered, FAKE_AGENT_MODE_REPORT: "nth:2:50:default" },
+    messages: [...guideTwice, sleep(700)] });
+  assert.deepEqual(acks(run), [[false, "guide"], [true, "guide"]]);
+  untouched(run);
+  assert.deepEqual(modesSet(run), ["default", "plan", "plan"]);
+});
+
+test("#281 O4: an agent that stays in the old mode after a second /guide is caught", async (t) => {
+  const run = await runBridge({ settings: mechanic, script: await quick(t), env: { ...unanswered, FAKE_AGENT_MODE_REPORT: "nth-only:2:50:default" },
+    messages: [...guideTwice, noticed] });
+  stoppedOnce(run);
+  assert.deepEqual(modesSet(run), ["default", "plan", "plan", "plan"]);
+});
+
+test("#281 O4: an agent that stays in Mechanic's mode after a failed save is caught", async (t) => {
+  const run = await runBridge({ settings: {}, script: await slowSave(t, { fails: true }), env: { FAKE_AGENT_MODE_REPORT: "nth-only:2:50:default" },
+    messages: [...switchDuringTurn("mechanic"), noticed] });
+  stoppedOnce(run);
+  assert.deepEqual(modesSet(run), ["plan", "default", "plan", "plan"]);
+});
+
+test("#281 O4: Mechanic's mode is not left alone for a save that never ends", async (t) => {
+  const also = [["const MODE_SAVE_MS", "30000", "800"]];
+  const run = await runBridge({ settings: {}, script: await slowSave(t, { ms: 0, also }), env: { FAKE_AGENT_MODE_REPORT: "nth-only:1:50:default" },
+    messages: [async ({ write, until }) => { write({ type: "prompt", text: "HOLD_TURN" }); await until((e) => e.type === "text", "the turn"); },
+      ({ write }) => write({ type: "trust", trust: "mechanic" }), sleep(700),
+      ({ events }) => assert.equal(notices({ events }).length, 0, "stopped before the limit"), noticed] });
+  stoppedOnce(run);
+  assert.deepEqual(modesSet(run), ["plan", "default", "plan"]);
+});
+
+test("#281 O4: /guide during a save ends the time for Mechanic's mode, not the save", async (t) => {
+  const run = await runBridge({ settings: {}, script: await slowSave(t, { ms: 3000 }), env: { FAKE_AGENT_MODE_REPORT: "nth-only:2:50:default" },
+    messages: [async ({ write, until }) => { write({ type: "prompt", text: "HOLD_TURN" }); await until((e) => e.type === "text", "the turn"); },
+      ({ write }) => write({ type: "trust", trust: "mechanic" }), sleep(700), ({ write }) => write({ type: "trust", trust: "guide" }), noticed,
+      ({ events }) => assert.equal(acks({ events }).length, 0, "the save had ended before the stop")] });
+  stoppedOnce(run);
+  assert.deepEqual(modesSet(run), ["plan", "default", "plan", "plan"]);
+});
+
+test("#281: a reset behind a newer /guide does not make that one's time longer", async (t) => {
+  // The file's switch to Mechanic is still with the agent when /guide comes. /guide is not answered, and the reset for
+  // the file's switch goes out after it. 1.2 s into the reset the time of /guide is over.
+  const env = { FAKE_AGENT_SLOW_MODE: "1000", FAKE_AGENT_HANG: "mode#3", NIXI_MODE_TIMEOUT_MS: "1500", FAKE_AGENT_MODE_REPORT: "nth:3:1200:default" };
+  const run = await runBridge({ settings: {}, script: await quick(t, "700"), env, messages: [
+    async ({ write, until }) => { write({ type: "prompt", text: "HOLD_TURN" }); await until((e) => e.type === "text", "the turn"); },
+    async ({ home }) => {
+      writeFileSync(join(home, ".config", "omarchy", "nixi.json"), JSON.stringify(mechanic));
+      while (!/"modeId":"default"/.test(readFileSync(join(home, "agent.log"), "utf8"))) await sleep(20)();
+    }, ({ write }) => write({ type: "trust", trust: "guide" }), noticed] });
+  stoppedOnce(run);
+  assert.deepEqual(modesSet(run).slice(0, 4), ["plan", "default", "plan", "plan"]);
+});
+
+test("#281: an answer that names another mode does not confirm the one asked for", async (t) => {
+  const run = await runBridge({ settings: mechanic, script: await quick(t, "1500"),
+    env: { NIXI_AGENT: "opencode", FAKE_AGENT_MODES: "config", FAKE_AGENT_MODE_ANSWER: "build" },
+    messages: [...switchDuringTurn("guide"), sleep(1000), ({ write }) => write({ type: "trust", trust: "guide" }), ackCount(2), sleep(900),
+      ({ events }) => assert.equal(events.filter((e) => e.type === "done").length, 0, "the turn stopped in the second switch's time")] });
+  assert.deepEqual(acks(run), [[true, "guide"], [true, "guide"]]);
+});
+
 // ---- the agent's own changes, crossed with the owner's
 
 test("Guide, Mechanic, Guide, then the agent goes to default: caught when the time is up, not kept (O8)", async (t) => {
