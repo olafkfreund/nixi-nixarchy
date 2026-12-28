@@ -44,6 +44,10 @@ type, and choosing one puts its answer in the card, with no network.
 
 ## Install
 
+To let an agent do it, tell it:
+
+> Install and configure https://github.com/olafkfreund/nixi-nixarchy on this system. Follow its AGENTS.md.
+
 ### nixarchy
 
 Nothing to do: nixarchy ships Nixi on (`services.nixi.enable = true`), and the
