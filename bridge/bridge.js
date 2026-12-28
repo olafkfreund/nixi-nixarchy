@@ -1459,13 +1459,18 @@ async function withModeTimeout(promise) {
 }
 
 const MODE_ECHO_MS = 5000;       // how long after Nixi's own set the agent may still report that mode
+const MODE_SAVE_MS = 30000;      // how long a save may keep Mechanic's mode tolerated before it is in force (#281)
 let modeGuard = false;           // armed once the first mode is set
 let modeQueue = Promise.resolve();
+let modePending = 0;             // sets under way or waiting in it
 let modeSent;                    // the mode Nixi asked for last
 let modeSaid;                    // { id, fitted }: the agent's last report since the last set; fitted: it was right then
-const modeAsked = new Map();     // mode -> number of sets still tolerating reports of it
+let modeOpen = new Set();        // the mode the agent confirmed last and those Nixi sent since: it can be in any of them
+let endModeSave = () => {};      // ends the tolerance of a switch to Mechanic that is being saved
+const modeAsked = new Map();     // mode -> number of sets and saves still tolerating reports of it
 const modeSetFor = {};           // level -> the mode Nixi used for it, which can be the fallback
 let modeRestoring = false;
+let modeTimes = 0;               // sets whose time for a late report still runs; a save is not one
 let modeSets = 0;                // sets of the restore under way, or of the last one while its time runs
 let modeStopped = false;         // a turn was stopped for the mode and the notice has not said so yet
 
@@ -1479,10 +1484,36 @@ const modeFor = (level) => trustModes(agentName, level).known.find((id) => offer
 const modeFits = (id) => trustModes(agentName, effectiveTrust()).allowed.includes(id) || modeSetFor[effectiveTrust()] === id;
 const modeWrong = () => modeSaid !== undefined && !modeFits(modeSaid.id) && !(modeAsked.get(modeSaid.id) > 0);
 
+// Returns what ends it. Not at once: the agent's report of a switch can come after its answer, and after the next one's.
+function tolerateModes(ids, ofSet = true) {
+  if (ofSet) modeTimes++;
+  for (const id of ids) modeAsked.set(id, (modeAsked.get(id) || 0) + 1);
+  let ending = false;
+  return () => {
+    if (ending) return;
+    ending = true;
+    setTimeout(() => {
+      for (const id of ids) modeAsked.set(id, modeAsked.get(id) - 1);
+      if (ofSet) modeTimes--;
+      if (!modeWrong() && modeTimes === 0) modeSets = 0;
+      judgeMode();
+    }, MODE_ECHO_MS).unref();
+  };
+}
+
+// #281: the agent is in Mechanic's mode already while a slow disk still has Guide in force.
+function tolerateModeSave() {
+  endModeSave = tolerateModes([modeSetFor.mechanic], false); // the mode it asked for; the agent's answer can offer others
+  setTimeout(endModeSave, MODE_SAVE_MS).unref();
+  return endModeSave;
+}
+
 // One change at a time, so the agent ends in the mode of the last one (#279). targetTrust is explicit so the mode
 // can be applied BEFORE the global `trust` is updated; without it, the level in force when the change is sent.
 function applyTrustMode(targetTrust, ownerSwitch = false) {
-  const run = modeQueue.then(() => setTrustMode(targetTrust ?? effectiveTrust(), ownerSwitch));
+  if (ownerSwitch) endModeSave();
+  modePending++;
+  const run = modeQueue.then(() => setTrustMode(targetTrust ?? effectiveTrust(), ownerSwitch)).finally(() => { modePending--; });
   modeQueue = run.catch(() => {});
   return run;
 }
@@ -1501,40 +1532,40 @@ async function setTrustMode(level, ownerSwitch) {
     emit({ type: "diagnostic", text: `Session mode ${allowed[0]} is not offered by this agent; using ${modeId}` });
   const before = modeSaid;
   modeSaid = undefined;          // said before this set, so out of date once it is answered
-  const asked = ownerSwitch && modeSent !== undefined && modeSent !== modeId ? [modeSent, modeId] : [modeId];
+  const settled = tolerateModes(ownerSwitch ? new Set([...modeOpen, modeId]) : [modeId]);
   modeSent = modeSetFor[level] = modeId;
-  for (const id of asked) modeAsked.set(id, (modeAsked.get(id) || 0) + 1);
+  modeOpen.add(modeId);
   try {
     if (sessionModeIds().includes(modeId)) {
       await withModeTimeout(connection.setSessionMode({ sessionId, modeId }));
+      modeOpen = new Set([modeId]);
       return;
     }
     // OpenCode offers its modes as a config option rather than ACP session modes.
-    return await withModeTimeout(connection.setSessionConfigOption({ sessionId, configId: modeOption(configOptions).id, value: modeId })
+    const answered = await withModeTimeout(connection.setSessionConfigOption({ sessionId, configId: modeOption(configOptions).id, value: modeId })
       .then((response) => {
         configOptions = response.configOptions || configOptions;
         modeReported(modeOf(response.configOptions));
         return modeOf(response.configOptions);
       }));
+    if (answered === undefined || answered === modeId) modeOpen = new Set([modeId]);
+    return answered;
   } catch (error) {
     // Not changed, so what it said before still counts. Except when it never answered and the mode was right when
     // it was reported: such an agent keeps the conversation (#40).
     if (!(error.timedOut && before?.fitted)) modeSaid ??= before;
     throw error;
   } finally {
-    // Not at once: the agent's report of a switch can come after its answer, and after the next switch's.
-    setTimeout(() => {
-      for (const id of asked) modeAsked.set(id, modeAsked.get(id) - 1);
-      if (!modeWrong() && ![...modeAsked.values()].some(Boolean)) modeSets = 0;
-      judgeMode();
-    }, MODE_ECHO_MS).unref();
+    settled();
   }
 }
 
-// The mode of the level in force again, after a switch to Mechanic that did not happen (#279).
+// The mode of the level in force again, after a switch to Mechanic that did not happen (#279). Still part of the
+// owner's switch, so the agent may yet report the mode it is leaving (#281). Not when another set is under way: a newer
+// switch has its own time for that, and this must not make it longer.
 async function resetMode() {
   if (!connection || !sessionId) return;
-  try { await applyTrustMode(); } catch (error) {
+  try { await applyTrustMode(undefined, modePending === 0); } catch (error) {
     if (!shuttingDown) emit({ type: "diagnostic", text: `Could not set the session mode again: ${error.message}` });
   }
 }
@@ -1747,7 +1778,8 @@ input.on("line", (line) => {
       // until a newer write is queued: the newer switch can fail.
       if (next === "guide" ? gen > trustWrite : gen === switches.trust) {
         trustWrite = gen;
-        await mergeSettings({ trust: next });
+        const saved = next === "mechanic" ? tolerateModeSave() : () => {};
+        try { await mergeSettings({ trust: next }); } finally { saved(); }
         localGave.trust = true;
         if (held.trust === gen) held.trust = 0;
       }
