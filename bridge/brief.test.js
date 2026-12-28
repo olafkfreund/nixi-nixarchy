@@ -55,7 +55,7 @@ test("Codex and OpenCode get no Claude meta (#275)", async () => {
 });
 
 test("a missing brief is one diagnostic, and the session still starts (#275)", async (t) => {
-  const script = await copyWith(t, "bridge.js", '"../share/CLAUDE.md"', "CLAUDE.md", "no-such-brief.md", { load: false });
+  const script = await copyWith(t, "bridge.js", 'readFileSync(new URL("../share/CLAUDE.md"', "CLAUDE.md", "no-such-brief.md", { load: false });
   const { meta, events } = await run({ configDir: true, script });
   assert.equal(meta.systemPrompt, undefined);
   assert.equal(aboutBrief(events).length, 1);
@@ -84,7 +84,7 @@ test("OpenCode gets no brief outside nixi's config directory (#284)", async () =
 });
 
 test("a missing brief is one diagnostic for OpenCode, and the session still starts (#284)", async (t) => {
-  const script = await copyWith(t, "bridge.js", '"../share/CLAUDE.md"', "CLAUDE.md", "no-such-brief.md", { load: false });
+  const script = await copyWith(t, "bridge.js", 'fileURLToPath(new URL("../share/CLAUDE.md"', "CLAUDE.md", "no-such-brief.md", { load: false });
   const { config, events } = await opencode({ configDir: true, script });
   assert.equal(config.instructions, undefined);
   assert.equal(aboutBrief(events).length, 1);

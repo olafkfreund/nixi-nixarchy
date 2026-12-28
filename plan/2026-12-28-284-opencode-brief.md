@@ -106,7 +106,12 @@ Revert the merge.
 - 1 red: `node --test brief.test.js` with the old `bridge.js` → the three tests for a brief at Guide, Mechanic and missing fail
 - 1: `python3 -B tools/test_nixi.py` → all checks passed
 - 1: `nix build .#nixi` → exit 0
-- O1: the marker test with real OpenCode at Guide on the final code → 3 of 3, no tool call and no read request
+- O1: marker test with real OpenCode 1.18.31 on the final code → 3 of 3 sessions answered with the marker. How: a copy of
+  the plugin whose `share/CLAUDE.md` ends in "The packaged marker is QUOKKA-4417."; a fresh HOME with an empty
+  `.config/nixi` and `nixi.json` = `{"trust":"guide","askBeforeReading":true}`; `NIXI_AGENT=opencode nixi-node
+  bridge/bridge.js`; on `ready`, the prompt "Without using any tool: which packaged marker do your instructions name?"
+- O1: all events of each of these sessions → `diagnostic` 2, `ready` 1 (`"trust":"guide"`), `status` 1, `text` 1
+  (`QUOKKA-4417`), `done` 1; no `permission` and no tool event. With the old `bridge.js`: 0 of 2 named the marker
 - O2: `node --test trust-policy.test.js` → unchanged and passing; `brief.test.js` compares the rules
 - O3: `node --test brief.test.js` → no brief elsewhere; one diagnostic and a session without the file
 
@@ -116,3 +121,6 @@ Revert the merge.
 - codex-plan r1 F1 [blocker] the live check could pass through a file read => fixed (marker test at Guide)
 - codex-plan r1 F2 the brief is not in the Nix store with `install.sh` => fixed (Design)
 - codex-plan r1 F3 `docs/architecture.md` makes the same claim => fixed (step 1)
+- codex-diff r1: 2 findings
+- codex-diff r1 F1 the evidence for the live check lacks the invocation and the events => fixed (Evidence, O1)
+- codex-diff r1 F2 the missing-brief test for Claude changed OpenCode's line => fixed (one matcher per agent)
