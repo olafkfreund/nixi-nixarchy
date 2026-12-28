@@ -12,6 +12,7 @@ files:
   - bridge/bridge.js
   - bridge/brief.test.js
   - nix/hm-module.nix  # comment
+  - docs/architecture.md
 dependencies: []
 ---
 
@@ -41,8 +42,9 @@ there, with the path of the packaged `share/CLAUDE.md`. OpenCode loads such file
 
 - **Which file:** the plugin ships `share/CLAUDE.md` and Claude gets the same one. It has the text of `share/AGENTS.md`
   plus the part on tables and charts, so nothing has to be packaged.
-- **Safe path:** the file is in the Nix store, not in the directory the agent can write to. This is the choice made for
-  Claude in #275.
+- **Safe path:** the path is taken relative to the bridge, as for Claude in #275. With Nix the file is in the read-only
+  store. With `install.sh` it is in the plugin's checkout, next to the bridge's own code, so who can change the brief
+  there can change the bridge too. It is never the copy in `~/.config/nixi`, where the agent works.
 - **When:** only when the working directory is Nixi's config directory, as for Claude.
 - **The user's own instructions** in `~/.config/opencode` stay. Tried with two files: OpenCode loaded both.
 
@@ -51,25 +53,29 @@ Rejected:
 - Dropping `OPENCODE_DISABLE_PROJECT_CONFIG`: it reopens #63.
 - Putting the text in the first message: it would show up in the conversation, and count as the user's words.
 
-Tried on 2026-12-28 through the real bridge: OpenCode quoted the section in 3 of 3 runs, and the permission tests passed.
+Tried on 2026-12-28 through the real bridge and OpenCode, at Guide with "ask before reading" on, and with a marker word
+that only the packaged file held: 3 of 3 sessions named it on the first turn, with no tool call and no read request.
+Without the change, 0 of 2 did.
 
 ## Done when
 
 | Outcome | Proven by | When |
 | --- | --- | --- |
-| O1 OpenCode gets the packaged brief | `brief.test.js`; the real bridge quotes the "Watching" section | pre-merge |
+| O1 OpenCode gets the packaged brief | `brief.test.js`; the marker test above, repeated on the final code | pre-merge |
 | O2 No settings from the directory, same rules | `trust-policy.test.js`, unchanged; a new check in `brief.test.js` | pre-merge |
 | O3 No brief elsewhere, one diagnostic when it is missing | `brief.test.js` | pre-merge |
 
 ## Steps
 
-1. `bridge/bridge.js:500`: spread `opencodeBrief()` after `opencodePermissions(askBeforeReading)`. The new function stands
-   beside `claudeBrief()` (`:1078`) and returns `{ instructions: [path] }` or `{}`. Correct the comment at `:60-62`, and
-   the one at `nix/hm-module.nix:441`: only Codex reads `AGENTS.md` there.
+1. `bridge/bridge.js:500`: spread `opencodeBrief()` after `opencodePermissions(askBeforeReading)`. The new one stands
+   beside `claudeBrief()` (`:1078`) and returns `{ instructions: [path] }` or `{}`. Correct the text that says OpenCode
+   reads `AGENTS.md` in the working directory: the comments at `:60-62` and `nix/hm-module.nix:441`, and
+   `docs/architecture.md:289`. Only Codex does.
    `bridge/brief.test.js`: for OpenCode at Guide and Mechanic, the config equals the permission rules plus the packaged
-   path, and `disableProjectConfig` is still `"1"`; in another directory there is no `instructions`; a missing file gives
+   path, and `disableProjectConfig` is still `"1"`; in another directory there is no `instructions`; no file gives
    one diagnostic and a session. The test at `:50` keeps its claim that neither agent gets Claude's metadata.
-   → verify by `cd bridge && node --test ./*.test.js`; the new tests fail without the change
+   → verify by `cd bridge && node --test ./*.test.js`; the new tests fail without the change; the marker test with real
+   OpenCode at Guide
    Deps: none
    Traps: `opencodePermissions()` itself stays as it is, because tests compare it exactly.
    Skills: none
@@ -96,3 +102,8 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- codex-plan r1: 3 findings
+- codex-plan r1 F1 [blocker] the live check could pass through a file read => fixed (marker test at Guide)
+- codex-plan r1 F2 the brief is not in the Nix store with `install.sh` => fixed (Design)
+- codex-plan r1 F3 `docs/architecture.md` makes the same claim => fixed (step 1)
