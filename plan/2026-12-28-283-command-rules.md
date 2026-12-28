@@ -49,10 +49,11 @@ has the full text:
   command. Of `$dir/name` the last part counts. Any other name is computed: a click.
 - D5. Always a click: `eval`; text piped or redirected to a shell; `source`/`.` of anything but a plain file name; `trap`
   and `alias` with a computed value; `sh -c` with a computed value.
-  Also a click: a part of Bash itself that takes text as a command or evaluates it, when that text is not plain or holds
-  a `$(` or a backtick: `mapfile -C`, `complete`, `compgen`, `bind`, `enable -f`, `hash -p`, `env -S`, `let`, `declare`,
-  `test`, `[`, `[[`, `unset`, `read`, `printf -v`, `${x@P}`, and `PS4`, `ENV`, `BASH_ENV` or `PROMPT_COMMAND` being set.
-  A variable that is given such text counts too.
+  Also the parts of Bash that take text as a command (`mapfile -C`, `complete`, `compgen`, `bind`, `enable -f`, `hash -p`,
+  `env -S`, `${x@P}`, and setting `PS4`, `ENV`, `BASH_ENV` or `PROMPT_COMMAND`): a click unless the text is plain and is
+  read as a command itself. And the parts that evaluate text as arithmetic or as a variable name (`let`, `declare`,
+  `test`, `[`, `[[`, `((`, `unset`, `read`, `printf -v`): a click when a quoted text with a `$(` or a backtick reaches
+  them, also through a variable. An ordinary `[ "$x" = y ]` is not affected.
 - D6. All rules and readings of today stay and get one more text: the command with the values of D4 filled in.
 - D7. A command given as a list of words is read as those words.
 - D8. The card says "Click yes or no: this can't be answered by a key". The audit log says `kind: "unread"`.

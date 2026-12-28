@@ -26,10 +26,11 @@ the card) follows without a change of its own.
   is computed and means a click: an unset variable, command output, a brace list, a file pattern, `"$@"`.
 - D5. **Always a click:** `eval`; text piped or redirected to a shell; `source` and `.` of anything but a plain file name;
   `trap` and `alias` with a computed value; `sh -c` with a computed value.
-  Also a click: a part of Bash itself that takes text as a command or evaluates it, when that text is not plain or holds
-  a `$(` or a backtick: `mapfile -C`, `complete`, `compgen`, `bind`, `enable -f`, `hash -p`, `env -S`, `let`, `declare`,
-  `test`, `[`, `[[`, `unset`, `read`, `printf -v`, `${x@P}`, and `PS4`, `ENV`, `BASH_ENV` or `PROMPT_COMMAND` being set.
-  A variable that is given such text counts too.
+  Also the parts of Bash that take text as a command (`mapfile -C`, `complete`, `compgen`, `bind`, `enable -f`, `hash -p`,
+  `env -S`, `${x@P}`, and setting `PS4`, `ENV`, `BASH_ENV` or `PROMPT_COMMAND`): a click unless the text is plain and is
+  read as a command itself. And the parts that evaluate text as arithmetic or as a variable name (`let`, `declare`,
+  `test`, `[`, `[[`, `((`, `unset`, `read`, `printf -v`): a click when a quoted text with a `$(` or a backtick reaches
+  them, also through a variable. An ordinary `[ "$x" = y ]` is not affected.
 - D6. **The rules of today stay**, and get one more text to read: the command with every value D4 can work out filled in.
   So a known name that is put together from readable pieces is found by its own rule. The other readings stay too, which
   is what keeps O3 true. Removing them is not part of this work.
@@ -37,7 +38,8 @@ the card) follows without a change of its own.
 - D8. The card's line "a send can't be answered by a key" becomes true for both cases: "Click yes or no: this can't be
   answered by a key". The audit log records such a command as `kind: "unread"`, with its text as for herdr.
 - D9. `SECURITY.md` and `docs/architecture.md` replace the open list of misses with a closed one:
-  1. what a script file, or code given to another program (`python -c`, `ssh host '…'`), does when it runs;
+  1. what a script file, or code given to another program (`python -c`, `ssh host '…'`), does when it runs,
+     and text that only arrives while the command runs and that Bash then evaluates;
   2. a name that means something else on this machine: an alias, a function or a program of the owner's, a changed `PATH`;
   3. a file name put together by the shell, for the rules that look for files (WhatsApp, Nixi's settings);
   4. a command that the agent's own rules let through without asking Nixi.
