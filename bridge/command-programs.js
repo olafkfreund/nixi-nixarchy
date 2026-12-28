@@ -303,13 +303,13 @@ class Reader {
     if (!DECLARES.has(name)) {
       // For this command only: no later command sees it, but its value must still not pass as another one's.
       for (const { name: variable, value, append, index } of prefix) this.assign(variable, append || index || value.type !== "Word" ? null : value, set);
-      this.writes(name, node.suffix.filter((part) => part.type === "Word"), redirects);
+      this.writes(name, words.slice(words.findIndex((word) => word.value === name) + 1).filter((part) => part.type === "Word"), redirects);
       return set;
     }
     const options = node.suffix.filter((part) => part.type === "Word" && /^[-+]/.test(part.value)).map((part) => part.value).join("");
     const parts = node.suffix.filter((part) => part.type === "Assignment");
     const bare = words.slice(words.findIndex((word) => word.value === name) + 1).filter((word) => word.type === "Word" && !/^[-+]/.test(word.value));
-    if (bare.some((word) => word.parts || word.text !== word.value) || /n/.test(options) && name !== "export") this.anyName = true;
+    if (words.some((word) => word.type === "Word" && /[$`{*?[]/.test(word.text)) || bare.some((word) => word.parts || word.text !== word.value) || /n/.test(options) && name !== "export") this.anyName = true;
     if (/i/.test(options)) this.integer = true;
     if (/[iulcaA]/.test(options)) { for (const variable of [...parts.map((part) => part.name), ...bare.map((word) => word.value)]) this.assign(variable, null); return set; }
     // `local a` hides the value a had: it is empty from there on.
@@ -327,15 +327,15 @@ class Reader {
   // Commands that write to a variable they name: its value is computed from then on, and before.
   writes(name, words, redirects) {
     const texts = [...redirects.map((r) => (r.type === "HereDoc" ? { value: r.body.text } : r.type === "HereString" ? r.target : null)).filter(Boolean), ...(name === "printf" ? words : [])];
-
     if (name === "read") this.assign("REPLY", null);
     if (/^(?:mapfile|readarray)$/.test(name)) this.assign("MAPFILE", null);
-    const at = words.findIndex((word) => word.value === "-v");
-    const targets = /^(?:read|mapfile|readarray|getopts|unset|let)$/.test(name) ? words
-      : name === "printf" && at >= 0 ? words.slice(at + 1, at + 2) : name === "wait" ? words : [];
-    for (const word of targets) {
-      if (word.parts?.some((part) => /Expansion$|DoubleQuoted/.test(part.type) && !/^[^$`]*$/.test(part.text))) this.anyName = true;
-      for (const [variable] of word.value.matchAll(/[A-Za-z_]\w*/g)) {
+    // printf only writes with -v as its first word, which an expansion can also turn out to be.
+    const written = name === "printf" ? /^[-$`{]/.test(words[0]?.value ?? "") : /^(?:read|mapfile|readarray|getopts|unset|let|wait)$/.test(name);
+    for (const word of !written ? [] : name === "printf" ? words.slice(0, 2) : words) {
+      if (word.parts?.some((part) => /Expansion$|Glob$/.test(part.type) || (part.type === "DoubleQuoted" && /[$`]/.test(part.text)))) this.anyName = true;
+      // The name can be joined to its option: read -aname.
+      const joined = word.value.startsWith("-") ? Array.from(word.value.slice(1, 40), (_, at) => word.value.slice(at + 1)) : [];
+      for (const [variable] of [word.value, ...joined].flatMap((text) => [...text.matchAll(/[A-Za-z_]\w*/g)])) {
         this.assign(variable, null);
         for (const text of texts) this.given.push([variable, text]);
       }
