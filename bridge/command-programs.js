@@ -31,10 +31,10 @@ const WRAPPERS = {
   taskset: { flags: "ac", none: "p", pre: 1 },
   timeout: { flags: "fpv", vals: "ks", pre: 1, long: "foreground preserve-status verbose kill-after= signal=" },
   stdbuf: { vals: "ioe", long: "input= output= error=" },
-  flock: { flags: "sxeonFv", vals: "wE", text: "c", none: "u", pre: 1, long: "shared exclusive nonblock nb close no-fork verbose timeout= wait= conflict-exit-code= command=" },
+  flock: { flags: "sxeonuFv", vals: "wE", text: "c", pre: 1, long: "shared exclusive nonblock nb unlock close no-fork verbose timeout= wait= conflict-exit-code= command=" },
   command: { flags: "p", none: "vV" },
   exec: { flags: "cl", vals: "a" },
-  xargs: { flags: "0rtxpo", vals: "adEILlnPs", optional: "iel", stdin: true, long: "null no-run-if-empty verbose interactive exit open-tty arg-file= delimiter= max-lines= max-args= max-procs= max-chars= replace= process-slot-var=" },
+  xargs: { flags: "0rtxpo", vals: "adEILlnPs", optional: "iel", stdin: true, long: "null no-run-if-empty verbose interactive exit open-tty arg-file= delimiter= eof max-lines max-args= max-procs= max-chars= replace= process-slot-var=" },
   su: { flags: "lmpfP", vals: "gGsw", text: "c", long: "login preserve-environment pty group= supp-group= shell= command=" },
   runuser: { flags: "lmpfP", vals: "gGswu", text: "c", long: "login preserve-environment pty group= supp-group= shell= command= user=" },
   watch: { flags: "bcdegtxCrwfp", vals: "nqs", joined: true, long: "beep color no-color differences errexit follow chgexit precise no-rerun no-title no-wrap exec interval= equexit= shotsdir=" },
@@ -595,7 +595,11 @@ class Reader {
       if (kind.numeric && /^--?\d+$/.test(arg)) continue;
       for (let j = 1; j < arg.length; j++) {
         const letter = arg[j], rest = arg.slice(j + 1);
-        if (none.includes(letter)) return;
+        // No program follows here, unless this table is wrong: then what cannot be read still needs a click.
+        if (none.includes(letter)) {
+          if (kind !== WRAPPERS.command && args.slice(i + 1).some((item) => /[$`]/.test(only(item) ?? "$"))) this.unread("computed option");
+          return;
+        }
         if (optional.includes(letter)) { if (letter === "i") hole = rest || "{}"; break; }
         if (letter === "S" && text.includes("S")) return rest ? split(plain(rest), args.slice(i + 1)) : split(args[i + 1], args.slice(i + 2));
         if (text.includes(letter)) return this.text([rest ? plain(rest) : args[i + 1] ?? COMPUTED], "computed text for a shell");
@@ -622,6 +626,7 @@ class Reader {
       if (at < 0) return this.input(redirects);
       return this.text([/^(?:-c|--command)$/.test(only(args[at]) ?? "") ? args[at + 1] ?? COMPUTED : COMPUTED], "computed text for a shell");
     }
+    if (kind === WRAPPERS.chrt && !/^\d+$/.test(only(args[i]) ?? "")) return this.unread("computed option");   // the priority may be left out
     for (let skipped = 0; skipped < pre && i < args.length; skipped++, i++) value(args[i]);
     if (kind === WRAPPERS.flock && /^(?:-c|--command)$/.test(only(args[i]) ?? "")) return this.text([args[i + 1] ?? COMPUTED], "computed text for a shell");
     if (kind.joined) return i < args.length ? this.text(args.slice(i), "computed text for a shell") : undefined;
@@ -630,6 +635,8 @@ class Reader {
     if (!rest.length) { if (shellAsked) this.input(redirects); return; }
     // sudo -s gives its words to a shell, and systemd-run fills in variables: both only leave a "$" alive.
     if ((shellAsked || kind.expands) && rest.some((arg) => only(arg)?.includes("$"))) this.unread("computed text for a shell");
+    // No program is called "-c" or "5": the options above were not read as the wrapper reads them.
+    if (/^(?:-.*|[\d.]+\w?)$/s.test(only(rest[0]) ?? "")) this.unread("unknown option of a wrapper");
     this.run(rest, redirects);
   }
 }
