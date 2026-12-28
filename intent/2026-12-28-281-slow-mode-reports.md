@@ -24,7 +24,7 @@ Three cases, each reproduced on `2ed65af` with a test that shortens the five sec
 
 ## Proposed outcome
 
-- **O1.** A `/mechanic` whose save is slow and succeeds does not stop the running turn, and no notice blames the agent.
+- **O1.** A `/mechanic` whose save is slow (up to 30 seconds) and succeeds does not stop the running turn, and no notice blames the agent.
 - **O2.** The same for a `/mechanic` whose save is slow and fails: Guide's mode is put back and the turn runs on.
 - **O3.** A second `/guide` after one the agent did not answer does not stop the turn for a late report of the old mode.
 - **O4.** A mode that stays wrong is still caught: after a failed save, after a repeated `/guide`, when a save never

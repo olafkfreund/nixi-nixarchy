@@ -13,13 +13,13 @@ All in `bridge/bridge.js`, in the mode guard of #279. Decisions M4a and M4b ther
 - D1. `tolerate(ids)` raises the tolerance for some modes and returns the function that ends it: five seconds
   (`MODE_ECHO_MS`) after its first call the tolerance is lowered and the last report is judged again. `setTrustMode` uses
   it in place of its two loops.
-- D2. Nixi remembers every mode it has sent since the last one the agent confirmed, and that one (`modeOpen`). An owner's
-  switch tolerates all of them, not only the mode sent last. A confirmed answer empties the list down to that mode.
-- D3. `resetMode()` counts as part of the owner's switch, because it only runs after one. So D2 applies to it.
+- D2. `modeOpen`: the last mode the agent confirmed and every mode sent since. An owner's switch tolerates all of them. A
+  mode is confirmed only by an answer in time that does not name another mode; that empties the list down to it. What
+  the agent reports or answers on its own never enters it.
+- D3. `resetMode()` counts as part of the owner's switch, unless another set is under way or waiting: then a newer switch
+  has its own tolerance, and the reset must not extend it.
 - D4. While a switch to Mechanic is being saved, Mechanic's mode is tolerated. That ends when the save succeeds or fails,
   when the owner switches again, or after 30 seconds (`MODE_SAVE_MS`), whichever is first; then D1's five seconds run.
-
-What the agent reports on its own never enters `modeOpen`.
 
 ## Alternatives rejected
 
@@ -38,5 +38,6 @@ What the agent reports on its own never enters `modeOpen`.
 ## Verification
 
 - O1, O2, O3: one test each in `bridge/mode-guard.test.js`, red on the old code.
-- O4: one test for each of the four ways, each ending in a stopped turn and a restored mode.
+- O4: one test for each of the four ways, each ending in a stopped turn and a restored mode within its own time limit.
+- D2 and D3: a test for an answer that names another mode, and one for a reset queued behind a newer `/guide`.
 - All other bridge tests stay green, `mode-guard.test.js` above all.
