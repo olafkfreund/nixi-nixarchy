@@ -136,7 +136,11 @@ None here. The release and the update of the hosts are asked for separately.
 
 ## Deviations
 
-None yet.
+- Step 2: found while building, and added to the click rules under D2 and D3: each possible value of a word is tried as an
+  option (`for i in -c -x; do bash $i …`), a computed word that could be `find`'s `-exec`, an unquoted computed value
+  before the program of `env`, a computed script for a shell, and rarer launchers (`strace`, `unshare`, `script` …) whose
+  words must all be readable. Bounds were added for combinations of values, nested wrappers and total work.
+- Step 4: the run is split into eight shares, because starting `shfmt` once per command takes five minutes in one process.
 
 ## Evidence
 
@@ -145,6 +149,14 @@ None yet.
 - 2 red: `node -e isClickOnly` of master's `send-policy.js` over the table → a click for 0 of 149 computed and 0 of 10 resolved commands
 - 3: `node --test bridge/send-policy.test.js bridge/unread-bridge.test.js` → 40 of 40 pass
 - 3 red: `node --test unread-bridge.test.js` with master's `send-policy.js` and `bridge.js` → YOLO card, remembered "always" and OpenCode read tests fail
+- 4: `node tools/count-command-cards.mjs --against <master's send-policy.js>` over 49,278 commands (sha256 e8d9dc4d97c49792…), in eight shares → 301 extra cards (0.61%), 0 lost their click, slowest decision 27.4 ms; every program `shfmt` names is among ours; four syntax disagreements or errors, and `bash -n` agrees with us in all four
+- 5: `node --test bridge/command-programs.test.js` → table `missed` has a case for entries 1 to 3 of the list; entry 4 is not visible in a command
+- O1: `node --test bridge/command-programs.test.js` → pass
+- O2: `node --test bridge/send-policy.test.js` → pass, each resolved name found by its own rule
+- O3: `node tools/count-command-cards.mjs` → 0 commands lost their click
+- O4: `node tools/count-command-cards.mjs` → 0.61% extra cards, under the 2% limit
+- O5: `node --test bridge/command-programs.test.js` → pass, table `missed`
+- O6: `node --test bridge/command-programs.test.js` → pass; slowest hostile input about 0.6 s
 
 ## Review triage
 

@@ -3,7 +3,7 @@
 // What this cannot see is a closed list in SECURITY.md; bridge/testing/command-cases.js has a case for each entry.
 import { forEachChild, parse } from "unbash";
 
-const MAX_LENGTH = 16384, MAX_DEPTH = 8, MAX_VALUES = 64, MAX_NAMES = 500;
+const MAX_LENGTH = 16384, MAX_DEPTH = 8, MAX_VALUES = 64, MAX_NAMES = 500, MAX_VARIANTS = 1024, MAX_WRAPPERS = 32, MAX_STARTS = 10000;
 
 // Every node type this module has been read against. A type a newer parser adds is unread, not skipped.
 const KNOWN = new Set(("Script Statement CompoundList CaseItem Elif Command Redirected Function Coproc If For Select While "
@@ -36,8 +36,12 @@ const WRAPPERS = {
   xargs: { flags: "0rtxpo", vals: "adEILlnPs", optional: "iel", stdin: true, long: "null no-run-if-empty verbose interactive exit open-tty arg-file= delimiter= max-lines= max-args= max-procs= max-chars= replace= process-slot-var=" },
   su: { flags: "lmpfP", vals: "gGsw", text: "c", pre: 1, rest: true, long: "login preserve-environment pty group= supp-group= shell= command=" },
   runuser: { flags: "lmpfP", vals: "gGswu", text: "c", long: "login preserve-environment pty group= supp-group= shell= command= user=" },
+  watch: { flags: "bcdegtxCrwfp", vals: "nqs", joined: true, long: "beep color no-color differences errexit follow chgexit precise no-rerun no-title no-wrap exec interval= equexit= shotsdir=" },
   "systemd-run": { flags: "tPdqGrS", vals: "pEuHM", long: "user system scope pty pipe wait collect quiet no-block same-dir no-ask-password remain-after-exit send-sighup shell unit= property= description= slice= setenv= uid= gid= nice= working-directory= service-type= on-active= on-boot= on-startup= on-unit-active= on-calendar= timer-property=" },
 };
+// More programs that start another one, too rare for options of their own: every word has to be readable, and plain.
+const STARTERS = new Set(("bwrap cgexec chroot dbus-run-session entr firejail gamemoderun ltrace nsenter numactl pkexec prlimit "
+  + "run0 script setarch setpriv strace systemd-inhibit unbuffer unshare uwsm uwsm-app xvfb-run").split(" "));
 const SHELL = /^(?:ba|z|da|k|a|mk)?sh$/;
 // Bash's own commands (`compgen -b`, 5.3). HARMLESS ones start nothing and evaluate nothing they are given.
 export const HARMLESS = new Set((": bg break caller cd compopt continue dirs disown echo exit false fc fg getopts help history "
@@ -45,6 +49,7 @@ export const HARMLESS = new Set((": bg break caller cd compopt continue dirs dis
 const EVALUATES = new Set("[ declare export let local printf read readonly test typeset unset".split(" "));
 const DECLARES = new Set("declare export local readonly typeset".split(" "));
 export const RULED = new Set([...EVALUATES, ..."eval source . trap alias mapfile readarray complete compgen bind enable hash command builtin exec".split(" ")]);
+const OTHERS = new Set("busybox find fish parallel".split(" "));   // starts() has a rule for them
 const RUN_BY_BASH = /^(?:PS[0-4]|ENV|BASH_ENV|PROMPT_COMMAND)$/;
 const SUBSTITUTES = /\$\(|`|\$\{\s/;   // a command inside a text that something evaluates later
 const STDIN = /^(?:-|\/dev\/(?:stdin|fd\/.*)|\/proc\/.*\/fd\/.*)$/;
@@ -60,7 +65,7 @@ export function readCommand(command) {
 let last = {};
 
 function read(command) {
-  const out = { unread: new Set(), lines: [], programs: [] };
+  const out = { unread: new Set(), lines: [], programs: [], starts: 0 };
   try {
     if ((Array.isArray(command) ? command.join(" ") : command).length > MAX_LENGTH) out.unread.add("too long");
     else if (Array.isArray(command)) new Reader(out, 0).run(command.map((word) => plain(String(word))), []);
@@ -90,6 +95,7 @@ class Reader {
     this.values = new Map();           // variable -> [{ word, set }], every plain assignment; null: computed somewhere
     this.known = new Map();            // the word of an assignment -> its values, once worked out
     this.anyName = false;              // something writes to a variable whose name is computed
+    this.wrappers = 0;                 // how many are around the program being read
     this.sites = [];                   // commands, read once every assignment is known
   }
   unread(reason) { this.out.unread.add(reason); }
@@ -379,12 +385,34 @@ class Reader {
   program(path, args, redirects) {
     const name = path.slice(path.lastIndexOf("/") + 1);
     this.out.programs.push(name);
-    if (SHELL.test(name)) return this.shell(name, args, redirects);
+    if (!SHELL.test(name) && !Object.hasOwn(WRAPPERS, name) && !STARTERS.has(name) && !RULED.has(name) && !OTHERS.has(name)) return;
+    const variants = this.variants(args);
+    this.out.starts += variants?.length ?? 0;
+    if (!variants || this.out.starts > MAX_STARTS) return this.unread("too many values");
+    if (this.wrappers === MAX_WRAPPERS) return this.unread("nested too deep");
+    this.wrappers++;
+    for (const words of variants) this.starts(name, words, redirects);
+    this.wrappers--;
+  }
+  // Every combination of the values the words can have, because any of them may be an option: each word of a variant is
+  // one plain text, or computed.
+  variants(args) {
+    let all = [[]];
+    for (const arg of args) {
+      if (!arg.fields || arg.assignment) { for (const words of all) words.push(arg); continue; }
+      if (all.length * arg.fields.length > MAX_VARIANTS) return null;
+      all = arg.fields.length === 1 ? all : all.flatMap((words) => arg.fields.map(() => [...words]));
+      all.forEach((words, i) => { for (const text of arg.fields[i % arg.fields.length]) words.push({ ...plain(text), word: arg.word }); });
+    }
+    return all;
+  }
+  starts(name, args, redirects) {
+    if (SHELL.test(name)) return this.shell(args, redirects);
     if (Object.hasOwn(WRAPPERS, name)) return this.wrapper(WRAPPERS[name], args, redirects);
+    if (STARTERS.has(name)) { if (args.some((arg) => /[$`]/.test(only(arg) ?? "$"))) this.unread(`${name} can run what cannot be read`); return; }
     if (name === "busybox") return this.run(args, redirects);
     if (name === "find") return this.find(args, redirects);
     if (name === "fish" || name === "parallel" || name === "eval") return this.unread(`${name} runs text`);
-    if (name === "watch") return this.text(args.filter((arg) => !/^-/.test(only(arg) ?? "")), "computed text for watch");
     if (EVALUATES.has(name)) {
       if (DECLARES.has(name)) for (const { assignment, set } of args) if (assignment) this.runByBash(assignment, set);
       if (args.some(({ word }) => word && this.substitutes(word) && !(name === "printf" && !args.some((arg) => only(arg) === "-v")))) this.unread("text evaluated by the shell");
@@ -397,7 +425,7 @@ class Reader {
     });
     if (name === "mapfile" || name === "readarray") return args.forEach((arg, i) => {
       const option = only(arg);
-      if (option === undefined ? !arg.whole : /^-[a-zA-Z]*C/.test(option)) this.text(option?.endsWith("C") ? [args[i + 1] ?? COMPUTED] : [COMPUTED], "computed callback");
+      if (option === undefined || /^-[a-zA-Z]*C/.test(option)) this.text(option?.endsWith("C") ? [args[i + 1] ?? COMPUTED] : [COMPUTED], "computed callback");
     });
     if (name === "bind" || name === "enable" || name === "hash" || name === "complete" || name === "compgen") {
       const plainArgs = args.map(only);
@@ -420,9 +448,9 @@ class Reader {
   // A script file may be anything (SECURITY.md), but not text that comes from this command.
   file(item) {
     const path = item?.fields ? only(item) : item?.tail;
-    if (!item || path === undefined || STDIN.test(path) || /[<>]\(/.test(item.text)) this.unread("text given to a shell");
+    if (path === undefined || STDIN.test(path) || /[<>]\(/.test(item.word?.text ?? "")) this.unread("text given to a shell");
   }
-  shell(name, args, redirects) {
+  shell(args, redirects) {
     for (let i = 0; i < args.length; i++) {
       const arg = only(args[i]);
       if (arg === undefined || !/^[-+]./.test(arg)) return this.file(args[i]);
@@ -449,12 +477,15 @@ class Reader {
     this.unread("text given to a shell");
   }
   find(args, redirects) {
+    // A computed word could be -exec itself, or hold it: then the words before a ; or + are a program.
+    if (args.some((arg) => only(arg) === undefined && (!arg.whole || args.some((end) => /^[;+]$/.test(only(end) ?? "")) && !this.executes(args)))) this.unread("computed option");
     args.forEach((arg, i) => {
       if (!/^-(?:exec|execdir|ok|okdir)$/.test(only(arg) ?? "")) return;
       const end = args.findIndex((other, j) => j > i && /^[;+]$/.test(only(other) ?? ""));
       this.run(this.holes(args.slice(i + 1, end < 0 ? undefined : end), "{}"), redirects);
     });
   }
+  executes(args) { return args.some((arg) => /^-(?:exec|execdir|ok|okdir)$/.test(only(arg) ?? "")); }
   // The words of a program that gets a name put in for `hole`: such a word is computed.
   holes(items, hole) { return items.map((item) => (hole && (item.fields ? item.fields.flat() : [item.text]).some((text) => text.includes(hole)) ? { ...COMPUTED, text: item.text } : item)); }
 
@@ -499,6 +530,7 @@ class Reader {
       const word = args[i], name = /^([A-Za-z_]\w*)=/.exec(word.text)?.[1];
       if (!name) break;
       if (RUN_BY_BASH.test(name)) return this.unread("text the shell runs later");
+      if (only(word) === undefined && !word.whole) return this.unread("computed option");
     }
     if (kind.rest) {                   // su: options may follow the user's name
       const at = args.findIndex((arg, j) => j >= i && /^(?:-c|--command)$/.test(only(arg) ?? ""));
@@ -506,6 +538,7 @@ class Reader {
     }
     for (let skipped = 0; skipped < pre && i < args.length; skipped++, i++) value(args[i]);
     if (kind === WRAPPERS.flock && only(args[i]) === "-c") return this.text([args[i + 1] ?? COMPUTED], "computed text for a shell");
+    if (kind.joined) return i < args.length ? this.text(args.slice(i), "computed text for a shell") : undefined;
     let rest = this.holes(args.slice(i), hole);
     if (kind.stdin && rest.length && !hole) rest = [...rest, COMPUTED];   // xargs puts words of its input there
     if (!rest.length) { if (shellAsked) this.input(redirects); return; }
