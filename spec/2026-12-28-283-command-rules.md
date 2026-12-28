@@ -26,6 +26,10 @@ the card) follows without a change of its own.
   is computed and means a click: an unset variable, command output, a brace list, a file pattern, `"$@"`.
 - D5. **Always a click:** `eval`; text piped or redirected to a shell; `source` and `.` of anything but a plain file name;
   `trap` and `alias` with a computed value; `sh -c` with a computed value.
+  Also a click: a part of Bash itself that takes text as a command or evaluates it, when that text is not plain or holds
+  a `$(` or a backtick: `mapfile -C`, `complete`, `compgen`, `bind`, `enable -f`, `hash -p`, `env -S`, `let`, `declare`,
+  `test`, `[`, `[[`, `unset`, `read`, `printf -v`, `${x@P}`, and `PS4`, `ENV`, `BASH_ENV` or `PROMPT_COMMAND` being set.
+  A variable that is given such text counts too.
 - D6. **The rules of today stay**, and get one more text to read: the command with every value D4 can work out filled in.
   So a known name that is put together from readable pieces is found by its own rule. The other readings stay too, which
   is what keeps O3 true. Removing them is not part of this work.
@@ -75,6 +79,6 @@ D6, or are named in D9, or are the gaps that D5 closes (`trap`, `source`) and D3
   six from the intent are in it. A name put together from readable pieces needs a click by its own rule.
 - O3: `never-laxer-cases.js` and all present tests stay green. Over the counted commands, none that needs a click today
   loses it.
-- O4: the count is repeated with the finished code: at most 2% extra. A table of everyday commands without a card is a test.
+- O4: the count is repeated with the finished code, over commands of a fixed time: at most 2% extra. A table of everyday commands without a card is a test.
 - O5: both documents carry D9's list, and each entry of it has a test that shows the miss, so the list stays true.
 - O6: the hostile inputs are a test with a time limit.

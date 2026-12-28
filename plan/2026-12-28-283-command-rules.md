@@ -22,7 +22,7 @@ files:
   - bridge/command-programs.test.js      # new
   - bridge/testing/command-cases.js      # new: the tables
   - bridge/send-policy.js
-  - bridge/bridge.js                     # auditSend only
+  - bridge/bridge.js                     # auditSend, and the early allow for OpenCode reads
   - bridge/*.test.js                     # new cases; present ones only where a card is now intended
   - Conversation.qml                     # one line of text
   - tools/test_nixi.py                   # the same line
@@ -49,6 +49,10 @@ has the full text:
   command. Of `$dir/name` the last part counts. Any other name is computed: a click.
 - D5. Always a click: `eval`; text piped or redirected to a shell; `source`/`.` of anything but a plain file name; `trap`
   and `alias` with a computed value; `sh -c` with a computed value.
+  Also a click: a part of Bash itself that takes text as a command or evaluates it, when that text is not plain or holds
+  a `$(` or a backtick: `mapfile -C`, `complete`, `compgen`, `bind`, `enable -f`, `hash -p`, `env -S`, `let`, `declare`,
+  `test`, `[`, `[[`, `unset`, `read`, `printf -v`, `${x@P}`, and `PS4`, `ENV`, `BASH_ENV` or `PROMPT_COMMAND` being set.
+  A variable that is given such text counts too.
 - D6. All rules and readings of today stay and get one more text: the command with the values of D4 filled in.
 - D7. A command given as a list of words is read as those words.
 - D8. The card says "Click yes or no: this can't be answered by a key". The audit log says `kind: "unread"`.
@@ -75,27 +79,35 @@ as unreadable.
    Deps: none
    Traps: `node_modules` is not in the repository; tests of a worktree need it installed or linked
    Skills: none
-2. `bridge/command-programs.js`: `readCommand(command)` returns `{ unread, text }`: `unread` is true when a click is
-   needed for D2 to D5, `text` is D6's reading. Tables in `bridge/testing/command-cases.js`: `computed`, `resolved` (gets
+2. `bridge/command-programs.js`: `readCommand(command)` takes the text or the list of words and returns
+   `{ unread, text, programs }`: `unread` holds the reasons for a click by D2 to D5 (empty: none), `text` is D6's
+   reading, `programs` the names it found, for step 4. Tables in `bridge/testing/command-cases.js`: `computed`, `resolved` (gets
    its own rule), `everyday`, `missed`, `hostile`. Tests first. → verify by `node --test bridge/command-programs.test.js`
    Deps: 1
    Traps: the parser recovers from errors, so `ast.errors` must be read; `args` and `redirects` of a node are getters. A
    variable that gets a computed value anywhere in the command, or through `read`, `printf -v`, `mapfile`, `+=` or a
    nameref, counts as computed everywhere. A variable that is set only inside a function, a subshell or one branch can
    also be unset or hold an outer value: then it is computed. The walk must reach every child of every node type; a
-   type it does not know is a click, so a new version of the parser cannot open a gap silently.
+   type it does not know is a click, so a new version of the parser cannot open a gap silently. D5's list of builtins is
+   checked against `compgen -b` of Bash 5.3: each builtin is named in the module, as harmless or with its rule, and a
+   test fails for one that is not.
    Skills: none
-3. `bridge/send-policy.js`: `isClickOnly` also asks `readCommand(…).unread`, and `spellings()` gets the filled-in text as
-   its last reading. `bridge/bridge.js` `auditSend`: `kind: "unread"` when no other rule matches. The line in
+3. `bridge/send-policy.js`: `isClickOnly` also asks `readCommand(…).unread`, and each rule gets the filled-in text as its
+   last reading. It is made from the original `rawInput.command`, before a rule joins a list of words. `bridge/bridge.js`:
+   `auditSend` writes `kind: "unread"` when no other rule matches; an OpenCode request of kind `read` that carries a
+   command does not take the early allow for file reads, but goes through the ordinary decision. The line in
    `Conversation.qml` and its assertion in `tools/test_nixi.py`. Tests: YOLO asks, "always" is not offered and an older
-   "always" does not answer, the log line, Guide unchanged. → verify by all bridge tests and `python3 tools/test_nixi.py`
+   "always" does not answer, the log line, Guide unchanged, and that read request. The "always" test uses one plain command that was remembered before and
+   is not chained. A resolved name is asserted at its own rule (`isHerdrWrite` and so on), not only at `isClickOnly`. → verify by all bridge tests and `python3 tools/test_nixi.py`
    Deps: 2
    Traps: `refusable()` counts readings by index, so a new one goes last. `isClickOnly` is asked several times for one
    request: keep the last answer. A present test that now gets a card is changed only when D4 or D5 means it to.
    Skills: none
 4. `tools/count-command-cards.mjs`: reads commands as JSON lines from standard input and prints counts only: extra cards
-   by cause, commands that lost a click against a given older `send-policy.js`, the slowest decision, and program names
-   that differ from `shfmt --to-json`. Run it over the commands of the last 14 days. → verify by its output against O3, O4
+   by cause, commands that lost a click against a given older `send-policy.js`, the slowest decision, and how many
+   commands have `programs` that differ from those of `shfmt --to-json`; with `--differences <file>` it writes those for
+   private reading. The input is fixed: the shell commands in the session files of this machine with a time from
+   2026-12-14 12:00 to 2026-12-28 12:00 UTC. The evidence names their number and a checksum of the list. → verify by its output against O3, O4
    Deps: 3
    Traps: past commands can hold private text. They go to a file only the owner can read, in the scratch folder, deleted
    after the run; never into the repository, a log or a review. A difference with `shfmt` is looked at one by one.
@@ -128,3 +140,11 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- codex r1: 6 findings
+- codex r1 F1 [blocker] a request that OpenCode labels as a read is allowed before the click rule => fixed (step 3)
+- codex r1 F2 [blocker] parts of Bash that take text as a command, such as `mapfile -C`, are not covered => fixed (D5, step 2)
+- codex r1 F3 a list of words is joined before the new reading is made => fixed (step 3)
+- codex r1 F4 the checks can pass for the wrong reason => fixed (step 3)
+- codex r1 F5 the comparison with shfmt needs the program names => fixed (steps 2 and 4)
+- codex r1 F6 the commands that are counted are not fixed => fixed (step 4)
