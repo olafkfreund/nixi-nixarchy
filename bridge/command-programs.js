@@ -545,15 +545,21 @@ class Reader {
     this.unread("text given to a shell");
   }
   find(args, redirects) {
-    // A computed word could be -exec itself, or hold it: then the words before a ; or + are a program.
-    if (args.some((arg) => only(arg) === undefined && (!arg.whole || args.some((end) => /^[;+]$/.test(only(end) ?? "")) && !this.executes(args)))) this.unread("computed option");
+    let end = -1;
     args.forEach((arg, i) => {
-      if (!/^-(?:exec|execdir|ok|okdir)$/.test(only(arg) ?? "")) return;
-      const end = args.findIndex((other, j) => j > i && (only(other) === ";" || (only(other) === "+" && only(args[j - 1]) === "{}")));
-      this.run(this.holes(args.slice(i + 1, end < 0 ? undefined : end), "{}"), redirects);
+      const word = only(arg), run = (to) => this.run(this.holes(args.slice(i + 1, to), "{}"), redirects);
+      if (/^-(?:exec|execdir|ok|okdir)$/.test(word ?? "")) {
+        const at = args.findIndex((other, j) => j > i && (only(other) === ";" || (only(other) === "+" && only(args[j - 1]) === "{}")));
+        end = Math.max(end, at < 0 ? args.length : at);
+        run(at < 0 ? undefined : at);
+      } else if (word === undefined && i > end) {
+        // A computed word can be -exec itself, if a word that ends it can follow. Without quotes it can hold all of it.
+        if (!arg.whole) this.unread("computed option");
+        const last = args.findLastIndex((other) => /^[;+]$/.test(only(other) ?? ";"));
+        if (last > i + 1) run(last);
+      }
     });
   }
-  executes(args) { return args.some((arg) => /^-(?:exec|execdir|ok|okdir)$/.test(only(arg) ?? "")); }
   // The words of a program that gets a name put in for `hole`: such a word is computed.
   holes(items, hole) { return items.map((item) => (hole && (item.fields ? item.fields.flat() : [item.text]).some((text) => text.includes(hole)) ? { ...COMPUTED, text: item.text } : item)); }
 

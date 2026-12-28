@@ -156,7 +156,7 @@ None here. The release and the update of the hosts are asked for separately.
 - 3 red: `node --test unread-bridge.test.js` with master's `send-policy.js` and `bridge.js` → YOLO card, remembered "always" and OpenCode read tests fail
 - 2: `random search, not in the repository: harmless commands run by the real Bash with a marker program as $X` → about 68,000 different commands in five runs, 0 confirmed where the marker ran without a click; the same search finds 17 in 3,138 with commit b66f4cd; `sudo`, `su`, `systemd-run` and `watch` are not in it
 - 2: `the same search, every option of env, setsid, nice, timeout, stdbuf, ionice, taskset, chrt, flock, xargs and time, one by one` → 5,630 forms, 0 gaps; it finds 4 with commit e642417
-- 4: `node tools/count-command-cards.mjs --against <master's send-policy.js>` over 49,278 commands (sha256 e8d9dc4d97c49792…), in eight shares → 429 extra cards (0.87%), 0 lost their click, slowest decision 26.8 ms; every program `shfmt` names is among ours; four syntax disagreements or errors, and `bash -n` agrees with us in all four
+- 4: `node tools/count-command-cards.mjs --against <master's send-policy.js>` over 49,278 commands (sha256 e8d9dc4d97c49792…), in eight shares → 429 extra cards (0.87%), 0 lost their click, slowest decision 26.2 ms; every program `shfmt` names is among ours; four syntax disagreements or errors, and `bash -n` agrees with us in all four
 - 5: `node --test bridge/command-programs.test.js` → table `missed` has a case for entries 1 to 3 of the list; entry 4 is not visible in a command
 - O1: `node --test bridge/command-programs.test.js` → pass
 - O2: `node --test bridge/send-policy.test.js` → pass, each resolved name found by its own rule
@@ -204,3 +204,5 @@ None here. The release and the update of the hosts are asked for separately.
 - codex-diff r7 F2 [blocker] `xargs --max-lines` takes no word of its own (review on PR 288) => fixed (bridge/command-programs.js)
 - own-search r2: 1 finding
 - own-search r2 F1 [blocker] `chrt -o -D 0 bash …`: the priority may be left out => fixed (bridge/command-programs.js)
+- codex-diff r8: 1 finding
+- codex-diff r8 F1 [blocker] A computed word can be `-exec` next to a literal one (review on PR 288) => fixed (bridge/command-programs.js)
