@@ -80,11 +80,12 @@ function read(command) {
   return { unread: [...out.unread], text: out.lines.join("\n"), programs: out.programs };
 }
 
-function readText(text, out, depth, args = []) {
+function readText(text, out, depth, args = [], tainted = []) {
   if (depth > MAX_DEPTH) return void out.unread.add("nested too deep");
   const tree = parse(text);
   if (tree.errors?.length) out.unread.add("syntax error");
   const reader = new Reader(out, depth);
+  reader.outer = tainted;
   if (args.length) reader.given.push(["@", { value: args.join("") }]);
   reader.walk(tree, new Set());
   reader.finish();
@@ -114,10 +115,14 @@ class Reader {
   unread(reason) { this.out.unread.add(reason); }
   nested(text, args) {
     if (!this.out.source.includes(text)) { this.spend(text.length); this.out.lines.push(text); }   // worked out here, so the rules have not seen it
-    return readText(text, this.out, this.depth + 1, args);
+    return readText(text, this.out, this.depth + 1, args, this.tainted ??= this.taint());
   }
   // Text that runs in this same shell, at a moment of its own: what it assigns may hold anywhere.
-  here(text) { const inner = this.nested(text); if (inner && (inner.values.size || inner.anyName)) this.anyName = true; }
+  here(text) {
+    const inner = this.nested(text);
+    if (inner && (inner.values.size || inner.anyName)) this.anyName = true;
+    for (const name of inner ? (inner.tainted ??= inner.taint()) : []) this.tainted.add(name);
+  }
   // Everything that can multiply is paid for, in characters. read() turns the exception into a click.
   spend(size) { if ((this.out.work += size) > MAX_WORK) throw new RangeError("too much to read"); }
 
@@ -274,6 +279,7 @@ class Reader {
         const name = node.name.value;
         for (const word of node.wordlist ?? []) this.walk(word, set);
         this.assign(name, node.type === "For" && node.wordlist ? node.wordlist : null, set);
+        for (const word of node.wordlist ?? [null]) this.ran(name, word);
         this.walk(node.body, new Set(set).add(name));
         return set;
       }
@@ -283,7 +289,12 @@ class Reader {
       case "Coproc": this.assign(node.name?.value ?? "COPROC", null); this.children(node, set); return set;
       case "ParameterExpansion":
         if (node.operation?.type === "Transform" && /P/.test(node.operation.operand.value)) this.unread("text evaluated as a prompt");
-        if (node.operation?.type === "Default" && /=/.test(node.operation.operator)) this.assign(node.parameter, null);
+        if (node.operation?.type === "Default" && /=/.test(node.operation.operator)) {
+          this.assign(node.parameter, null);
+          this.ran(node.parameter, node.operation.operand);
+          if (node.operation.operand) this.given.push([node.parameter, node.operation.operand]);
+        }
+        if (node.prefix === "!") this.evaluated({ value: node.parameter }, set);
         for (const word of [node.index, node.operation?.type === "Slice" && node.operation.offset, node.operation?.type === "Slice" && node.operation.length])
           if (word) this.evaluated(word, set);
         this.children(node, set);
@@ -322,7 +333,7 @@ class Reader {
     const parts = node.suffix.filter((part) => part.type === "Assignment");
     const bare = words.slice(words.findIndex((word) => word.value === name) + 1).filter((word) => word.type === "Word" && !/^[-+]/.test(word.value));
     if (words.some((word) => word.type === "Word" && /[$`{*?[]/.test(word.text)) || bare.some((word) => word.parts || word.text !== word.value) || /n/.test(options) && name !== "export") this.anyName = true;
-    if (/i/.test(options)) this.integer = true;
+    if (/i/.test(options) || /n/.test(options) && name !== "export") this.integer = true;   // -n: another name for any variable
     if (/[iulcaA]/.test(options)) { for (const variable of [...parts.map((part) => part.name), ...bare.map((word) => word.value)]) this.assign(variable, null); return set; }
     // `local a` hides the value a had: it is empty from there on.
     if (!/^(?:export|readonly)$/.test(name)) for (const { value } of bare) this.assign(value, { type: "Word", text: "", value: "" }, set);
@@ -336,28 +347,37 @@ class Reader {
     }
     return set;
   }
+  // A write to a variable that Bash runs, other than a plain assignment: runByBash reads those.
+  ran(name, word) {
+    if (RUN_BY_BASH.test(name) && (!word || word.parts || /[$`\\]/.test(word.value ?? "$"))) this.unread("text the shell runs later is computed");
+  }
   // Commands that write to a variable they name: its value is computed from then on, and before.
   writes(name, words, redirects) {
     const texts = [...redirects.map((r) => (r.type === "HereDoc" ? { value: r.body.text } : r.type === "HereString" ? r.target : null)).filter(Boolean), ...(name === "printf" ? words : [])];
-    if (name === "read") this.assign("REPLY", null);
-    if (/^(?:mapfile|readarray)$/.test(name)) this.assign("MAPFILE", null);
+    for (const word of words) this.given.push(["_", word]);
+    for (const variable of name === "read" ? ["REPLY"] : /^(?:mapfile|readarray)$/.test(name) ? ["MAPFILE"] : []) {
+      this.assign(variable, null);
+      for (const text of texts) this.given.push([variable, text]);
+    }
+    if (name === "getopts") for (const word of [...words, { parts: [{ type: "SimpleExpansion", text: "$@" }] }]) this.given.push(["OPTARG", word]);
     // printf only writes with -v as its first word, which an expansion can also turn out to be.
     const written = name === "printf" ? /^[-$`{]/.test(words[0]?.value ?? "") : /^(?:read|mapfile|readarray|getopts|unset|let|wait)$/.test(name);
     for (const word of !written ? [] : name === "printf" ? words.slice(0, 2) : words) {
-      if (word.parts?.some((part) => /Expansion$|Glob$/.test(part.type) || (part.type === "DoubleQuoted" && /[$`]/.test(part.text)))) this.anyName = true;
+      if (word.parts?.some((part) => /Expansion$|Glob$/.test(part.type) || (part.type === "DoubleQuoted" && /[$`]/.test(part.text)))) {
+        this.anyName = true;
+        for (const text of texts) this.given.push(["*", text]);   // it can be any variable, also one that Bash runs
+      }
       // The name can be joined to its option: read -aname.
       const joined = word.value.startsWith("-") ? Array.from(word.value.slice(1, 40), (_, at) => word.value.slice(at + 1)) : [];
       for (const [variable] of [word.value, ...joined].flatMap((text) => [...text.matchAll(/[A-Za-z_]\w*/g)])) {
         this.assign(variable, null);
+        if (name !== "unset") this.ran(variable);
         for (const text of texts) this.given.push([variable, text]);
       }
     }
   }
-  // Bash calculates with this word: a name in it, with or without a "$", counts with the text it holds.
-  evaluated(word, set) {
-    this.sites.push({ evaluated: word, set });
-    for (const [name] of (word.value ?? "").matchAll(/[A-Za-z_]\w*/g)) this.sites.push({ evaluated: { parts: [{ type: "SimpleExpansion", text: `$${name}` }] }, set });
-  }
+  // Bash calculates with this word.
+  evaluated(word, set) { this.sites.push({ evaluated: word, set }); }
   arithmetic(node, set) {
     const visit = (child) => {
       if (child.type === "ArithmeticWord") {
@@ -378,19 +398,24 @@ class Reader {
     const before = this.anyName;
     this.look();
     if (this.anyName !== before) { this.known.clear(); this.look(); }   // found late, but it holds for all of them
-    if (this.integer && this.given.some(([, word]) => this.substitutes(word))) this.unread("text evaluated by the shell");
+    if (this.integer && this.given.some(([, word]) => this.substitutes(word)) || (this.tainted ??= this.taint()).has("*")) this.unread("text evaluated by the shell");
   }
   look() {
     for (const site of this.sites) {
       this.name = site.name;
-      if (site.evaluated) { if (this.substitutes(site.evaluated)) this.unread("text evaluated by the shell"); continue; }
-      if (site.test) { const visit = (n) => { if (n.type === "Word") { if (this.substitutes(n)) this.unread("text evaluated by the shell"); } else if (n.type.startsWith("Test")) forEachChild(n, visit); }; forEachChild(site.test, visit); continue; }
+      if (site.evaluated) { if (this.calculates(site.evaluated)) this.unread("text evaluated by the shell"); continue; }
+      if (site.test) { const visit = (n) => { if (n.type === "Word") { if (this.calculates(n)) this.unread("text evaluated by the shell"); } else if (n.type.startsWith("Test")) forEachChild(n, visit); }; forEachChild(site.test, visit); continue; }
       const { words, redirects, prefix = [], set } = site;
       for (const part of prefix) this.runByBash(part, set);
       const items = words.map((word) => this.item(word, set));
       this.fill([...prefix.map((part) => this.item(part, set)), ...items, ...redirects.filter((r) => r.target).map((r) => this.item(r.target, set))]);
       if (items.length) this.run(items, redirects);
     }
+  }
+  // For a word Bash calculates with: a name in it, with or without a "$", counts with the text it holds.
+  calculates(word) {
+    const tainted = this.tainted ??= this.taint();
+    return this.substitutes(word) || (word.value ?? "").match(/[A-Za-z_]\w*/g)?.some((name) => tainted.has(name));
   }
   // Whether a plain text that can hold a command reaches this word, also through variables. A "$" alone is enough: the rest
   // can come from another text it is joined to.
@@ -411,12 +436,13 @@ class Reader {
   }
   // The variables that are given such a text anywhere, whatever else happens to them.
   taint() {
-    const tainted = new Set();
+    const tainted = new Set([...this.outer ?? [], "BASH_ARGV", "BASH_COMMAND", "BASH_EXECUTION_STRING"]);   // these hold the command itself
     for (const [name, words] of this.calls) if (this.functions.has(name)) for (const word of words) this.given.push(["@", word.type === "Assignment" ? { value: word.text } : word]);
     this.tainted = tainted;
     for (let size = -1; size !== tainted.size;) {
       size = tainted.size;
-      for (const [name, word] of this.given) if (this.substitutes(word)) tainted.add(name);
+      this.spend(8 * this.given.length);
+      for (const [name, word] of this.given) if (!tainted.has(name) && this.calculates(word)) tainted.add(name);
     }
     return tainted;
   }
@@ -425,7 +451,7 @@ class Reader {
     if (!RUN_BY_BASH.test(part.name)) return;
     const values = part.value.type === "Word" && !part.append ? this.texts(part.value, set) : null;
     if (!values) return this.unread("text the shell runs later is computed");
-    for (const value of values) if (SUBSTITUTES.test(value) || part.name === "PROMPT_COMMAND") this.here(/^PS/.test(part.name) ? `: "${value}"` : value);
+    for (const value of values) if (/[$`]|\\[0-7]/.test(value) || part.name === "PROMPT_COMMAND") this.here(/^PS/.test(part.name) ? `: "${value.replace(/\\([0-7]{1,3})/g, (_, code) => String.fromCharCode(parseInt(code, 8) & 255))}"` : value);
   }
   // D6: a line for the rules, when the shell's own work changes what the command says.
   fill(items) {
@@ -493,7 +519,7 @@ class Reader {
     if (OTHER_SHELLS.includes(name) || name === "parallel" || name === "eval") return this.unread(`${name} runs text`);
     if (EVALUATES.has(name)) {
       if (DECLARES.has(name)) for (const { assignment, set } of args) if (assignment) this.runByBash(assignment, set);
-      if (args.some(({ word }) => word && this.substitutes(word) && !(name === "printf" && !args.some((arg) => only(arg) === "-v")))) this.unread("text evaluated by the shell");
+      if (args.some(({ word }) => word && (name === "let" || word.value?.includes("[") ? this.calculates(word) : this.substitutes(word)) && !(name === "printf" && !/^-v/.test(only(args[0]) ?? "-v")))) this.unread("text evaluated by the shell");
     }
     if (name === "jobs") { const at = args.findIndex((arg) => /^-\w*x/.test(only(arg) ?? "-x")); if (at >= 0) this.run(args.slice(only(args[at]) ? at + 1 : at), redirects); return; }
     if (name === "fc") { if (!/^-\w*l/.test(only(args[0]) ?? "")) this.unread("fc runs text"); return; }
@@ -512,7 +538,7 @@ class Reader {
     });
     if (name === "bind" || name === "enable" || name === "hash" || name === "complete" || name === "compgen") {
       const plainArgs = args.map(only);
-      if (plainArgs.includes(undefined) || plainArgs.some((arg) => SUBSTITUTES.test(arg)) || (name === "bind" && args.length)
+      if (plainArgs.includes(undefined) || plainArgs.some((arg) => /[$`]/.test(arg)) || (name === "bind" && args.length)
         || plainArgs.some((arg) => (name === "enable" ? /^-\w*f/ : name === "hash" ? /^-\w*p/ : /^-\w*C/).test(arg))) this.unread(`${name} can run text`);
     }
   }
