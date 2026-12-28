@@ -140,6 +140,11 @@ None here. The release and the update of the hosts are asked for separately.
   option (`for i in -c -x; do bash $i …`), a computed word that could be `find`'s `-exec`, an unquoted computed value
   before the program of `env`, a computed script for a shell, and rarer launchers (`strace`, `unshare`, `script` …) whose
   words must all be readable. Bounds were added for combinations of values, nested wrappers and total work.
+- D4, stricter than approved: an unquoted computed folder (`$dir/name`) needs a click, because it can split into words of
+  which another one is the program (`codex-diff` F6). `"$dir"/name` and `$HOME/name` still count by their last part. It
+  costs 123 of the 425 extra cards.
+- Step 2, after the diff review: variables that Bash or another command changes out of sight, texts that reach a
+  calculation, more shells, and the limits for size and nesting; each has a case in table `computed`.
 - Step 4: the run is split into eight shares, because starting `shfmt` once per command takes five minutes in one process.
 
 ## Evidence
@@ -149,12 +154,12 @@ None here. The release and the update of the hosts are asked for separately.
 - 2 red: `node -e isClickOnly` of master's `send-policy.js` over the table → a click for 0 of 149 computed and 0 of 10 resolved commands
 - 3: `node --test bridge/send-policy.test.js bridge/unread-bridge.test.js` → 40 of 40 pass
 - 3 red: `node --test unread-bridge.test.js` with master's `send-policy.js` and `bridge.js` → YOLO card, remembered "always" and OpenCode read tests fail
-- 4: `node tools/count-command-cards.mjs --against <master's send-policy.js>` over 49,278 commands (sha256 e8d9dc4d97c49792…), in eight shares → 301 extra cards (0.61%), 0 lost their click, slowest decision 27.4 ms; every program `shfmt` names is among ours; four syntax disagreements or errors, and `bash -n` agrees with us in all four
+- 4: `node tools/count-command-cards.mjs --against <master's send-policy.js>` over 49,278 commands (sha256 e8d9dc4d97c49792…), in eight shares → 425 extra cards (0.86%), 0 lost their click, slowest decision 29.2 ms; every program `shfmt` names is among ours; four syntax disagreements or errors, and `bash -n` agrees with us in all four
 - 5: `node --test bridge/command-programs.test.js` → table `missed` has a case for entries 1 to 3 of the list; entry 4 is not visible in a command
 - O1: `node --test bridge/command-programs.test.js` → pass
 - O2: `node --test bridge/send-policy.test.js` → pass, each resolved name found by its own rule
 - O3: `node tools/count-command-cards.mjs` → 0 commands lost their click
-- O4: `node tools/count-command-cards.mjs` → 0.61% extra cards, under the 2% limit
+- O4: `node tools/count-command-cards.mjs` → 0.86% extra cards, under the 2% limit
 - O5: `node --test bridge/command-programs.test.js` → pass, table `missed`
 - O6: `node --test bridge/command-programs.test.js` → pass; slowest hostile input about 0.6 s
 
@@ -167,3 +172,14 @@ None here. The release and the update of the hosts are asked for separately.
 - codex r1 F4 the checks can pass for the wrong reason => fixed (step 3)
 - codex r1 F5 the comparison with shfmt needs the program names => fixed (steps 2 and 4)
 - codex r1 F6 the commands that are counted are not fixed => fixed (step 4)
+- codex-diff r1: 10 findings
+- codex-diff r1 F1 [blocker] An OpenCode read with a command skipped the secret-path refusal => fixed (bridge/bridge.js)
+- codex-diff r1 F2 [blocker] `declare -u f` changes a later value => fixed (bridge/command-programs.js)
+- codex-diff r1 F3 [blocker] The rules saw values paired by position, not every combination => fixed (bridge/command-programs.js)
+- codex-diff r1 F4 [blocker] The total size of filled-in values had no limit => fixed (bridge/command-programs.js)
+- codex-diff r1 F5 [blocker] A here-document on another descriptor was taken for a shell's input => fixed (bridge/command-programs.js)
+- codex-diff r1 F6 [blocker] An unquoted computed folder can split => fixed (bridge/command-programs.js)
+- codex-diff r1 F7 The nesting limit did not count shell syntax => fixed (bridge/command-programs.js)
+- codex-diff r1 F8 The 16 KB limit counted characters, not bytes => fixed (bridge/command-programs.js)
+- codex-diff r1 F9 The differences file could be written over an open one => fixed (tools/count-command-cards.mjs)
+- codex-diff r1 F10 The time test allowed 5 seconds, not 2 => fixed (bridge/command-programs.test.js)

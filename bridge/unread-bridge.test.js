@@ -55,6 +55,12 @@ test("OpenCode: a request that calls itself a read but carries a command is not 
   assert.equal(outcome(guide).outcome, "cancelled");
   const run = await runBridge({ env: { NIXI_AGENT: "opencode" }, settings: yolo, messages: [request], onPermission: pick("reject") });
   assert.equal(cards(run).length, 1);
+  const secret = await runBridge({ env: { NIXI_AGENT: "opencode" }, settings: yolo, onPermission: pick("allow"), files: { "canary.age": "secret canary" },
+    messages: [async ({ home, send, until }) => {
+      send(ask({ kind: "read", locations: [{ path: join(home, "canary.age") }] }));
+      await until((event) => event.type === "done", "read turn");
+    }] });
+  assert.equal(outcome(secret).optionId, "reject", "a secret path is refused, with a command too");
   const read = await runBridge({ env: { NIXI_AGENT: "opencode" }, messages: [ask({ kind: "read", locations: [{ path: join(tmpdir(), "a.txt") }], rawInput: {} })] });
   assert.equal(outcome(read).optionId, "allow", "a real read is still allowed");
 });

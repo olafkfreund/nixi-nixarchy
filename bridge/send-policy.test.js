@@ -473,6 +473,6 @@ test("all rules together take bounded time on hostile commands (#283, O6)", () =
   for (const [name, command] of Object.entries(hostile)) {
     const start = performance.now();
     policy.isClickOnly({ rawInput: { command } });
-    assert.ok(performance.now() - start < 5000, `${name}: ${Math.round(performance.now() - start)} ms`);
+    assert.ok(performance.now() - start < 2000, `${name}: ${Math.round(performance.now() - start)} ms`);
   }
 });

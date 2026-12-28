@@ -806,8 +806,7 @@ const client = {
         emit({ type: "status", text: "Read refused: WhatsApp data" });
         return guarded(params.toolCall, choose(options, "reject_once"), options, reqTurn);
       }
-      // A request with a command in it is not a read, whatever it calls itself (#283).
-      if (agentName === "opencode" && params.toolCall?.kind === "read" && params.toolCall.rawInput?.command === undefined) {
+      if (agentName === "opencode" && params.toolCall?.kind === "read") {
         try {
           const path = resolve(cwd, params.toolCall.locations?.[0]?.path ?? params.toolCall.rawInput?.path);
           if (isSecretPath(await realpath(path))) {
@@ -823,7 +822,8 @@ const client = {
           }
           // A missing file holds no secret; it is an ordinary read below (OpenCode reports it).
         }
-        if (!askBeforeReading) return guarded(params.toolCall, choose(options, "allow_once"), options, reqTurn);
+        // A request with a command in it is not a read, whatever it calls itself (#283).
+        if (!askBeforeReading && params.toolCall.rawInput?.command === undefined) return guarded(params.toolCall, choose(options, "allow_once"), options, reqTurn);
       }
       // #251: Omarchy's desktop from the shell is refused, a live grant included; a switched-off Omarchy is refused.
       // No card either way.

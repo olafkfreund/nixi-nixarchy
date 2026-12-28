@@ -142,7 +142,8 @@ The durable mode is `permission` or `yolo`, stored in
   nothing is run) and looks at every program in it, wherever it stands: loops,
   `$(…)`, the text of `sh -c`, the program behind `sudo` or `xargs` (#283). A name
   that comes from plain text in the same command is filled in, and the rules above
-  read the result too. **A program whose name cannot be read needs a click**, also
+  read the result too. Of `"$dir"/name` the last part counts; without the quotes it
+  could split into other words. **A program whose name cannot be read needs a click**, also
   in YOLO, without "always", and is logged as `kind: "unread"`. So do `eval`,
   text given to a shell, `source` of anything but a file, text that Bash
   evaluates later, a wrapper's unknown option, a syntax error, a command over

@@ -35,12 +35,21 @@ export const computed = [
   ["sh -c computed", 'sh -c "$X"'], ["sh -c with a computed piece", 'sh -c "ls $X"'], ["sh -c without text", "sh -c"], ["a here-string", 'bash <<< "$X"'], ["a here-document", "bash <<E\n$X\nE\n"], ["bash /dev/stdin", "ls | bash /dev/stdin"],
   ["bash <( )", "bash <(ls)"], ["source /dev/stdin", "ls | source /dev/stdin"], ["source <( )", ". <(ls)"], ["source computed", '. "$X"'], ["a script that may be an option", "for i in a -s; do ls | bash $i; done"], ["a computed script", 'bash "$X"'],
   ["an option from a loop: sh -c", "for i in -c -x; do bash $i '$X a'; done"], ["env -S", "for i in -S -i; do env $i '$X a'; done"], ["find -exec", "for i in -name -exec; do find . $i $X {} +; done"],
-  ["options in a variable", "a='-u me sh -c'; sudo $a '$X a'"], ["too many combinations", `for i in ${Array.from({ length: 40 }, (_, i) => i).join(" ")}; do timeout 5 ls $i $i $i; done`],
+  ["options in a variable", "a='-u me sh -c'; sudo $a '$X a'"], ["too many combinations", `${["a", "b", "c"].map((v) => `for ${v} in 0 1 2 3 4 5 6 7 8 9 10; do `).join("")}timeout 5 ls $a $b $c; done; done; done`],
   ["find with computed words", "find . $X"], ["find with a computed option", 'find . "$X" l""s {} +'], ["env with a computed value that splits", "env A=$X ls"], ["watch with an option", "watch -n 1 '$X a'"], ["strace", "strace -f $X a"], ["script -c", "script -c '$X a' f"], ["a computed trap", 'trap "$X" EXIT'], ["a computed alias", 'alias l="$X"'],
   ["mapfile -C", 'mapfile -C "$X" -c 1 a'], ["readarray -tC", 'readarray -tC "$X" a'], ["complete -C", 'complete -C "$X" a'], ["compgen -W", "compgen -W '$(ls)'"], ["bind", "bind -x '\"a\": ls'"], ["enable -f", "enable -f f a"], ["hash -p", "hash -p f ls"],
   ["${x@P}", "a=ls; ls ${a@P}"], ["PS4", "PS4='$($X)'; set -x; ls"], ["PROMPT_COMMAND", "PROMPT_COMMAND=$X"], ["BASH_ENV", "BASH_ENV=$X bash f"], ["let", "let 'a[$(ls)]=1'"], ["test -v", "test -v 'a[$(ls)]'"],
   ["[[ -eq ]]", "x='a[$(ls)]'; [[ $x -eq 1 ]]"], ["arithmetic with a text", "x='a[$(ls)]'; ls $((x))"], ["an array index", "x='$(ls)'; ls ${a[$x]}"], ["printf -v with a text", "printf -v 'a[$(ls)]' x"], ["declare with a text", "declare 'a[$(ls)]=1'"], ["fish", "fish -c ls"], ["parallel", "parallel ls"],
+  // Found by reviews (#283): a value changed out of sight.
+  ["a folder that splits", "$X/ls a"], ["a script in a folder that splits", "bash $X/a.sh"], ["a HOME of its own", "HOME=$X; $HOME/ls a"], ["a nameref in a function", "f() { local -n r=$1; r=$X; }; a=ls; f a; $a"], ["declare with an escape", "a=ls; declare a\\=cat; $a"], ["read behind a variable", "a=ls; r=read; $r a; $a"], ["read behind command -p", "a=ls; command -p read a; $a"],
+  ["$_", "_=ls; cat a; $_"], ["RANDOM", "RANDOM=ls; $RANDOM"], ["PWD", "PWD=ls; cd a; $PWD"], ["declare -u", "f=old; declare -u f; f=new; \"$f\""], ["a nameref set later", "declare -n a; a=b; $a"], ["a DEBUG trap", "trap 'a=$X' DEBUG; a=ls; $a"],
+  ["a trap set after", "f() { $a; }; a=ls; f() { $a; }; trap 'a=$X' DEBUG"], ["a hidden value", "a=ls; f() { local a; $a $X; }; f"], ["a function in env", "env 'BASH_FUNC_ls%%=() { $X; }' bash -c ls"], ["env with an odd name", "env a-b=1 $X"],
+  ["jobs -x", "jobs -x $X a"], ["fc -s", "fc -s"], ["a cut at a text", "x='a[$(ls)]'; ls ${b:$x}"], ["a cut at a name", "x='a[$(ls)]'; ls ${b:x}"], ["an index in an assignment", "x='$(ls)'; a[$x]=1"], ["declare -i", "x='b[$(ls)]'; declare -i a=$x"],
+  ["declare -i, set later", "x='b[$(ls)]'; declare -i a; a=$x"], ["read from a text", "read x <<< 'b[$(ls)]'; ((x))"], ["a loop over texts", "for x in 'b[$(ls)]'; do ((x)); done"], ["sh -c --", "sh -c -- '$X'"], ["escapes in a here-document", "bash <<E\n\\$X a\nE\n"], ["another spelling of stdin", "ls | bash /dev/../dev//stdin"], ["another shell", "ls | tcsh"], ["a shell with a version", "ls | bash-5.3"], ["toybox", "toybox sh -c '$X'"],
+  ["runuser -c", "runuser -l me -c '$X'"], ["su with an option behind the name", "su me --command='$X'"],
+  ["another descriptor", "ls | bash 3<<'E'\nls\nE\n"], ["values that double", `a0=ls;${Array.from({ length: 40 }, (_, i) => `a${i + 1}=$a${i}$a${i};`).join("")}$a40`],
   // D2.
+  ["nested too deep", "((((((((( ls ) ) ) ) ) ) ) ) )".replace(/\(/g, "( ")],
   ["a syntax error", "ls | | ls"], ["an open quote", 'ls "a'], ["an open $(", "ls $(ls"],
 ];
 
@@ -55,8 +64,8 @@ export const resolved = [
 export const everyday = [
   "git status", 'git commit -m "fix: a $b"', "git log --format='%h %s' -n 5 | head", 'git add -A && git commit -F "$M" && git push', "ls -la ~/x", "grep -rn 'a.*b' src | sort | uniq -c", "for f in *.nix; do echo \"$f\"; done",
   "while read -r l; do echo \"$l\"; done < f", 'if [ -f "$F" ]; then cat "$F"; fi', '[ "$x" = y ] && ls', "[[ $x == a* || -z $y ]] && ls", "cat <<'E' > f\n$(x) `y`\nE\n", "cat <<E\n$HOME\nE\n", "python3 -c 'print(1)'", "python3 - <<'E'\nprint('$(x)')\nE\n",
-  "bash scripts/test.sh", 'bash "$D/test.sh" a', "sh -c 'ls | head'", "bash -c 'for i in 1 2; do echo $i; done'", "./run.sh", "$HOME/bin/x a", '"$D"/x', '"$(git rev-parse --show-toplevel)/x" a', "B=/opt/x; $B/bin/y; $B a", "p=python3; $p f.py", "for t in ls cat; do $t f; done",
-  "nix build .#x 2>&1 | tail -n 5", "sudo systemctl restart x", "sudo -u me ls", "timeout 30 make", 'timeout "$T" make', "env -u A B=1 make", "FOO=$x make", "nohup ./x > f 2>&1 &", "find . -name '*.js' -exec wc -l {} +", "find . -type f -print0 | xargs -0 grep -l a",
+  "bash scripts/test.sh", 'bash "$D/test.sh" a', "sh -c 'ls | head'", "bash -c 'for i in 1 2; do echo $i; done'", "./run.sh", "$HOME/bin/x a", "D=/opt/x; $D/bin/y a", '"$D"/x', '"$(git rev-parse --show-toplevel)/x" a', "B=/opt/x; $B/bin/y; $B a", "p=python3; $p f.py", "for t in ls cat; do $t f; done",
+  "nix build .#x 2>&1 | tail -n 5", "sudo systemctl restart x", "sudo -u me ls", "su me -c ls", "runuser -u me -- ls a", "bash <<E\nls \\$HOME\nE\n", "timeout 30 make", 'timeout "$T" make', "env -u A B=1 make", "FOO=$x make", "nohup ./x > f 2>&1 &", "find . -name '*.js' -exec wc -l {} +", "find . -type f -print0 | xargs -0 grep -l a",
   "ls | xargs -I{} cp {} /tmp", "echo $((1 + 2))", "((i++)); echo $i", "x=$(date +%s); echo $((x / 60))", "f() { echo \"$1\"; }; f a", "trap 'rm -rf \"$d\"' EXIT", "source ~/.bashrc", '. "$D/env.sh"', "command -v ls", "time make", "curl -s https://example.com | jq '.a[]'",
   "ssh host 'ls'", "awk '{print $1}' f", "sed -i 's/a/b/' f", "echo '`x`'", "case $x in a) ls;; *) cat;; esac", "set -euo pipefail; ls", "export PATH=$PATH:/x; ls", "printf '%s\\n' \"$x\"", "mapfile -t a < f; echo \"${a[0]}\"", "a=(1 2); echo \"${a[@]}\"", "watch -n 1 ls", "bash --version", "read -p 'a? ' x", "IFS=, read -r a b < f", "for i in 1 2; do bash a/$i.sh; done", 'find "$D" -name a', 'find "$D" -name "$N" -exec rm {} \\;', 'env A="$X" make', "a='-u me'; sudo $a ls", "strace -f ls a", "for i in 1 2 3; do timeout 5 cp $i $i.bak; done", "",
 ];
@@ -69,5 +78,5 @@ export const missed = [
 
 const long = (text) => text.repeat(Math.ceil(16384 / text.length)).slice(0, 16384);
 export const hostile = { ...Object.fromEntries(["$(", "${", "${a:-", "`", '"', '"$(', "(", "{a,", "<<a ", "a|", "a=$a;", "a&&", "[[ ", "((", "case a in ", "@(a|", "bash -c '", "sudo ", "$a", "a=b "].map((text) => [text, long(text)])),
-  "names that double": Array.from({ length: 1000 }, (_, i) => `a${i + 1}=$a${i}$a${i};`).join("").slice(0, 16384), "a chain of names": `a0=ls;${Array.from({ length: 480 }, (_, i) => `a${i + 1}=$a${i};`).join("")}$a480`,
+  "known names that double": "a0=ls;" + Array.from({ length: 900 }, (_, i) => `a${i + 1}=$a${i}$a${i};`).join("").slice(0, 16300), "long values": `a=${"x".repeat(8000)};${"ls $a $a;".repeat(900)}`, "names that double": Array.from({ length: 1000 }, (_, i) => `a${i + 1}=$a${i}$a${i};`).join("").slice(0, 16384), "a chain of names": `a0=ls;${Array.from({ length: 480 }, (_, i) => `a${i + 1}=$a${i};`).join("")}$a480`,
   "many combinations": `for a in ${"1 2 3 4 5 6 7 8 9 10 "}; do ${"sudo timeout $a $a $a ls;".repeat(500)} done`, "many uses": `a=ls;${"$a;".repeat(5000)}`, "many values": `for a in ${"b ".repeat(4000)}; do $a$a; done` };

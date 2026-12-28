@@ -2,7 +2,7 @@
 // How many commands need a click with the rules of this checkout (#283)? Reads commands as JSON lines (a text or a list
 // of words) from standard input and prints counts only, because past commands can hold private text.
 //   node tools/count-command-cards.mjs --against <older send-policy.js> [--differences <private file>] < commands.jsonl
-// --against: count what changed. --differences: also write the commands behind the counts, to a file only you can read.
+// --against: count what changed. --differences: also write the commands behind the counts, to a new file only you can read.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -74,4 +74,4 @@ const counts = Map.groupBy(found, ({ kind }) => kind);
 for (const [kind, list] of [...counts].sort((a, b) => b[1].length - a[1].length)) console.log(`${String(list.length).padStart(6)}  ${kind}`);
 const extra = found.filter(({ kind }) => /^(?:extra|unread):/.test(kind)).length;
 console.log(`cards: ${extra} ${older ? "extra" : "unread"} (${(100 * extra / commands.length).toFixed(2)}%), slowest decision ${slowest.toFixed(1)} ms`);
-if (values.differences) writeFileSync(values.differences, found.map((entry) => JSON.stringify(entry)).join("\n"), { mode: 0o600 });
+if (values.differences) writeFileSync(values.differences, found.map((entry) => JSON.stringify(entry)).join("\n"), { mode: 0o600, flag: "wx" });

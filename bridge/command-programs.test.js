@@ -31,6 +31,8 @@ test("the text for the rules has the readable values filled in (D6)", () => {
   assert.match(readCommand('a=one; b="two three"; x $a "$b" > ${a}.txt').text, /^x one two three one\.txt$/m);
   assert.match(readCommand("a='sudo -n'; $a ls").text, /^sudo -n ls$/m);
   assert.deepEqual(readCommand("a='sudo -n'; $a ls").programs, ["sudo", "ls"]);
+  assert.equal(readCommand("for a in 1 2; do for b in 3 4; do x $a $b; done; done").text, "x 1 3\nx 1 4\nx 2 3\nx 2 4");
+  assert.equal(readCommand('for a in 1 2; do x $a "$a.b"; done').text, "x 1 1.b\nx 2 2.b", "the same variable has one value at a time");
   assert.equal(readCommand("ls 'a' \"b\"").text, "", "nothing to fill in, so nothing more for the rules to read");
 });
 
@@ -43,6 +45,7 @@ test("a list of words is read as those words (D7)", () => {
 
 test("too long, too deep or not a command is unread, never an exception (D2)", () => {
   assert.deepEqual(readCommand(`ls ${"a".repeat(16384)}`).unread, ["too long"]);
+  assert.deepEqual(readCommand(`ls ${"é".repeat(8192)}`).unread, ["too long"], "in bytes");
   assert.deepEqual(readCommand(`ls ${"a".repeat(16000)}`).unread, []);
   let deep = "ls";
   for (let i = 0; i < 12; i++) deep = `sh -c ${JSON.stringify(deep).replace(/\$/g, "\\$")}`;
@@ -60,6 +63,6 @@ test("a decision takes bounded time, also on hostile input (O6)", () => {
   for (const [name, command] of Object.entries(hostile)) {
     const start = performance.now();
     readCommand(command);
-    assert.ok(performance.now() - start < 5000, `${name}: ${Math.round(performance.now() - start)} ms`);
+    assert.ok(performance.now() - start < 2000, `${name}: ${Math.round(performance.now() - start)} ms`);
   }
 });
