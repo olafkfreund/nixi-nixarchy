@@ -19,7 +19,7 @@ const KNOWN = new Set(("Script Statement CompoundList CaseItem Elif Command Redi
 // ones, those with a value end in "="; pre: words before the program; env: NAME=value may come first; text: options
 // whose value is a command itself; none: options after which no program follows.
 const WRAPPERS = {
-  sudo: { flags: "AbEHknNPSB", vals: "CDghpRrTtuU", none: "eKlVv", shell: "is", env: true, long: "preserve-env non-interactive stdin background set-home reset-timestamp askpass user= group= host= prompt= chdir= chroot= role= type= close-from= other-user= command-timeout=" },
+  sudo: { flags: "AbEHknNPSB", vals: "CDghpRrTtuU", none: "eKlVv", shell: "is", env: true, long: "shell login preserve-env non-interactive stdin background set-home reset-timestamp askpass user= group= host= prompt= chdir= chroot= role= type= close-from= other-user= command-timeout=" },
   doas: { flags: "n", vals: "au", none: "CL", shell: "s" },
   env: { flags: "i0v", vals: "uC", text: "S", env: true, long: "ignore-environment null debug unset= chdir= split-string=" },
   nohup: {}, builtin: {},
@@ -38,7 +38,7 @@ const WRAPPERS = {
   su: { flags: "lmpfP", vals: "gGsw", text: "c", long: "login preserve-environment pty group= supp-group= shell= command=" },
   runuser: { flags: "lmpfP", vals: "gGswu", text: "c", long: "login preserve-environment pty group= supp-group= shell= command= user=" },
   watch: { flags: "bcdegtxCrwfp", vals: "nqs", joined: true, long: "beep color no-color differences errexit follow chgexit precise no-rerun no-title no-wrap exec interval= equexit= shotsdir=" },
-  "systemd-run": { flags: "tPdqGrS", vals: "pEuHM", long: "user system scope pty pipe wait collect quiet no-block same-dir no-ask-password remain-after-exit send-sighup shell unit= property= description= slice= setenv= uid= gid= nice= working-directory= service-type= on-active= on-boot= on-startup= on-unit-active= on-calendar= timer-property=" },
+  "systemd-run": { flags: "tPdqGr", vals: "pEuHM", shell: "S", expands: true, long: "user system scope pty pipe wait collect quiet no-block same-dir no-ask-password remain-after-exit send-sighup shell unit= property= description= slice= setenv= uid= gid= nice= working-directory= service-type= on-active= on-boot= on-startup= on-unit-active= on-calendar= timer-property=" },
 };
 // More programs that start another one, too rare for options of their own: every word has to be readable, and plain.
 const STARTERS = new Set(("bwrap cgexec chroot dbus-run-session entr firejail gamemoderun ltrace nsenter numactl pkexec prlimit "
@@ -56,7 +56,7 @@ const NESTS = /^(?:Subshell|BraceGroup|If|For|Select|While|ArithmeticFor|Case|Fu
 // Bash itself changes these, whatever a command assigns to them.
 const SPECIAL = /^(?:_|\W|\d+|BASH_.*|BASHPID|COMP_.*|COPROC|DIRSTACK|EPOCH.*|E?UID|FUNCNAME|GROUPS|HISTCMD|LINENO|MAPFILE|OLDPWD|OPTARG|OPTIND|PIPESTATUS|PPID|PWD|RANDOM|READLINE_.*|REPLY|SECONDS|SRANDOM)$/;
 const WRITERS = new Set([...DECLARES, ..."getopts let mapfile printf read readarray unset wait".split(" ")]);
-const RUN_BY_BASH = /^(?:PS[0-4]|ENV|BASH_ENV|PROMPT_COMMAND)$/;
+const RUN_BY_BASH = /^(?:PS[0-4]|ENV|SHELL|BASH_ENV|PROMPT_COMMAND)$/;
 const SUBSTITUTES = /\$\(|`|\$\{\s/;   // a command inside a text that something evaluates later
 const STDIN = /^(?:-|\/dev\/(?:stdin|fd\/.*)|\/proc\/.*\/fd\/.*)$/;
 const NAME = /^[A-Za-z_]\w*$/;
@@ -559,6 +559,11 @@ class Reader {
     const { flags = "", vals = "", none = "", text = "", shell = "", optional = "", pre = 0 } = kind;
     const long = (kind.long ?? "").split(" ");
     let i = 0, hole = "", shellAsked = false, user = false;
+    // su -s and runuser -s name the program itself; a property of systemd-run can hold commands.
+    const special = (option, item) => {
+      if ((kind === WRAPPERS.su || kind === WRAPPERS.runuser) && /^(?:s|shell)$/.test(option) && !SHELL.test(posix.basename(only(item) ?? ""))) this.run([item ?? COMPUTED], []);
+      if (kind === WRAPPERS["systemd-run"] && /^(?:p|property)$/.test(option) && only(item) === undefined) this.unread("computed option");
+    };
     const value = (item) => { if (!item || (!item.whole && only(item) === undefined)) { this.unread("computed option"); return undefined; } return only(item); };
     for (; i < args.length; i++) {
       const arg = only(args[i]);
@@ -573,8 +578,8 @@ class Reader {
         const item = takes && given === undefined && !(kind.stdin && name === "replace") ? args[++i] : plain(given ?? "");
         if (/^(?:split-string|command)$/.test(name)) return this.text([item ?? COMPUTED], "computed text for a shell");
         if (name === "replace") hole = given || "{}";
-        else if (takes) value(item);
-        if (name === "shell" && !takes) shellAsked = true;
+        else if (takes) { value(item); special(name, item); }
+        if (/^(?:shell|login)$/.test(name) && !takes) shellAsked = true;
         if (name === "user") user = true;
         continue;
       }
@@ -587,6 +592,7 @@ class Reader {
         if (vals.includes(letter)) {
           if (letter === "u") user = true;
           const given = rest ? rest : value(args[++i]);
+          special(letter, rest ? plain(rest) : args[i]);
           if (kind.stdin && letter === "I") { if (given === undefined) return this.unread("computed option"); hole = given; }
           break;
         }
@@ -606,11 +612,13 @@ class Reader {
       return this.text([/^(?:-c|--command)$/.test(only(args[at]) ?? "") ? args[at + 1] ?? COMPUTED : COMPUTED], "computed text for a shell");
     }
     for (let skipped = 0; skipped < pre && i < args.length; skipped++, i++) value(args[i]);
-    if (kind === WRAPPERS.flock && only(args[i]) === "-c") return this.text([args[i + 1] ?? COMPUTED], "computed text for a shell");
+    if (kind === WRAPPERS.flock && /^(?:-c|--command)$/.test(only(args[i]) ?? "")) return this.text([args[i + 1] ?? COMPUTED], "computed text for a shell");
     if (kind.joined) return i < args.length ? this.text(args.slice(i), "computed text for a shell") : undefined;
     let rest = this.holes(args.slice(i), hole);
     if (kind.stdin && rest.length && !hole) rest = [...rest, COMPUTED];   // xargs puts words of its input there
     if (!rest.length) { if (shellAsked) this.input(redirects); return; }
+    // sudo -s gives its words to a shell, and systemd-run fills in variables: both only leave a "$" alive.
+    if ((shellAsked || kind.expands) && rest.some((arg) => only(arg)?.includes("$"))) this.unread("computed text for a shell");
     this.run(rest, redirects);
   }
 }
