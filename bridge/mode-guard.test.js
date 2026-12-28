@@ -412,6 +412,24 @@ test("#281 O4: /guide during a save ends the time for Mechanic's mode, not the s
   assert.deepEqual(modesSet(run), ["plan", "default", "plan", "plan"]);
 });
 
+test("#281: a save leaves only the mode Nixi asked for alone, not one the agent offers later", async (t) => {
+  const run = await runBridge({ settings: {}, script: await slowSave(t, { ms: 3000 }),
+    env: { NIXI_AGENT: "opencode", FAKE_AGENT_MODES: "config-plan", FAKE_AGENT_MODE_ANSWER: "plan" },
+    messages: [({ write }) => write({ type: "trust", trust: "mechanic" }), sleep(700), sent("PLEASE_MODE build"), noticed,
+      ({ events }) => assert.equal(acks({ events }).length, 0, "the save had ended before the stop")] });
+  assert.equal(cancels(run), 1);
+  assert.match(notices(run)[0].text, /build mode, which Guide does not allow/);
+});
+
+test("#281: a save does not use up the tries to put a mode back", async (t) => {
+  // Two tries are used at once; the agent's next change comes when their time is over and the save still runs.
+  const run = await runBridge({ settings: {}, script: await slowSave(t, { ms: 4000 }), env: { FAKE_AGENT_MODE_REPORT: "twice:auto" },
+    messages: [({ write }) => write({ type: "trust", trust: "mechanic" }), noticeCount(1), sleep(900), sent("PLEASE_MODE auto"), noticeCount(2),
+      ({ events }) => assert.equal(acks({ events }).length, 0, "the save had ended before the second change")] });
+  assert.equal(fatals(run).length, 0);
+  assert.deepEqual(modesSet(run), ["plan", "default", "plan", "plan", "plan"]);
+});
+
 test("#281: a reset behind a newer /guide does not make that one's time longer", async (t) => {
   // The file's switch to Mechanic is still with the agent when /guide comes. /guide is not answered, and the reset for
   // the file's switch goes out after it. 1.2 s into the reset the time of /guide is over.

@@ -1470,6 +1470,7 @@ let endModeSave = () => {};      // ends the tolerance of a switch to Mechanic t
 const modeAsked = new Map();     // mode -> number of sets and saves still tolerating reports of it
 const modeSetFor = {};           // level -> the mode Nixi used for it, which can be the fallback
 let modeRestoring = false;
+let modeTimes = 0;               // sets whose time for a late report still runs; a save is not one
 let modeSets = 0;                // sets of the restore under way, or of the last one while its time runs
 let modeStopped = false;         // a turn was stopped for the mode and the notice has not said so yet
 
@@ -1484,7 +1485,8 @@ const modeFits = (id) => trustModes(agentName, effectiveTrust()).allowed.include
 const modeWrong = () => modeSaid !== undefined && !modeFits(modeSaid.id) && !(modeAsked.get(modeSaid.id) > 0);
 
 // Returns what ends it. Not at once: the agent's report of a switch can come after its answer, and after the next one's.
-function tolerateModes(ids) {
+function tolerateModes(ids, ofSet = true) {
+  if (ofSet) modeTimes++;
   for (const id of ids) modeAsked.set(id, (modeAsked.get(id) || 0) + 1);
   let ending = false;
   return () => {
@@ -1492,7 +1494,8 @@ function tolerateModes(ids) {
     ending = true;
     setTimeout(() => {
       for (const id of ids) modeAsked.set(id, modeAsked.get(id) - 1);
-      if (!modeWrong() && ![...modeAsked.values()].some(Boolean)) modeSets = 0;
+      if (ofSet) modeTimes--;
+      if (!modeWrong() && modeTimes === 0) modeSets = 0;
       judgeMode();
     }, MODE_ECHO_MS).unref();
   };
@@ -1500,7 +1503,7 @@ function tolerateModes(ids) {
 
 // #281: the agent is in Mechanic's mode already while a slow disk still has Guide in force.
 function tolerateModeSave() {
-  endModeSave = tolerateModes([modeFor("mechanic")]);
+  endModeSave = tolerateModes([modeSetFor.mechanic], false); // the mode it asked for; the agent's answer can offer others
   setTimeout(endModeSave, MODE_SAVE_MS).unref();
   return endModeSave;
 }

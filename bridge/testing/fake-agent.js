@@ -73,10 +73,11 @@ new AgentSideConnection((conn) => ({
           options: [{ value: "default", name: "Default" }] }] };
     // FAKE_AGENT_MODES=config: modes only as a config option, the way OpenCode offers them.
     // config-groups: the same options in a group, as ACP allows.
-    const modeOptions = [{ value: "build", name: "build" }, { value: "plan", name: "plan" }];
+    // config-plan: only plan, until the second change of mode is answered (#281).
+    const modeOptions = [{ value: "build", name: "build" }, { value: "plan", name: "plan" }].slice(process.env.FAKE_AGENT_MODES === "config-plan" ? 1 : 0);
     if (/^config/.test(process.env.FAKE_AGENT_MODES || "")) return {
       sessionId: "fake-session",
-      configOptions: [{ id: "mode", name: "Session Mode", category: "mode", type: "select", currentValue: "build",
+      configOptions: [{ id: "mode", name: "Session Mode", category: "mode", type: "select", currentValue: modeOptions[0].value,
         options: process.env.FAKE_AGENT_MODES === "config-groups" ? [{ group: "g", name: "G", options: modeOptions }] : modeOptions }],
     };
     return {
@@ -150,7 +151,8 @@ new AgentSideConnection((conn) => ({
     // #279 FAKE_AGENT_MODE_ANSWER=<mode>: the answer names that mode, whatever was asked for.
     if (process.env.FAKE_AGENT_MODE_ANSWER && params.configId === "mode")
       return { configOptions: [{ id: "mode", name: "Session Mode", category: "mode", type: "select",
-        currentValue: process.env.FAKE_AGENT_MODE_ANSWER, options: [{ value: "build", name: "build" }, { value: "plan", name: "plan" }] }] };
+        currentValue: process.env.FAKE_AGENT_MODE_ANSWER, options: [{ value: "build", name: "build" }, { value: "plan", name: "plan" }]
+          .slice(process.env.FAKE_AGENT_MODES === "config-plan" && ++modeReports === 1 ? 1 : 0) }] };
     return {};
   },
   async authenticate() { return {}; },
