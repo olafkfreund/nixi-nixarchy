@@ -342,7 +342,8 @@ class Reader {
     const parts = node.suffix.filter((part) => part.type === "Assignment");
     const bare = words.slice(words.findIndex((word) => word.value === name) + 1).filter((word) => word.type === "Word" && !/^[-+]/.test(word.value));
     if (words.some((word) => word.type === "Word" && /[$`{*?[]/.test(word.text)) || bare.some((word) => word.parts || word.text !== word.value) || /n/.test(options) && name !== "export") this.anyName = true;
-    if (/i/.test(options) || /n/.test(options) && name !== "export") this.integer = true;   // -n: another name for any variable
+    // -i calculates what is assigned later, -n is another name for any variable. A computed word can be either.
+    if (/i/.test(options) || /n/.test(options) && name !== "export" || node.suffix.some((part) => part.type === "Word" && /[$`{*?[]/.test(part.text))) this.integer = true;
     if (/[iulcaA]/.test(options)) { for (const variable of [...parts.map((part) => part.name), ...bare.map((word) => word.value)]) this.assign(variable, null); return set; }
     // `local a` hides the value a had: it is empty from there on.
     if (!/^(?:export|readonly)$/.test(name)) for (const { value } of bare) this.assign(value, { type: "Word", text: "", value: "" }, set);
@@ -489,6 +490,7 @@ class Reader {
   program(path, args, redirects) {
     const name = path.slice(path.lastIndexOf("/") + 1);
     this.out.programs.push(name);
+    if (DECLARES.has(name) && name !== this.name) this.integer = true;
     if (WRITERS.has(name) && name !== this.name) this.anyName = true;   // not seen by command(): "$a" or sudo stood there
     if (!SHELL.test(name) && !Object.hasOwn(WRAPPERS, name) && !STARTERS.has(name) && !RULED.has(name) && !OTHERS.has(name)) return;
     const variants = this.variants(args);

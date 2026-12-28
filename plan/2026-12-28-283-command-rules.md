@@ -225,3 +225,5 @@ None here. The release and the update of the hosts are asked for separately.
 - own-search r5: 2 findings
 - own-search r5 F1 [blocker] Backslashes before a `$` in PS4 do not protect it => fixed (bridge/command-programs.js)
 - own-search r5 F2 [blocker] Quotes in `${b:-'…'}` do not quote in a here-document => fixed (bridge/command-programs.js)
+- codex-diff r12: 1 finding
+- codex-diff r12 F1 [blocker] `declare "$o"` can be `declare -i` (review on PR 288) => fixed (bridge/command-programs.js)
