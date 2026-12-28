@@ -196,3 +196,5 @@ None here. The release and the update of the hosts are asked for separately.
 - own-search r1: 2 findings
 - own-search r1 F1 [blocker] `env -S 'A=1' env $X`: the words behind the text also count => fixed (bridge/command-programs.js)
 - own-search r1 F2 [blocker] `env -- - NAME=b $X`: a lone "-" also stands behind "--" => fixed (bridge/command-programs.js)
+- codex-diff r6: 1 finding
+- codex-diff r6 F1 [blocker] A lone `+` was taken for the end of `find -exec` (review on PR 288) => fixed (bridge/command-programs.js)

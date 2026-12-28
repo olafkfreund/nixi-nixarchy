@@ -549,7 +549,7 @@ class Reader {
     if (args.some((arg) => only(arg) === undefined && (!arg.whole || args.some((end) => /^[;+]$/.test(only(end) ?? "")) && !this.executes(args)))) this.unread("computed option");
     args.forEach((arg, i) => {
       if (!/^-(?:exec|execdir|ok|okdir)$/.test(only(arg) ?? "")) return;
-      const end = args.findIndex((other, j) => j > i && /^[;+]$/.test(only(other) ?? ""));
+      const end = args.findIndex((other, j) => j > i && (only(other) === ";" || (only(other) === "+" && only(args[j - 1]) === "{}")));
       this.run(this.holes(args.slice(i + 1, end < 0 ? undefined : end), "{}"), redirects);
     });
   }
