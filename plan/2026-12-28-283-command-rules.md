@@ -154,7 +154,8 @@ None here. The release and the update of the hosts are asked for separately.
 - 2 red: `node -e isClickOnly` of master's `send-policy.js` over the table → a click for 0 of 149 computed and 0 of 10 resolved commands
 - 3: `node --test bridge/send-policy.test.js bridge/unread-bridge.test.js` → 40 of 40 pass
 - 3 red: `node --test unread-bridge.test.js` with master's `send-policy.js` and `bridge.js` → YOLO card, remembered "always" and OpenCode read tests fail
-- 4: `node tools/count-command-cards.mjs --against <master's send-policy.js>` over 49,278 commands (sha256 e8d9dc4d97c49792…), in eight shares → 429 extra cards (0.87%), 0 lost their click, slowest decision 25.2 ms; every program `shfmt` names is among ours; four syntax disagreements or errors, and `bash -n` agrees with us in all four
+- 2: `random search, not in the repository: harmless commands run by the real Bash with a marker program as $X` → about 68,000 different commands in five runs, 0 confirmed where the marker ran without a click; the same search finds 17 in 3,138 with commit b66f4cd; `sudo`, `su`, `systemd-run` and `watch` are not in it
+- 4: `node tools/count-command-cards.mjs --against <master's send-policy.js>` over 49,278 commands (sha256 e8d9dc4d97c49792…), in eight shares → 429 extra cards (0.87%), 0 lost their click, slowest decision 35.8 ms; every program `shfmt` names is among ours; four syntax disagreements or errors, and `bash -n` agrees with us in all four
 - 5: `node --test bridge/command-programs.test.js` → table `missed` has a case for entries 1 to 3 of the list; entry 4 is not visible in a command
 - O1: `node --test bridge/command-programs.test.js` → pass
 - O2: `node --test bridge/send-policy.test.js` → pass, each resolved name found by its own rule
@@ -189,3 +190,9 @@ None here. The release and the update of the hosts are asked for separately.
 - codex-diff r3 F1 [blocker] A name behind a folder that cannot be read was not passed on to the rules (review on PR 288) => fixed (bridge/command-programs.js)
 - codex-diff r4: 1 finding
 - codex-diff r4 F1 [blocker] `sudo -s` gives its words to a shell (review on PR 288) => fixed (bridge/command-programs.js)
+- codex-diff r5: 2 findings
+- codex-diff r5 F1 [blocker] An option's own word behind `bash -c` was taken for the command (review on PR 288) => fixed (bridge/command-programs.js)
+- codex-diff r5 F2 [blocker] `source --` was taken for the file name (review on PR 288) => fixed (bridge/command-programs.js)
+- own-search r1: 2 findings
+- own-search r1 F1 [blocker] `env -S 'A=1' env $X`: the words behind the text also count => fixed (bridge/command-programs.js)
+- own-search r1 F2 [blocker] `env -- - NAME=b $X`: a lone "-" also stands behind "--" => fixed (bridge/command-programs.js)

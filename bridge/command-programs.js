@@ -482,7 +482,10 @@ class Reader {
     }
     if (name === "jobs") { const at = args.findIndex((arg) => /^-\w*x/.test(only(arg) ?? "-x")); if (at >= 0) this.run(args.slice(only(args[at]) ? at + 1 : at), redirects); return; }
     if (name === "fc") { if (!/^-\w*l/.test(only(args[0]) ?? "")) this.unread("fc runs text"); return; }
-    if (name === "." || name === "source") return this.file(args[0]);
+    if (name === "." || name === "source") {
+      const first = only(args[0]);
+      return first?.startsWith("-") && first !== "--" ? this.unread("text given to a shell") : this.file(args[first === "--" ? 1 : 0]);
+    }
     if (name === "trap") return only(args[0]) === "--" ? this.trap(args[1]) : this.trap(args[0]);
     if (name === "alias") return args.forEach((arg) => {
       if (!arg.fields) return this.unread("computed alias");
@@ -515,24 +518,23 @@ class Reader {
     const path = item?.fields ? only(item) : item?.tail;
     if (path === undefined || STDIN.test(posix.normalize(path)) || /[<>]\(/.test(item.word?.text ?? "")) this.unread("text given to a shell");
   }
+  // The options as Bash reads them: each o and O takes a word, -c and -s only say what comes after the last option.
   shell(args, redirects) {
-    for (let i = 0; i < args.length; i++) {
+    let i = 0, text = false, input = false;
+    for (; i < args.length; i++) {
       const arg = only(args[i]);
-      if (arg === undefined || !/^[-+]./.test(arg)) return this.file(args[i]);
-      if (arg === "--") return args[i + 1] ? this.file(args[i + 1]) : this.input(redirects);
+      if (arg === undefined && !(args[i].tail && !text)) return this.unread("computed text for a shell");
+      if (arg === undefined || !/^[-+]./.test(arg)) { if (arg === "-") i++; break; }
+      if (arg === "--") { i++; break; }
       if (/^--(?:version|help)$/.test(arg)) return;
       if (/^--(?:rcfile|init-file)$/.test(arg)) { this.file(args[++i]); continue; }
-      if (arg.startsWith("--")) { if (!/^--(?:norc|noprofile|login|posix|verbose|noediting)$/.test(arg)) return this.unread("unknown option of a shell"); continue; }
-      if (/^-[a-zA-Z]*c/.test(arg)) {
-        if (/[oO]/.test(arg)) i++;
-        while (/^[-+]\w/.test(only(args[i + 1]) ?? "")) i++;
-        if (only(args[i + 1]) === "--") i++;
-        return this.text([args[i + 1] ?? COMPUTED], "computed text for a shell");
-      }
-      if (/^-[a-zA-Z]*s/.test(arg)) return this.input(redirects);
-      if (/[oO]$/.test(arg)) i++;
+      if (/^--(?:norc|noprofile|login|posix|verbose|noediting)$/.test(arg)) continue;
+      if (!/^[-+][abcefhiklmnoprstuvxBCDEHOPT]+$/.test(arg)) return this.unread("unknown option of a shell");
+      text ||= /^-.*c/.test(arg); input ||= /^-.*s/.test(arg);
+      for (const _ of arg.match(/[oO]/g) ?? []) if (only(args[++i]) === undefined && !args[i]?.whole) return this.unread("computed option");
     }
-    this.input(redirects);
+    if (text) return this.text([args[i] ?? COMPUTED], "computed text for a shell");
+    return input || !args[i] ? this.input(redirects) : this.file(args[i]);
   }
   // A shell without a script reads its commands from its input: only a here-document or here-string can be read.
   input(redirects) {
@@ -564,6 +566,12 @@ class Reader {
       if ((kind === WRAPPERS.su || kind === WRAPPERS.runuser) && /^(?:s|shell)$/.test(option) && !SHELL.test(posix.basename(only(item) ?? ""))) this.run([item ?? COMPUTED], []);
       if (kind === WRAPPERS["systemd-run"] && /^(?:p|property)$/.test(option) && only(item) === undefined) this.unread("computed option");
     };
+    // env -S splits a text into words of its own, with its own quotes and variables, and goes on with what follows.
+    const split = (item, rest) => {
+      const words = only(item);
+      if (!/^[\w\s=./:,+-]*$/.test(words ?? "$")) return this.unread("computed text for a shell");
+      this.wrapper(kind, [...words.split(/\s+/).filter(Boolean).map(plain), ...rest], redirects);
+    };
     const value = (item) => { if (!item || (!item.whole && only(item) === undefined)) { this.unread("computed option"); return undefined; } return only(item); };
     for (; i < args.length; i++) {
       const arg = only(args[i]);
@@ -576,7 +584,8 @@ class Reader {
         const takes = long.includes(`${name}=`);
         if (!takes && !long.includes(name)) return this.unread("unknown option of a wrapper");
         const item = takes && given === undefined && !(kind.stdin && name === "replace") ? args[++i] : plain(given ?? "");
-        if (/^(?:split-string|command)$/.test(name)) return this.text([item ?? COMPUTED], "computed text for a shell");
+        if (name === "split-string") return split(item, args.slice(i + 1));
+        if (name === "command") return this.text([item ?? COMPUTED], "computed text for a shell");
         if (name === "replace") hole = given || "{}";
         else if (takes) { value(item); special(name, item); }
         if (/^(?:shell|login)$/.test(name) && !takes) shellAsked = true;
@@ -588,6 +597,7 @@ class Reader {
         const letter = arg[j], rest = arg.slice(j + 1);
         if (none.includes(letter)) return;
         if (optional.includes(letter)) { if (letter === "i") hole = rest || "{}"; break; }
+        if (letter === "S" && text.includes("S")) return rest ? split(plain(rest), args.slice(i + 1)) : split(args[i + 1], args.slice(i + 2));
         if (text.includes(letter)) return this.text([rest ? plain(rest) : args[i + 1] ?? COMPUTED], "computed text for a shell");
         if (vals.includes(letter)) {
           if (letter === "u") user = true;
@@ -600,6 +610,7 @@ class Reader {
         else if (!flags.includes(letter)) return this.unread("unknown option of a wrapper");
       }
     }
+    if (kind === WRAPPERS.env && only(args[i]) === "-") i++;   // the old spelling of -i, also behind --
     if (kind.env) for (; i < args.length; i++) {
       const word = args[i], name = /^([^=]+)=/.exec(word.text)?.[1];
       if (!name) break;
