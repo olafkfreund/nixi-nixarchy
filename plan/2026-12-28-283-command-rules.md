@@ -142,7 +142,7 @@ None here. The release and the update of the hosts are asked for separately.
   words must all be readable. Bounds were added for combinations of values, nested wrappers and total work.
 - D4, stricter than approved: an unquoted computed folder (`$dir/name`) needs a click, because it can split into words of
   which another one is the program (`codex-diff` F6). `"$dir"/name` and `$HOME/name` still count by their last part. It
-  costs about 120 of the 429 extra cards.
+  costs about 120 of the 434 extra cards.
 - Step 2, after the diff review: variables that Bash or another command changes out of sight, texts that reach a
   calculation, more shells, and the limits for size and nesting; each has a case in table `computed`.
 - Step 4: the run is split into eight shares, because starting `shfmt` once per command takes five minutes in one process.
@@ -156,12 +156,13 @@ None here. The release and the update of the hosts are asked for separately.
 - 3 red: `node --test unread-bridge.test.js` with master's `send-policy.js` and `bridge.js` → YOLO card, remembered "always" and OpenCode read tests fail
 - 2: `random search, not in the repository: harmless commands run by the real Bash with a marker program as $X` → about 68,000 different commands in five runs, 0 confirmed where the marker ran without a click; the same search finds 17 in 3,138 with commit b66f4cd; `sudo`, `su`, `systemd-run` and `watch` are not in it
 - 2: `the same search, every option of env, setsid, nice, timeout, stdbuf, ionice, taskset, chrt, flock, xargs and time, one by one` → 5,630 forms, 0 gaps; it finds 4 with commit e642417
-- 4: `node tools/count-command-cards.mjs --against <master's send-policy.js>` over 49,278 commands (sha256 e8d9dc4d97c49792…), in eight shares → 429 extra cards (0.87%), 0 lost their click, slowest decision 26.2 ms; every program `shfmt` names is among ours; four syntax disagreements or errors, and `bash -n` agrees with us in all four
+- 2: `the same search for find, for calculations and for names put together from variables` → about 9,000, 28,000 and 19,000 different commands, 0 gaps; earlier versions of the reader had 10, over 300 candidates and 23
+- 4: `node tools/count-command-cards.mjs --against <master's send-policy.js>` over 49,278 commands (sha256 e8d9dc4d97c49792…), in eight shares → 434 extra cards (0.88%), 0 lost their click, slowest decision 28.4 ms; every program `shfmt` names is among ours; four syntax disagreements or errors, and `bash -n` agrees with us in all four
 - 5: `node --test bridge/command-programs.test.js` → table `missed` has a case for entries 1 to 3 of the list; entry 4 is not visible in a command
 - O1: `node --test bridge/command-programs.test.js` → pass
 - O2: `node --test bridge/send-policy.test.js` → pass, each resolved name found by its own rule
 - O3: `node tools/count-command-cards.mjs` → 0 commands lost their click
-- O4: `node tools/count-command-cards.mjs` → 0.87% extra cards, under the 2% limit
+- O4: `node tools/count-command-cards.mjs` → 0.88% extra cards, under the 2% limit
 - O5: `node --test bridge/command-programs.test.js` → pass, table `missed`
 - O6: `node --test bridge/command-programs.test.js` → pass; slowest hostile input about 0.6 s
 
@@ -206,3 +207,8 @@ None here. The release and the update of the hosts are asked for separately.
 - own-search r2 F1 [blocker] `chrt -o -D 0 bash …`: the priority may be left out => fixed (bridge/command-programs.js)
 - codex-diff r8: 1 finding
 - codex-diff r8 F1 [blocker] A computed word can be `-exec` next to a literal one (review on PR 288) => fixed (bridge/command-programs.js)
+- codex-diff r9: 1 finding
+- codex-diff r9 F1 [blocker] A text for a calculation can be joined from halves (review on PR 288) => fixed (bridge/command-programs.js)
+- own-search r3: 2 findings
+- own-search r3 F1 [blocker] The index in an array list is calculated: `m=(['a[$(…)]']=1)` => fixed (bridge/command-programs.js)
+- own-search r3 F2 [blocker] A text for a calculation can come as `$1` of a function, of `set` or of `bash -c` => fixed (bridge/command-programs.js)

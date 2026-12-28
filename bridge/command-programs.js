@@ -80,11 +80,12 @@ function read(command) {
   return { unread: [...out.unread], text: out.lines.join("\n"), programs: out.programs };
 }
 
-function readText(text, out, depth) {
+function readText(text, out, depth, args = []) {
   if (depth > MAX_DEPTH) return void out.unread.add("nested too deep");
   const tree = parse(text);
   if (tree.errors?.length) out.unread.add("syntax error");
   const reader = new Reader(out, depth);
+  if (args.length) reader.given.push(["@", { value: args.join("") }]);
   reader.walk(tree, new Set());
   reader.finish();
   return reader;
@@ -104,14 +105,16 @@ class Reader {
     this.anyName = false;              // something writes to a variable whose name is computed
     this.nesting = 0;                  // loops, functions, $(…) and the like around the node being walked
     this.given = [];                   // [variable, word]: everything it is given, for taint()
+    this.functions = new Set(["set"]); // these give their words to $1, $2 …, as "@" in given
+    this.calls = [];                   // [program, its words]
     this.integer = false;              // a variable whose value is evaluated: declare -i
     this.wrappers = 0;                 // how many are around the program being read
     this.sites = [];                   // commands, read once every assignment is known
   }
   unread(reason) { this.out.unread.add(reason); }
-  nested(text) {
+  nested(text, args) {
     if (!this.out.source.includes(text)) { this.spend(text.length); this.out.lines.push(text); }   // worked out here, so the rules have not seen it
-    return readText(text, this.out, this.depth + 1);
+    return readText(text, this.out, this.depth + 1, args);
   }
   // Text that runs in this same shell, at a moment of its own: what it assigns may hold anywhere.
   here(text) { const inner = this.nested(text); if (inner && (inner.values.size || inner.anyName)) this.anyName = true; }
@@ -276,6 +279,7 @@ class Reader {
       }
       case "ArithmeticExpansion": case "ArithmeticCommand": case "ArithmeticFor": this.arithmetic(node, set); this.children(node, set); return set;
       case "TestCommand": this.sites.push({ test: node, set }); this.children(node, set); return set;
+      case "Function": this.functions.add(node.name.value); this.children(node, set); return set;
       case "Coproc": this.assign(node.name?.value ?? "COPROC", null); this.children(node, set); return set;
       case "ParameterExpansion":
         if (node.operation?.type === "Transform" && /P/.test(node.operation.operand.value)) this.unread("text evaluated as a prompt");
@@ -287,7 +291,11 @@ class Reader {
       case "FileDescriptorVariable": this.assign(node.name, null); return set;
       case "Assignment":
         if (node.index) this.evaluated(node.index, set);
-        for (const word of node.value?.type === "ArrayValue" ? node.value.elements : [node.value]) if (word) this.given.push([node.name, word]);
+        for (const word of node.value?.type === "ArrayValue" ? node.value.elements : [node.value]) {
+          if (!word) continue;
+          this.given.push([node.name, word]);
+          if (word !== node.value && word.text?.startsWith("[")) this.evaluated(word, set);   // a=([index]=value)
+        }
         this.children(node, set);
         return set;
       case "Command": return this.command(node, set);
@@ -303,6 +311,7 @@ class Reader {
     if (!node.name) return this.assignments(prefix, set);
     const name = words.find((word) => !/^(?:command|builtin)$/.test(word.value ?? ""))?.value ?? "";
     this.sites.at(-1).name = name;
+    this.calls.push([name, words.slice(1)]);
     if (!DECLARES.has(name)) {
       // For this command only: no later command sees it, but its value must still not pass as another one's.
       for (const { name: variable, value, append, index } of prefix) this.assign(variable, append || index || value.type !== "Word" ? null : value, set);
@@ -383,13 +392,18 @@ class Reader {
       if (items.length) this.run(items, redirects);
     }
   }
-  // Whether a plain text with a command in it reaches this word, also through variables.
+  // Whether a plain text that can hold a command reaches this word, also through variables. A "$" alone is enough: the rest
+  // can come from another text it is joined to.
   substitutes(word, busy = new Set()) {
     const parts = word.parts ?? [{ type: "Literal", value: word.value }];
     return parts.some((part) => {
-      if (/^(?:Literal|SingleQuoted|AnsiCQuoted)$/.test(part.type)) return SUBSTITUTES.test(part.value);
+      if (/^(?:Literal|SingleQuoted|AnsiCQuoted)$/.test(part.type)) return /[$`]/.test(part.value);
+      if (part.type === "ParameterExpansion" && part.operation) {
+        if (Object.values(part.operation).some((word) => word?.type === "Word" && this.substitutes(word, busy))) return true;
+      }
       if (part.type === "DoubleQuoted" || part.type === "LocaleString") return this.substitutes(part, busy);
-      const name = part.type === "SimpleExpansion" ? part.text.slice(1) : part.type === "ParameterExpansion" ? part.parameter : "";
+      let name = part.type === "SimpleExpansion" ? part.text.slice(1) : part.type === "ParameterExpansion" ? part.parameter : "";
+      if (/^(?:[1-9]\d*|[@*])$/.test(name)) name = "@";
       if (!name || busy.has(name)) return false;
       busy.add(name);
       return (this.tainted ??= this.taint()).has(name);
@@ -398,6 +412,7 @@ class Reader {
   // The variables that are given such a text anywhere, whatever else happens to them.
   taint() {
     const tainted = new Set();
+    for (const [name, words] of this.calls) if (this.functions.has(name)) for (const word of words) this.given.push(["@", word.type === "Assignment" ? { value: word.text } : word]);
     this.tainted = tainted;
     for (let size = -1; size !== tainted.size;) {
       size = tainted.size;
@@ -502,10 +517,10 @@ class Reader {
     }
   }
   // Text that is run as a command: words joined by spaces, as the program does it.
-  text(items, reason, here) {
+  text(items, reason, here, args) {
     const values = items.map(only);
     if (values.includes(undefined)) return this.unread(reason);
-    if (here) this.here(values.join(" ")); else this.nested(values.join(" "));
+    if (here) this.here(values.join(" ")); else this.nested(values.join(" "), args);
   }
   trap(item) {
     if (!item) return;
@@ -533,7 +548,7 @@ class Reader {
       text ||= /^-.*c/.test(arg); input ||= /^-.*s/.test(arg);
       for (const _ of arg.match(/[oO]/g) ?? []) if (only(args[++i]) === undefined && !args[i]?.whole) return this.unread("computed option");
     }
-    if (text) return this.text([args[i] ?? COMPUTED], "computed text for a shell");
+    if (text) return this.text([args[i] ?? COMPUTED], "computed text for a shell", false, args.slice(i + 1).map(only).filter(Boolean));
     return input || !args[i] ? this.input(redirects) : this.file(args[i]);
   }
   // A shell without a script reads its commands from its input: only a here-document or here-string can be read.
