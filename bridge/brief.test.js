@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runBridge } from "./testing/run-bridge.js";
 import { copyWith } from "./testing/copy-with.js";
+import { fileURLToPath } from "node:url";
+import { opencodePermissions } from "./trust-policy.js";
 
 // #275: settingSources ["user"] also drops the CLAUDE.md in the cwd, so the bridge hands Claude the brief itself.
 const brief = readFileSync(new URL("../share/CLAUDE.md", import.meta.url), "utf8");
@@ -47,15 +49,44 @@ test("the HOME fallback gets no brief (#275)", async () => {
   assert.equal((await run({})).meta.systemPrompt, undefined);
 });
 
-test("Codex and OpenCode get no brief and no meta (#275)", async () => {
+test("Codex and OpenCode get no Claude meta (#275)", async () => {
   for (const NIXI_AGENT of ["codex", "opencode"])
     assert.equal((await run({ configDir: true, env: { NIXI_AGENT }, settings: { trust: "mechanic" } })).meta, null);
 });
 
 test("a missing brief is one diagnostic, and the session still starts (#275)", async (t) => {
-  const script = await copyWith(t, "bridge.js", '"../share/CLAUDE.md"', "CLAUDE.md", "no-such-brief.md", { load: false });
+  const script = await copyWith(t, "bridge.js", 'readFileSync(new URL("../share/CLAUDE.md"', "CLAUDE.md", "no-such-brief.md", { load: false });
   const { meta, events } = await run({ configDir: true, script });
   assert.equal(meta.systemPrompt, undefined);
+  assert.equal(aboutBrief(events).length, 1);
+  assert.ok(events.some((e) => e.type === "ready"));
+});
+
+const opencode = async (options) => {
+  const { agent, events } = await runBridge({ ...options, env: { NIXI_AGENT: "opencode", ...options.env } });
+  const session = agent.find((e) => e.method === "newSession");
+  return { events, config: JSON.parse(session.opencodeConfig), disabled: session.disableProjectConfig };
+};
+
+for (const trust of ["guide", "mechanic"])
+  test(`OpenCode gets the packaged brief beside unchanged rules: ${trust} (#284)`, async () => {
+    const { config, disabled, events } = await opencode({ settings: { trust, askBeforeReading: true },
+      files: { ".config/nixi/AGENTS.md": "planted by the agent" } });
+    const { instructions, ...rules } = config;
+    assert.deepEqual(instructions, [fileURLToPath(new URL("../share/CLAUDE.md", import.meta.url))]);
+    assert.deepEqual(rules, opencodePermissions(true));
+    assert.equal(disabled, "1", "the brief must not reopen #63");
+    assert.equal(aboutBrief(events).length, 0);
+  });
+
+test("OpenCode gets no brief outside nixi's config directory (#284)", async () => {
+  assert.equal((await opencode({})).config.instructions, undefined);
+});
+
+test("a missing brief is one diagnostic for OpenCode, and the session still starts (#284)", async (t) => {
+  const script = await copyWith(t, "bridge.js", 'fileURLToPath(new URL("../share/CLAUDE.md"', "CLAUDE.md", "no-such-brief.md", { load: false });
+  const { config, events } = await opencode({ configDir: true, script });
+  assert.equal(config.instructions, undefined);
   assert.equal(aboutBrief(events).length, 1);
   assert.ok(events.some((e) => e.type === "ready"));
 });
