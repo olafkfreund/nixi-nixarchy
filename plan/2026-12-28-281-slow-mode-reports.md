@@ -89,9 +89,22 @@ None yet.
 
 ## Evidence
 
+- 1: `node --test bridge/*.test.js` → 808 tests, 808 pass (797 before)
+- 1: `python3 tools/test_nixi.py` and `nix build .#nixi` → both exit 0
+- 1 red: `node --test --test-name-pattern=#281 bridge/mode-guard.test.js`, old `bridge.js` → O1, O2 and O3 fail
+- 1 red: the same with one part of the fix broken at a time, seven versions → the matching test fails each time
+- 2: `docs/architecture.md`, "The guard judges only modes the agent reports", read against the code
+- O1: test `#281 O1` → pass
+- O2: test `#281 O2` → pass
+- O3: test `#281 O3` → pass
+- O4: the four tests `#281 O4` → pass
+
 ## Review triage
 
 - codex r1: 3 findings
 - codex r1 F1 [blocker] a reset queued behind a newer /guide that times out starts a new tolerance => fixed (D3 in plan and spec)
 - codex r1 F2 [blocker] "confirmed" is not defined for an answer that names another mode or comes late => fixed (D2 in plan and spec)
 - codex r1 F3 the O2 and O4 tests can pass for the wrong reason, and O1 has no limit => fixed (Tests, and O1 in all three)
+- codex-diff r1: 2 findings
+- codex-diff r1 F1 [blocker] a save tolerates a mode the agent offers only in its answer => fixed (41c4cf7)
+- codex-diff r1 F2 a save keeps the count of tries to put a mode back from starting again => fixed (41c4cf7)
