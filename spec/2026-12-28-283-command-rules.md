@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 283
 intent: intent/2026-12-28-283-command-rules.md
 ---
