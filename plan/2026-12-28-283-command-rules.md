@@ -140,6 +140,9 @@ None yet.
 
 ## Evidence
 
+- 1: `nix build .#nixi` → exit 0, `unbash` in the built package's `bridge/node_modules`
+- 2: `node --test bridge/command-programs.test.js` → 9 of 9 pass; slowest hostile input 0.5 s
+
 ## Review triage
 
 - codex r1: 6 findings

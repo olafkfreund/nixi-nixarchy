@@ -1,0 +1,514 @@
+// Which programs does a shell command run, and can each of them be read (#283)? The command is parsed as Bash and
+// nothing is run. In doubt the answer is "unread", and an unread command needs the owner's click (send-policy.js).
+// What this cannot see is a closed list in SECURITY.md; bridge/testing/command-cases.js has a case for each entry.
+import { forEachChild, parse } from "unbash";
+
+const MAX_LENGTH = 16384, MAX_DEPTH = 8, MAX_VALUES = 64, MAX_NAMES = 500;
+
+// Every node type this module has been read against. A type a newer parser adds is unread, not skipped.
+const KNOWN = new Set(("Script Statement CompoundList CaseItem Elif Command Redirected Function Coproc If For Select While "
+  + "ArithmeticFor Subshell BraceGroup Case TestCommand ArithmeticCommand Pipeline Time Negation AndOr Word Literal Glob "
+  + "SingleQuoted DoubleQuoted AnsiCQuoted LocaleString SimpleExpansion ParameterExpansion CommandExpansion "
+  + "ArithmeticExpansion ProcessSubstitution ExtendedGlob BraceExpansion Assignment ArrayValue Redirect HereString HereDoc "
+  + "FileDescriptor FileDescriptorVariable HereDocDelimiter HereDocBody ArithmeticBinary ArithmeticUnary ArithmeticTernary "
+  + "ArithmeticGroup ArithmeticWord ArithmeticCommandExpansion TestUnary TestBinary TestLogical TestNot TestGroup Default "
+  + "Remove Replace Slice CaseModification Transform Names").split(" "));
+
+// Programs that start another one. flags and vals: short options without and with a value; long: the same for --long
+// ones, those with a value end in "="; pre: words before the program; env: NAME=value may come first; text: options
+// whose value is a command itself; none: options after which no program follows.
+const WRAPPERS = {
+  sudo: { flags: "AbEHknNPSB", vals: "CDghpRrTtuU", none: "eKlVv", shell: "is", env: true, long: "preserve-env non-interactive stdin background set-home reset-timestamp askpass user= group= host= prompt= chdir= chroot= role= type= close-from= other-user= command-timeout=" },
+  doas: { flags: "n", vals: "au", none: "CL", shell: "s" },
+  env: { flags: "i0v", vals: "uC", text: "S", env: true, long: "ignore-environment null debug unset= chdir= split-string=" },
+  nohup: {}, builtin: {},
+  setsid: { flags: "cfw", long: "ctty fork wait" },
+  time: { flags: "apqv", vals: "fo", long: "append portability quiet verbose format= output=" },
+  nice: { vals: "n", numeric: true, long: "adjustment=" },
+  ionice: { flags: "t", vals: "cn", none: "pPu", long: "ignore class= classdata=" },
+  chrt: { flags: "abfiormRv", vals: "TPD", none: "p", pre: 1 },
+  taskset: { flags: "ac", none: "p", pre: 1 },
+  timeout: { flags: "fpv", vals: "ks", pre: 1, long: "foreground preserve-status verbose kill-after= signal=" },
+  stdbuf: { vals: "ioe", long: "input= output= error=" },
+  flock: { flags: "sxeonFv", vals: "wE", text: "c", none: "u", pre: 1, long: "shared exclusive nonblock nb close no-fork verbose timeout= wait= conflict-exit-code= command=" },
+  command: { flags: "p", none: "vV" },
+  exec: { flags: "cl", vals: "a" },
+  xargs: { flags: "0rtxpo", vals: "adEILlnPs", optional: "iel", stdin: true, long: "null no-run-if-empty verbose interactive exit open-tty arg-file= delimiter= max-lines= max-args= max-procs= max-chars= replace= process-slot-var=" },
+  su: { flags: "lmpfP", vals: "gGsw", text: "c", pre: 1, rest: true, long: "login preserve-environment pty group= supp-group= shell= command=" },
+  runuser: { flags: "lmpfP", vals: "gGswu", text: "c", long: "login preserve-environment pty group= supp-group= shell= command= user=" },
+  "systemd-run": { flags: "tPdqGrS", vals: "pEuHM", long: "user system scope pty pipe wait collect quiet no-block same-dir no-ask-password remain-after-exit send-sighup shell unit= property= description= slice= setenv= uid= gid= nice= working-directory= service-type= on-active= on-boot= on-startup= on-unit-active= on-calendar= timer-property=" },
+};
+const SHELL = /^(?:ba|z|da|k|a|mk)?sh$/;
+// Bash's own commands (`compgen -b`, 5.3). HARMLESS ones start nothing and evaluate nothing they are given.
+export const HARMLESS = new Set((": bg break caller cd compopt continue dirs disown echo exit false fc fg getopts help history "
+  + "jobs kill logout popd pushd pwd return set shift shopt suspend times true type ulimit umask unalias wait").split(" "));
+const EVALUATES = new Set("[ declare export let local printf read readonly test typeset unset".split(" "));
+const DECLARES = new Set("declare export local readonly typeset".split(" "));
+export const RULED = new Set([...EVALUATES, ..."eval source . trap alias mapfile readarray complete compgen bind enable hash command builtin exec".split(" ")]);
+const RUN_BY_BASH = /^(?:PS[0-4]|ENV|BASH_ENV|PROMPT_COMMAND)$/;
+const SUBSTITUTES = /\$\(|`|\$\{\s/;   // a command inside a text that something evaluates later
+const STDIN = /^(?:-|\/dev\/(?:stdin|fd\/.*)|\/proc\/.*\/fd\/.*)$/;
+const NAME = /^[A-Za-z_]\w*$/;
+
+// { unread: the reasons a click is needed, text: the command with every readable value filled in ("" when there was
+// nothing to fill in), programs: the names found }. command: a text, or a list of words, which no shell reads (D7).
+export function readCommand(command) {
+  const key = JSON.stringify(command);
+  if (key !== last.key) last = { key, answer: read(command) };
+  return last.answer;                  // asked several times for one request
+}
+let last = {};
+
+function read(command) {
+  const out = { unread: new Set(), lines: [], programs: [] };
+  try {
+    if ((Array.isArray(command) ? command.join(" ") : command).length > MAX_LENGTH) out.unread.add("too long");
+    else if (Array.isArray(command)) new Reader(out, 0).run(command.map((word) => plain(String(word))), []);
+    else readText(command, out, 0);
+  } catch { out.unread.add("not understood"); }
+  return { unread: [...out.unread], text: out.lines.join("\n"), programs: out.programs };
+}
+
+function readText(text, out, depth) {
+  if (depth > MAX_DEPTH) return void out.unread.add("nested too deep");
+  const tree = parse(text);
+  if (tree.errors?.length) out.unread.add("syntax error");
+  const reader = new Reader(out, depth);
+  reader.walk(tree, new Set());
+  reader.finish();
+}
+
+// A word as program() sees it. fields: what it can expand to, a list of words per possible value, or null when that
+// is computed. tail: the plain name after its last "/", when only the folder is computed. whole: it stays one word.
+const plain = (text) => ({ fields: [[text]], whole: true, text });
+const COMPUTED = { fields: null, whole: false, text: "" };
+const only = (word) => (word?.fields?.length === 1 && word.fields[0].length === 1 ? word.fields[0][0] : undefined);
+
+class Reader {
+  constructor(out, depth) {
+    this.out = out; this.depth = depth;
+    this.values = new Map();           // variable -> [{ word, set }], every plain assignment; null: computed somewhere
+    this.known = new Map();            // the word of an assignment -> its values, once worked out
+    this.anyName = false;              // something writes to a variable whose name is computed
+    this.sites = [];                   // commands, read once every assignment is known
+  }
+  unread(reason) { this.out.unread.add(reason); }
+  nested(text) { readText(text, this.out, this.depth + 1); }
+
+  // ---- variables
+
+  assign(name, word, set) {
+    const known = this.values.get(name);
+    if (known === null) return;
+    if (word) this.values.set(name, [...(known ?? []), { word, set }]); else this.values.set(name, null);
+    if (this.values.size > MAX_NAMES) this.unread("too many variables");
+  }
+  // The values a variable can have where `set` names the variables surely assigned by then, or null.
+  valuesOf(name, set, busy = new Set()) {
+    const assigned = this.values.get(name);
+    if (!assigned || this.anyName || !set.has(name) || busy.has(name)) return null;
+    busy = new Set(busy).add(name);
+    const all = new Set();
+    for (const { word, set: then } of assigned) {
+      if (!this.known.has(word)) this.known.set(word, this.texts(word, then, busy));
+      const values = this.known.get(word);
+      if (!values) return null;
+      for (const value of values) all.add(value);
+      if (all.size > MAX_VALUES) return null;
+    }
+    return [...all];
+  }
+  // The texts of a word where the shell does not split it (an assignment), or null.
+  texts(word, set, busy) {
+    if (Array.isArray(word)) {         // a loop's words: each of them is a value
+      const all = word.map((item) => this.expand(item, set, busy));
+      return all.every(Boolean) ? all.flat(2) : null;
+    }
+    let all = [""];
+    for (const part of word.parts ?? [{ type: "Literal", value: word.value }]) {
+      const values = part.type === "Glob" ? [part.text] : this.part(part, set, busy);
+      if (!values || all.length * values.length > MAX_VALUES) return null;
+      all = all.flatMap((text) => values.map((value) => text + value));
+    }
+    return all;
+  }
+  part(part, set, busy) {
+    switch (part.type) {
+      case "Literal": case "SingleQuoted": case "AnsiCQuoted": return [part.value];
+      case "DoubleQuoted": case "LocaleString": return this.texts(part, set, busy);
+      case "SimpleExpansion": return this.valuesOf(part.text.slice(1), set, busy);
+      case "ParameterExpansion": {
+        if (part.prefix || part.index) return null;
+        const values = this.valuesOf(part.parameter, set, busy);
+        if (!part.operation || !values) return values;
+        const other = part.operation.type === "Default" && this.texts(part.operation.operand, set, busy);
+        return other ? [...values, ...other] : null;
+      }
+      default: return null;
+    }
+  }
+  // The words that one word becomes, split as the shell does it, once per possible value; or null.
+  expand(word, set, busy) {
+    let all = [{ done: [], now: "", open: false }];
+    for (const part of word.parts ?? [{ type: "Literal", value: word.value }]) {
+      const values = this.part(part, set, busy);
+      const splits = /Expansion$/.test(part.type);
+      if (!values || all.length * values.length > MAX_VALUES) return null;
+      if (splits && (this.values.has("IFS") || values.some((value) => /[*?[]/.test(value)))) return null;
+      all = all.flatMap(({ done, now, open }) => values.map((value) => {
+        if (!splits) return { done, now: now + value, open: true };
+        const [first, ...more] = value.split(/[ \t\n]+/), result = { done: [...done], now: now + first, open: open || first !== "" };
+        for (const piece of more) {
+          if (result.open) result.done.push(result.now);
+          result.now = piece; result.open = piece !== "";
+        }
+        return result;
+      }));
+    }
+    return all.map(({ done, now, open }) => (open ? [...done, now] : done));
+  }
+  // The plain end of a word whose beginning is computed: "$dir/name" and "$dir"/name run name.
+  tailOf(word, set) {
+    let tail = "";
+    for (const part of (word.parts ?? []).flatMap((p) => (p.type === "DoubleQuoted" ? p.parts : [p])).reverse()) {
+      const values = this.part(part, set);
+      if (values?.length !== 1) break;
+      tail = values[0] + tail;
+    }
+    return tail.includes("/") ? tail.slice(tail.lastIndexOf("/") + 1) || undefined : undefined;
+  }
+  item(word, set) {
+    if (word.type === "Assignment") {
+      const values = word.value.type === "Word" && !word.index && this.texts(word.value, set);
+      return { ...(values ? { fields: values.map((value) => [`${word.name}${word.append ? "+" : ""}=${value}`]) } : { fields: null }),
+        whole: true, text: word.text, assignment: word, set };
+    }
+    const fields = this.expand(word, set);
+    // Whether a computed word stays one word: every part that is not plain stands in quotes.
+    const whole = (word.parts ?? []).every((p) => /Quoted$|^LocaleString$|^Literal$/.test(p.type) && !/\$[@*]|\[@\]/.test(p.type === "DoubleQuoted" ? p.text : ""));
+    return { fields, whole, text: word.text, tail: fields ? undefined : this.tailOf(word, set), word, set };
+  }
+
+  // ---- the walk: `set` holds the variables surely assigned when a node runs
+
+  // Runs one after the other in this shell: an assignment that always runs counts for what follows.
+  list(statements, set) {
+    for (const statement of statements) {
+      this.check(statement);
+      const after = this.walk(statement.command, set);
+      if (!statement.background) set = after;
+    }
+    return set;
+  }
+  check(node) { if (!KNOWN.has(node.type)) this.unread(`unknown syntax ${node.type}`); }
+  children(node, set) { forEachChild(node, (child) => { this.walk(child, set); }); }
+  // Returns what is set after the node.
+  walk(node, set) {
+    this.check(node);
+    switch (node.type) {
+      case "Script": case "CompoundList": return this.list(node.commands, set);
+      case "BraceGroup": return this.walk(node.body, set);
+      case "Redirected": {
+        const after = this.walk(node.command, set);
+        for (const redirect of node.redirects) this.walk(redirect, set);
+        this.sites.push({ words: [], redirects: node.redirects, set });
+        return after;
+      }
+      case "AndOr": {
+        let after, now = set;
+        node.commands.forEach((command, i) => {
+          if (node.operators[i - 1] === "||") now = after;
+          now = this.walk(command, now);
+          after ??= now;
+        });
+        return after;
+      }
+      case "If": {
+        const inside = this.walk(node.clause, set);
+        this.walk(node.then, inside);
+        for (const branch of node.elif) { this.check(branch); this.walk(branch.then, this.walk(branch.clause, inside)); }
+        if (node.else) this.walk(node.else, inside);
+        return set;
+      }
+      case "While": this.walk(node.body, this.walk(node.clause, set)); return set;
+      case "For": case "Select": {
+        const name = node.name.value;
+        for (const word of node.wordlist ?? []) this.walk(word, set);
+        this.assign(name, node.type === "For" && node.wordlist ? node.wordlist : null, set);
+        this.walk(node.body, new Set(set).add(name));
+        return set;
+      }
+      case "ArithmeticExpansion": case "ArithmeticCommand": case "ArithmeticFor": this.arithmetic(node, set); this.children(node, set); return set;
+      case "TestCommand": this.sites.push({ test: node, set }); this.children(node, set); return set;
+      case "Coproc": this.assign(node.name?.value ?? "COPROC", null); this.children(node, set); return set;
+      case "ParameterExpansion":
+        if (node.operation?.type === "Transform" && /P/.test(node.operation.operand.value)) this.unread("text evaluated as a prompt");
+        if (node.operation?.type === "Default" && /=/.test(node.operation.operator)) this.assign(node.parameter, null);
+        if (node.index) this.sites.push({ evaluated: node.index, set });
+        this.children(node, set);
+        return set;
+      case "FileDescriptorVariable": this.assign(node.name, null); return set;
+      case "Assignment": this.children(node, set); return set;
+      case "Command": return this.command(node, set);
+      default: this.children(node, set); return set;   // each in a shell of its own, or without an effect on variables
+    }
+  }
+  command(node, set) {
+    this.children(node, set);
+    const redirects = [...node.prefix, ...node.suffix].filter((part) => part.type !== "Word" && part.type !== "Assignment");
+    const words = [node.name, ...node.suffix.filter((part) => part.type === "Word" || part.type === "Assignment")].filter(Boolean);
+    const prefix = node.prefix.filter((part) => part.type === "Assignment");
+    this.sites.push({ words, prefix, redirects, set });
+    if (!node.name) return this.assignments(prefix, set);
+    const name = words.find((word) => !/^(?:command|builtin)$/.test(word.value ?? ""))?.value ?? "";
+    if (!DECLARES.has(name)) {
+      // For this command only: no later command sees it, but its value must still not pass as another one's.
+      for (const { name: variable, value, append, index } of prefix) this.assign(variable, append || index || value.type !== "Word" ? null : value, set);
+      this.writes(name, node.suffix.filter((part) => part.type === "Word"));
+      return set;
+    }
+    const options = node.suffix.filter((part) => part.type === "Word" && /^[-+]/.test(part.value)).map((part) => part.value).join("");
+    const parts = node.suffix.filter((part) => part.type === "Assignment");
+    if (/[niulcaA]/.test(options)) { for (const { name: variable } of parts) this.assign(variable, null); return set; }
+    if (words.some((word) => word.type === "Word" && word.parts && !/^[-+]/.test(word.value))) this.anyName = true;
+    return this.assignments(parts, set);
+  }
+  assignments(parts, set) {
+    for (const part of parts) {
+      const simple = !part.append && !part.index && part.value.type === "Word";
+      this.assign(part.name, simple ? part.value : null, set);
+      set = new Set(set).add(part.name);
+    }
+    return set;
+  }
+  // Commands that write to a variable they name: its value is computed from then on, and before.
+  writes(name, words) {
+    if (name === "read") this.assign("REPLY", null);
+    if (/^(?:mapfile|readarray)$/.test(name)) this.assign("MAPFILE", null);
+    const at = words.findIndex((word) => word.value === "-v");
+    const targets = /^(?:read|mapfile|readarray|getopts|unset|let)$/.test(name) ? words
+      : name === "printf" && at >= 0 ? words.slice(at + 1, at + 2) : name === "wait" ? words : [];
+    for (const word of targets) {
+      if (word.parts?.some((part) => /Expansion$|DoubleQuoted/.test(part.type) && !/^[^$`]*$/.test(part.text))) this.anyName = true;
+      for (const [variable] of word.value.matchAll(/[A-Za-z_]\w*/g)) this.assign(variable, null);
+    }
+  }
+  arithmetic(node, set) {
+    const visit = (child) => {
+      if (child.type === "ArithmeticWord") {
+        this.sites.push({ evaluated: { type: "Word", value: child.value, text: child.value, parts: child.parts }, set });
+        for (const [variable] of child.value.matchAll(/[A-Za-z_]\w*/g)) this.sites.push({ evaluated: { type: "Word", parts: [{ type: "SimpleExpansion", text: `$${variable}` }] }, set });
+      }
+      if (/^Arithmetic(?:Binary|Unary)$/.test(child.type) && /^(?:\+\+|--|(?:[-+*/%&^|]|<<|>>)?=)$/.test(child.operator)) {
+        const target = child.left ?? child.operand;
+        for (const [variable] of String(target.value ?? "").matchAll(/^[A-Za-z_]\w*/g)) this.assign(variable, null);
+      }
+      if (/^Arithmetic/.test(child.type)) forEachChild(child, visit);
+    };
+    forEachChild(node, visit);
+  }
+
+  // ---- the commands
+
+  finish() {
+    for (const site of this.sites) {
+      if (site.evaluated) { if (this.substitutes(site.evaluated)) this.unread("text evaluated by the shell"); continue; }
+      if (site.test) { const visit = (n) => { if (n.type === "Word") { if (this.substitutes(n)) this.unread("text evaluated by the shell"); } else if (n.type.startsWith("Test")) forEachChild(n, visit); }; forEachChild(site.test, visit); continue; }
+      const { words, redirects, prefix = [], set } = site;
+      for (const part of prefix) this.runByBash(part, set);
+      const items = words.map((word) => this.item(word, set));
+      this.fill([...prefix.map((part) => this.item(part, set)), ...items, ...redirects.filter((r) => r.target).map((r) => this.item(r.target, set))]);
+      if (items.length) this.run(items, redirects);
+    }
+  }
+  // Whether a plain text with a command in it reaches this word, also through variables.
+  substitutes(word, busy = new Set()) {
+    const parts = word.parts ?? [{ type: "Literal", value: word.value }];
+    return parts.some((part) => {
+      if (/^(?:Literal|SingleQuoted|AnsiCQuoted)$/.test(part.type)) return SUBSTITUTES.test(part.value);
+      if (part.type === "DoubleQuoted" || part.type === "LocaleString") return this.substitutes(part, busy);
+      const name = part.type === "SimpleExpansion" ? part.text.slice(1) : part.type === "ParameterExpansion" ? part.parameter : "";
+      if (!name || busy.has(name)) return false;
+      busy.add(name);
+      return (this.tainted ??= this.taint()).has(name);
+    });
+  }
+  // The variables that are given such a text anywhere, whatever else happens to them.
+  taint() {
+    const tainted = new Set();
+    this.tainted = tainted;
+    for (let size = -1; size !== tainted.size;) {
+      size = tainted.size;
+      for (const [name, word] of this.given) if (this.substitutes(word)) tainted.add(name);
+    }
+    return tainted;
+  }
+  get given() {
+    return this.sites.flatMap(({ words = [], prefix = [] }) => [...prefix, ...words]).filter((part) => part.type === "Assignment")
+      .flatMap(({ name, value }) => (value.type === "Word" ? [value] : value.elements).map((word) => [name, word]));
+  }
+  // PS4, BASH_ENV and their like: Bash runs what is in them.
+  runByBash(part, set) {
+    if (!RUN_BY_BASH.test(part.name)) return;
+    const values = part.value.type === "Word" && !part.append ? this.texts(part.value, set) : null;
+    if (!values) return this.unread("text the shell runs later is computed");
+    for (const value of values) if (SUBSTITUTES.test(value) || part.name === "PROMPT_COMMAND") this.nested(/^PS/.test(part.name) ? `: "${value}"` : value);
+  }
+  // D6: a line for the rules, when the shell's own work changes what the command says.
+  fill(items) {
+    const changes = ({ word, assignment, fields }) => fields && /\$|\\/.test((assignment?.value ?? word)?.text ?? "");
+    if (!items.some(changes)) return;
+    const most = Math.max(...items.map(({ fields }) => fields?.length ?? 1));
+    for (let i = 0; i < most; i++)
+      this.out.lines.push(items.flatMap(({ fields, text }) => (fields ? fields[i % fields.length] : [text])).join(" "));
+  }
+
+  // items[0] is the program.
+  run(items, redirects) {
+    const [first, ...rest] = items;
+    if (!first) return;
+    if (!first.fields) {
+      if (!first.tail) return this.unread("computed program name");
+      return this.program(first.tail, rest, redirects);
+    }
+    for (const words of first.fields) {
+      if (words.length) this.program(words[0], [...words.slice(1).map(plain), ...rest], redirects);
+      else this.run(rest, redirects);
+    }
+  }
+  program(path, args, redirects) {
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    this.out.programs.push(name);
+    if (SHELL.test(name)) return this.shell(name, args, redirects);
+    if (Object.hasOwn(WRAPPERS, name)) return this.wrapper(WRAPPERS[name], args, redirects);
+    if (name === "busybox") return this.run(args, redirects);
+    if (name === "find") return this.find(args, redirects);
+    if (name === "fish" || name === "parallel" || name === "eval") return this.unread(`${name} runs text`);
+    if (name === "watch") return this.text(args.filter((arg) => !/^-/.test(only(arg) ?? "")), "computed text for watch");
+    if (EVALUATES.has(name)) {
+      if (DECLARES.has(name)) for (const { assignment, set } of args) if (assignment) this.runByBash(assignment, set);
+      if (args.some(({ word }) => word && this.substitutes(word) && !(name === "printf" && !args.some((arg) => only(arg) === "-v")))) this.unread("text evaluated by the shell");
+    }
+    if (name === "." || name === "source") return this.file(args[0]);
+    if (name === "trap") return only(args[0]) === "--" ? this.trap(args[1]) : this.trap(args[0]);
+    if (name === "alias") return args.forEach((arg) => {
+      if (!arg.fields) return this.unread("computed alias");
+      for (const [text = ""] of arg.fields) if (text.includes("=")) this.nested(text.slice(text.indexOf("=") + 1));
+    });
+    if (name === "mapfile" || name === "readarray") return args.forEach((arg, i) => {
+      const option = only(arg);
+      if (option === undefined ? !arg.whole : /^-[a-zA-Z]*C/.test(option)) this.text(option?.endsWith("C") ? [args[i + 1] ?? COMPUTED] : [COMPUTED], "computed callback");
+    });
+    if (name === "bind" || name === "enable" || name === "hash" || name === "complete" || name === "compgen") {
+      const plainArgs = args.map(only);
+      if (plainArgs.includes(undefined) || plainArgs.some((arg) => SUBSTITUTES.test(arg)) || (name === "bind" && args.length)
+        || plainArgs.some((arg) => (name === "enable" ? /^-\w*f/ : name === "hash" ? /^-\w*p/ : /^-\w*C/).test(arg))) this.unread(`${name} can run text`);
+    }
+  }
+  // Text that is run as a command: words joined by spaces, as the program does it.
+  text(items, reason) {
+    const values = items.map(only);
+    if (values.includes(undefined)) return this.unread(reason);
+    this.nested(values.join(" "));
+  }
+  trap(item) {
+    if (!item) return;
+    const text = only(item);
+    if (text === undefined) return this.unread("computed trap");
+    if (!/^(?:-[lpP]*)?$/.test(text)) this.nested(text);
+  }
+  // A script file may be anything (SECURITY.md), but not text that comes from this command.
+  file(item) {
+    const path = item?.fields ? only(item) : item?.tail;
+    if (!item || path === undefined || STDIN.test(path) || /[<>]\(/.test(item.text)) this.unread("text given to a shell");
+  }
+  shell(name, args, redirects) {
+    for (let i = 0; i < args.length; i++) {
+      const arg = only(args[i]);
+      if (arg === undefined || !/^[-+]./.test(arg)) return this.file(args[i]);
+      if (arg === "--") return args[i + 1] ? this.file(args[i + 1]) : this.input(redirects);
+      if (/^--(?:version|help)$/.test(arg)) return;
+      if (/^--(?:rcfile|init-file)$/.test(arg)) { this.file(args[++i]); continue; }
+      if (arg.startsWith("--")) { if (!/^--(?:norc|noprofile|login|posix|verbose|noediting)$/.test(arg)) return this.unread("unknown option of a shell"); continue; }
+      if (/^-[a-zA-Z]*c/.test(arg)) {
+        if (/[oO]/.test(arg)) i++;
+        while (/^[-+]\w/.test(only(args[i + 1]) ?? "")) i++;
+        return this.text([args[i + 1] ?? COMPUTED], "computed text for a shell");
+      }
+      if (/^-[a-zA-Z]*s/.test(arg)) return this.input(redirects);
+      if (/[oO]$/.test(arg)) i++;
+    }
+    this.input(redirects);
+  }
+  // A shell without a script reads its commands from its input: only a here-document or here-string can be read.
+  input(redirects) {
+    const given = redirects.filter((r) => r.type !== "Redirect" || /^<|<>/.test(r.operator));
+    const last = given.at(-1);
+    if (last?.type === "HereDoc" && (last.delimiter?.quoted || !last.body.parts?.some((part) => part.type !== "Literal"))) return this.nested(last.body.text);
+    if (last?.type === "HereString" && last.target) return this.text([{ ...this.item(last.target, new Set()), whole: true }], "computed text for a shell");
+    this.unread("text given to a shell");
+  }
+  find(args, redirects) {
+    args.forEach((arg, i) => {
+      if (!/^-(?:exec|execdir|ok|okdir)$/.test(only(arg) ?? "")) return;
+      const end = args.findIndex((other, j) => j > i && /^[;+]$/.test(only(other) ?? ""));
+      this.run(this.holes(args.slice(i + 1, end < 0 ? undefined : end), "{}"), redirects);
+    });
+  }
+  // The words of a program that gets a name put in for `hole`: such a word is computed.
+  holes(items, hole) { return items.map((item) => (hole && (item.fields ? item.fields.flat() : [item.text]).some((text) => text.includes(hole)) ? { ...COMPUTED, text: item.text } : item)); }
+
+  wrapper(kind, args, redirects) {
+    const { flags = "", vals = "", none = "", text = "", shell = "", optional = "", pre = 0 } = kind;
+    const long = (kind.long ?? "").split(" ");
+    let i = 0, hole = "", shellAsked = false;
+    const value = (item) => { if (!item || (!item.whole && only(item) === undefined)) { this.unread("computed option"); return undefined; } return only(item); };
+    for (; i < args.length; i++) {
+      const arg = only(args[i]);
+      if (arg === undefined || !/^-/.test(arg)) break;
+      if (arg === "--") { i++; break; }
+      if (arg === "-") { if (kind === WRAPPERS.env || kind === WRAPPERS.su) continue; break; }
+      if (/^--(?:version|help)$/.test(arg)) return;
+      if (arg.startsWith("--")) {
+        const [, name, given] = /^--([\w-]+)(?:=([\s\S]*))?$/.exec(arg) ?? [];
+        const takes = long.includes(`${name}=`);
+        if (!takes && !long.includes(name)) return this.unread("unknown option of a wrapper");
+        const item = takes && given === undefined && !(kind.stdin && name === "replace") ? args[++i] : plain(given ?? "");
+        if (/^(?:split-string|command)$/.test(name)) return this.text([item ?? COMPUTED], "computed text for a shell");
+        if (name === "replace") hole = given || "{}";
+        else if (takes) value(item);
+        if (name === "shell" && !takes) shellAsked = true;
+        continue;
+      }
+      if (kind.numeric && /^--?\d+$/.test(arg)) continue;
+      for (let j = 1; j < arg.length; j++) {
+        const letter = arg[j], rest = arg.slice(j + 1);
+        if (none.includes(letter)) return;
+        if (optional.includes(letter)) { if (letter === "i") hole = rest || "{}"; break; }
+        if (text.includes(letter)) return this.text([rest ? plain(rest) : args[i + 1] ?? COMPUTED], "computed text for a shell");
+        if (vals.includes(letter)) {
+          const given = rest ? rest : value(args[++i]);
+          if (kind.stdin && letter === "I") { if (given === undefined) return this.unread("computed option"); hole = given; }
+          break;
+        }
+        if (shell.includes(letter)) shellAsked = true;
+        else if (!flags.includes(letter)) return this.unread("unknown option of a wrapper");
+      }
+    }
+    if (kind.env) for (; i < args.length; i++) {
+      const word = args[i], name = /^([A-Za-z_]\w*)=/.exec(word.text)?.[1];
+      if (!name) break;
+      if (RUN_BY_BASH.test(name)) return this.unread("text the shell runs later");
+    }
+    if (kind.rest) {                   // su: options may follow the user's name
+      const at = args.findIndex((arg, j) => j >= i && /^(?:-c|--command)$/.test(only(arg) ?? ""));
+      return at < 0 ? this.input(redirects) : this.text([args[at + 1] ?? COMPUTED], "computed text for a shell");
+    }
+    for (let skipped = 0; skipped < pre && i < args.length; skipped++, i++) value(args[i]);
+    if (kind === WRAPPERS.flock && only(args[i]) === "-c") return this.text([args[i + 1] ?? COMPUTED], "computed text for a shell");
+    let rest = this.holes(args.slice(i), hole);
+    if (kind.stdin && rest.length && !hole) rest = [...rest, COMPUTED];   // xargs puts words of its input there
+    if (!rest.length) { if (shellAsked) this.input(redirects); return; }
+    this.run(rest, redirects);
+  }
+}
