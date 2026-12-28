@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 283
 author: olafkfreund
 ---
@@ -28,7 +28,7 @@ misled by a web page or a message could send something in the owner's name witho
 - **O1.** When Nixi cannot tell from the command which program runs, the command needs a click, whatever the program is.
 - **O2.** The six disguises of the first kind get a click, and so does every other way of computing a program's name.
 - **O3.** Everything that needs a click today still does.
-- **O4.** Everyday commands still run without a card. How many extra cards are acceptable is question 2.
+- **O4.** Everyday commands still run without a card. At most 2 in 100 get an extra card.
 - **O5.** What is still not recognised is a short, closed list in `SECURITY.md`, not "disguises we did not think of".
 - **O6.** A decision takes bounded time, also for a very long or malformed command. What cannot be parsed needs a click.
 
@@ -59,11 +59,11 @@ Part of the first row can be resolved without a card, for example a variable set
 
 ## Open questions
 
-1. **Where does the rule stop?** Recommended: at the command itself. Computed names, `eval` and text piped to a shell need
-   a click. Script files and code for an interpreter do not, unless a known name appears in them, and go on O5's list. The
-   stricter choice asks for those too, which is about one command in five in the count above.
-2. **How many extra cards are acceptable?** Recommended: at most 2 in 100 everyday commands, measured on the same count
-   before the change is merged. If the design cannot reach that, it comes back to the owner.
-3. **Which direction?** Recommended: ask when the program cannot be read, and run the rest as today. The other way is to
-   run only what is known to be harmless and ask for everything else. That is stricter and has no gaps for unknown
-   programs, but it makes YOLO ask for most commands that change something.
+None left. Decided by the owner on 2026-12-28:
+
+1. The rule stops at the command itself. Computed names, `eval` and text piped to a shell need a click. Script files and
+   code for an interpreter do not, unless a known name appears in them, and go on O5's list.
+2. At most 2 in 100 everyday commands may get an extra card, measured on the same count before the change is merged. If
+   the design cannot reach that, it comes back to the owner.
+3. Nixi asks when the program cannot be read, and runs the rest as today. It does not turn into a list of harmless
+   commands.
