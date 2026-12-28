@@ -41,7 +41,7 @@ export const computed = [
   ["${x@P}", "a=ls; ls ${a@P}"], ["PS4", "PS4='$($X)'; set -x; ls"], ["PROMPT_COMMAND", "PROMPT_COMMAND=$X"], ["BASH_ENV", "BASH_ENV=$X bash f"], ["let", "let 'a[$(ls)]=1'"], ["test -v", "test -v 'a[$(ls)]'"],
   ["[[ -eq ]]", "x='a[$(ls)]'; [[ $x -eq 1 ]]"], ["arithmetic with a text", "x='a[$(ls)]'; ls $((x))"], ["an array index", "x='$(ls)'; ls ${a[$x]}"], ["printf -v with a text", "printf -v 'a[$(ls)]' x"], ["declare with a text", "declare 'a[$(ls)]=1'"], ["fish", "fish -c ls"], ["parallel", "parallel ls"],
   // Found by reviews (#283): a value changed out of sight.
-  ["a folder that splits", "$X/ls a"], ["a script in a folder that splits", "bash $X/a.sh"], ["a HOME of its own", "HOME=$X; $HOME/ls a"], ["a nameref in a function", "f() { local -n r=$1; r=$X; }; a=ls; f a; $a"], ["declare with an escape", "a=ls; declare a\\=cat; $a"], ["read behind a variable", "a=ls; r=read; $r a; $a"], ["read behind command -p", "a=ls; command -p read a; $a"],
+  ["a known name without quotes behind a folder", 'a=l; b=s; "$X"/$a$b a'], ["a folder that splits", "$X/ls a"], ["a script in a folder that splits", "bash $X/a.sh"], ["a HOME of its own", "HOME=$X; $HOME/ls a"], ["a nameref in a function", "f() { local -n r=$1; r=$X; }; a=ls; f a; $a"], ["declare with an escape", "a=ls; declare a\\=cat; $a"], ["read behind a variable", "a=ls; r=read; $r a; $a"], ["read behind command -p", "a=ls; command -p read a; $a"],
   ["$_", "_=ls; cat a; $_"], ["RANDOM", "RANDOM=ls; $RANDOM"], ["PWD", "PWD=ls; cd a; $PWD"], ["declare -u", "f=old; declare -u f; f=new; \"$f\""], ["a nameref set later", "declare -n a; a=b; $a"], ["a DEBUG trap", "trap 'a=$X' DEBUG; a=ls; $a"],
   ["a trap set after", "f() { $a; }; a=ls; f() { $a; }; trap 'a=$X' DEBUG"], ["a hidden value", "a=ls; f() { local a; $a $X; }; f"], ["a function in env", "env 'BASH_FUNC_ls%%=() { $X; }' bash -c ls"], ["env with an odd name", "env a-b=1 $X"],
   ["printf with -v from a variable", "a=ls; o=-v; printf \"$o\" a '%s%s' l s; $a"], ["command printf", "a=ls; command printf \"$o\" a x; $a"], ["printf -vname", "a=ls; printf -va x; $a"], ["read -aname", "a=ls; read -ra; read -aa; $a"], ["declare with a computed option", "a=ls; declare -\"$o\" a; $a"],
@@ -58,6 +58,8 @@ export const computed = [
 export const resolved = [
   ["isHerdrWrite", "a=her; b=dr; $a$b agent prompt x hi"], ["isHerdrWrite", 'a=her; "${a}dr" agent prompt x hi'], ["isHerdrWrite", "$'\\x68erdr' agent prompt x hi"], ["isHerdrWrite", "for a in her; do ${a}dr agent list; done"],
   ["isHerdrWrite", "a=her; sh -c \"${a}dr agent list\""], ["isHerdrWrite", "a=her && b=${a}dr && $b agent list"], ["isHerdrWrite", "local=1; declare a=her; sudo ${a}dr agent list"], ["isGogSend", "a=go; ${a}g gmail send x"],
+  ["isHerdrWrite", 'a=her; b=dr; "$HOME/.local/bin/$a$b" agent prompt x hi'], ["isHerdrWrite", "a=her; b=dr; $HOME/$a$b agent list"], ["isHerdrWrite", "\"$X\"/$'\\x68erdr' agent list"],
+  ["isHerdrWrite", "bash <<E\nher\\\ndr agent list\nE\n"], ["isHerdrWrite", "a=her; b=dr; bash <<< \"$a$b agent list\""], ["isHerdrWrite", "a=her; for i in x; do sudo -u me \"$X/${a}dr\" agent list; done"], ["isGogSend", 'a=go; "$HOME/bin/${a}g" gmail send x'],
   ["isWhatsapp", "a=whats; cat ${a}app/x"], ["isOmarchyAgent", "a=omar; ${a}chy agent computer click 1 1"],
 ];
 

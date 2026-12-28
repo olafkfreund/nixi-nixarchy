@@ -71,7 +71,7 @@ export function readCommand(command) {
 let last = {};
 
 function read(command) {
-  const out = { unread: new Set(), lines: [], programs: [], work: 0 };
+  const out = { unread: new Set(), lines: [], programs: [], work: 0, source: String(command) };
   try {
     if (Buffer.byteLength(Array.isArray(command) ? command.join(" ") : command) > MAX_LENGTH) out.unread.add("too long");
     else if (Array.isArray(command)) new Reader(out, 0).run(command.map((word) => plain(String(word))), []);
@@ -109,7 +109,10 @@ class Reader {
     this.sites = [];                   // commands, read once every assignment is known
   }
   unread(reason) { this.out.unread.add(reason); }
-  nested(text) { return readText(text, this.out, this.depth + 1); }
+  nested(text) {
+    if (!this.out.source.includes(text)) { this.spend(text.length); this.out.lines.push(text); }   // worked out here, so the rules have not seen it
+    return readText(text, this.out, this.depth + 1);
+  }
   // Text that runs in this same shell, at a moment of its own: what it assigns may hold anywhere.
   here(text) { const inner = this.nested(text); if (inner && (inner.values.size || inner.anyName)) this.anyName = true; }
   // Everything that can multiply is paid for, in characters. read() turns the exception into a click.
@@ -411,7 +414,8 @@ class Reader {
   }
   // D6: a line for the rules, when the shell's own work changes what the command says.
   fill(items) {
-    const changes = ({ word, assignment, fields }) => fields && /\$|\\/.test((assignment?.value ?? word)?.text ?? "");
+    items = items.map((item) => (item.tail && !item.text.endsWith(item.tail) ? { ...item, text: `./${item.tail}`, filled: true } : item));
+    const changes = ({ word, assignment, fields, filled }) => filled || fields && /\$|\\/.test((assignment?.value ?? word)?.text ?? "");
     if (!items.some(changes)) return;
     const variants = this.variants(items);
     if (!variants) return this.unread("too many values");

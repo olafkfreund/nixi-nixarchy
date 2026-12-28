@@ -154,7 +154,7 @@ None here. The release and the update of the hosts are asked for separately.
 - 2 red: `node -e isClickOnly` of master's `send-policy.js` over the table → a click for 0 of 149 computed and 0 of 10 resolved commands
 - 3: `node --test bridge/send-policy.test.js bridge/unread-bridge.test.js` → 40 of 40 pass
 - 3 red: `node --test unread-bridge.test.js` with master's `send-policy.js` and `bridge.js` → YOLO card, remembered "always" and OpenCode read tests fail
-- 4: `node tools/count-command-cards.mjs --against <master's send-policy.js>` over 49,278 commands (sha256 e8d9dc4d97c49792…), in eight shares → 429 extra cards (0.87%), 0 lost their click, slowest decision 26.2 ms; every program `shfmt` names is among ours; four syntax disagreements or errors, and `bash -n` agrees with us in all four
+- 4: `node tools/count-command-cards.mjs --against <master's send-policy.js>` over 49,278 commands (sha256 e8d9dc4d97c49792…), in eight shares → 429 extra cards (0.87%), 0 lost their click, slowest decision 32.1 ms; every program `shfmt` names is among ours; four syntax disagreements or errors, and `bash -n` agrees with us in all four
 - 5: `node --test bridge/command-programs.test.js` → table `missed` has a case for entries 1 to 3 of the list; entry 4 is not visible in a command
 - O1: `node --test bridge/command-programs.test.js` → pass
 - O2: `node --test bridge/send-policy.test.js` → pass, each resolved name found by its own rule
@@ -185,3 +185,5 @@ None here. The release and the update of the hosts are asked for separately.
 - codex-diff r1 F10 The time test allowed 5 seconds, not 2 => fixed (bridge/command-programs.test.js)
 - codex-diff r2: 1 finding
 - codex-diff r2 F1 [blocker] `printf` with `-v` from a variable changes a value unseen (review on PR 288) => fixed (bridge/command-programs.js)
+- codex-diff r3: 1 finding
+- codex-diff r3 F1 [blocker] A name behind a folder that cannot be read was not passed on to the rules (review on PR 288) => fixed (bridge/command-programs.js)
