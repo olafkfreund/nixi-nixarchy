@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 281
 intent: intent/2026-12-28-281-slow-mode-reports.md
 ---
