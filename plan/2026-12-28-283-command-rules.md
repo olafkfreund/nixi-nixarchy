@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 283
 spec: spec/2026-12-28-283-command-rules.md
 tiers:
