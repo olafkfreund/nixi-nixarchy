@@ -142,7 +142,7 @@ None here. The release and the update of the hosts are asked for separately.
   words must all be readable. Bounds were added for combinations of values, nested wrappers and total work.
 - D4, stricter than approved: an unquoted computed folder (`$dir/name`) needs a click, because it can split into words of
   which another one is the program (`codex-diff` F6). `"$dir"/name` and `$HOME/name` still count by their last part. It
-  costs about 120 of the 437 extra cards.
+  costs about 120 of the 438 extra cards.
 - Step 2, after the diff review: variables that Bash or another command changes out of sight, texts that reach a
   calculation, more shells, and the limits for size and nesting; each has a case in table `computed`.
 - Step 4: the run is split into eight shares, because starting `shfmt` once per command takes five minutes in one process.
@@ -158,7 +158,7 @@ None here. The release and the update of the hosts are asked for separately.
 - 2: `the same search, every option of env, setsid, nice, timeout, stdbuf, ionice, taskset, chrt, flock, xargs and time, one by one` → 5,630 forms, 0 gaps; it finds 4 with commit e642417
 - 2: `the same search for find, for calculations and for names put together from variables` → about 9,000, 28,000 and 19,000 different commands, 0 gaps; earlier versions of the reader had 10, over 300 candidates and 23
 - 2: `the same search for texts that Bash runs or calculates with later (PS4, traps, read, printf -v, name references)` → about 36,000 different commands, 0 gaps; commit a4bfeff had 121 candidates in 4,290
-- 4: `node tools/count-command-cards.mjs --against <master's send-policy.js>` over 49,278 commands (sha256 e8d9dc4d97c49792…), in eight shares → 437 extra cards (0.89%), 0 lost their click, slowest decision 32.4 ms; every program `shfmt` names is among ours; four syntax disagreements or errors, and `bash -n` agrees with us in all four
+- 4: `node tools/count-command-cards.mjs --against <master's send-policy.js>` over 49,278 commands (sha256 e8d9dc4d97c49792…), in eight shares → 438 extra cards (0.89%), 0 lost their click, slowest decision 27.2 ms; every program `shfmt` names is among ours; four syntax disagreements or errors, and `bash -n` agrees with us in all four
 - 5: `node --test bridge/command-programs.test.js` → table `missed` has a case for entries 1 to 3 of the list; entry 4 is not visible in a command
 - O1: `node --test bridge/command-programs.test.js` → pass
 - O2: `node --test bridge/send-policy.test.js` → pass, each resolved name found by its own rule
@@ -220,3 +220,8 @@ None here. The release and the update of the hosts are asked for separately.
 - own-search r4: 2 findings
 - own-search r4 F1 [blocker] Bash calculates by name: `[[ b -eq 1 ]]`, `test -v 'm[b]'`, `${!n}`, `let b` => fixed (bridge/command-programs.js)
 - own-search r4 F2 [blocker] A prompt or trap that calculates, and `\044` for `$` in a prompt => fixed (bridge/command-programs.js)
+- codex-diff r11: 1 finding
+- codex-diff r11 F1 [blocker] Quotes in PS4 are plain characters (review on PR 288) => fixed (bridge/command-programs.js)
+- own-search r5: 2 findings
+- own-search r5 F1 [blocker] Backslashes before a `$` in PS4 do not protect it => fixed (bridge/command-programs.js)
+- own-search r5 F2 [blocker] Quotes in `${b:-'…'}` do not quote in a here-document => fixed (bridge/command-programs.js)

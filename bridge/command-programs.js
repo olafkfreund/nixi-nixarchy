@@ -299,6 +299,7 @@ class Reader {
           if (word) this.evaluated(word, set);
         this.children(node, set);
         return set;
+      case "DoubleQuoted": case "LocaleString": case "HereDocBody": this.plainQuotes(node.parts); this.children(node, set); return set;
       case "FileDescriptorVariable": this.assign(node.name, null); return set;
       case "Assignment":
         if (node.index) this.evaluated(node.index, set);
@@ -311,6 +312,14 @@ class Reader {
         return set;
       case "Command": return this.command(node, set);
       default: this.children(node, set); return set;   // each in a shell of its own, or without an effect on variables
+    }
+  }
+  // In "${a:-'…'}" and in a here-document the inner quotes are plain characters to Bash. The parser takes them for quotes.
+  plainQuotes(parts, inside = false) {
+    for (const part of parts ?? []) {
+      if (inside && /^(?:SingleQuoted|AnsiCQuoted)$/.test(part.type) && /[$`]/.test(part.text)) this.unread("quotes that do not quote");
+      if (part.type === "DoubleQuoted") this.plainQuotes(part.parts, inside);
+      if (part.type === "ParameterExpansion") for (const word of Object.values(part.operation ?? {})) if (word?.type === "Word") this.plainQuotes(word.parts, true);
     }
   }
   command(node, set) {
@@ -451,7 +460,8 @@ class Reader {
     if (!RUN_BY_BASH.test(part.name)) return;
     const values = part.value.type === "Word" && !part.append ? this.texts(part.value, set) : null;
     if (!values) return this.unread("text the shell runs later is computed");
-    for (const value of values) if (/[$`]|\\[0-7]/.test(value) || part.name === "PROMPT_COMMAND") this.here(/^PS/.test(part.name) ? `: "${value.replace(/\\([0-7]{1,3})/g, (_, code) => String.fromCharCode(parseInt(code, 8) & 255))}"` : value);
+    for (const value of values) if (/[$`]|\\[0-7]/.test(value) || part.name === "PROMPT_COMMAND") this.here(/^PS/.test(part.name) ? `: <<END_OF_PROMPT\n${value.replace(/\\([0-7]{1,3})/g, (_, code) => String.fromCharCode(parseInt(code, 8) & 255)).replace(/\\+(?=[$`])/g, "")}\nEND_OF_PROMPT` : value);
+    // Quotes are plain characters in a prompt, as in a here-document. It loses a layer of backslashes first, so none protects a "$".
   }
   // D6: a line for the rules, when the shell's own work changes what the command says.
   fill(items) {
