@@ -18,7 +18,7 @@ import { blockMarkdown, prepareMediaDir } from "./media.js";
 import { createChartFilter } from "./chart.js";
 import { SETTINGS_CAP, readLocalSettings, readLocalSettingsSync, resolveDesktopAgents, resolveTrust, trustPolicy, trustModes, claudePermissions, opencodePermissions, isSecretPath, touchesSecret, isWhatsappRead } from "./trust-policy.js";
 import { leanOptions } from "./lean.js";
-import { isClickOnly, isGogSend, isWhatsapp, herdrWriteDetail, gogSendDetail, isOmarchyAgent, omarchyScreenVerb, omarchyVerb } from "./send-policy.js";
+import { isClickOnly, isUnread, isGogSend, isWhatsapp, herdrWriteDetail, gogSendDetail, isOmarchyAgent, omarchyScreenVerb, omarchyVerb } from "./send-policy.js";
 import { desktopAgentOf, desktopStepOf } from "./desktop-tool.js";
 import { admitDecision, createBroker, grantCard, serveBroker } from "./grant-broker.js";
 import { createRunner, launcherEnv } from "./omarchy-runner.js";
@@ -822,7 +822,8 @@ const client = {
           }
           // A missing file holds no secret; it is an ordinary read below (OpenCode reports it).
         }
-        if (!askBeforeReading) return guarded(params.toolCall, choose(options, "allow_once"), options, reqTurn);
+        // A request with a command in it is not a read, whatever it calls itself (#283).
+        if (!askBeforeReading && params.toolCall.rawInput?.command === undefined) return guarded(params.toolCall, choose(options, "allow_once"), options, reqTurn);
       }
       // #251: Omarchy's desktop from the shell is refused, a live grant included; a switched-off Omarchy is refused.
       // No card either way.
@@ -1306,7 +1307,7 @@ function auditSend(toolCall, picked) {
   const gog = !omarchy && isGogSend(toolCall);
   const detail = omarchy ? { kind: "omarchy", verb: omarchyVerb(toolCall) } : whatsapp ? { kind: "whatsapp" }
     : gog ? gogSendDetail(toolCall) : (herdrWriteDetail(toolCall)
-    || { pane: "", text: String(Array.isArray(command) ? command.join(" ") : (command ?? "")) });
+    || { ...(isUnread(toolCall) ? { kind: "unread" } : { pane: "" }), text: String(Array.isArray(command) ? command.join(" ") : (command ?? "")) });
   try {
     const path = join(learnedDir, "sends.log");
     mkdirSync(learnedDir, { recursive: true });

@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import * as policy from "./send-policy.js";
+import { computed, everyday, hostile, missed, resolved } from "./testing/command-cases.js";
 import { isHerdrWrite, herdrWriteDetail, isGogSend, isClickOnly, gogSendDetail, isWhatsapp, isOmarchyAgent, omarchyScreenVerb, omarchyVerb, isNixiSettings, isPhoneAct, withDefaults, withoutSubstitutions } from "./send-policy.js";
 
 const call = (command) => ({ rawInput: { command } });
@@ -437,5 +439,40 @@ test("a hostile command is read quickly (#279)", () => {
     isClickOnly(call(command)); omarchyScreenVerb(call(command)); omarchyVerb(call(command)); gogSendDetail(call(command));
     const { user, system } = process.cpuUsage(started);
     assert.ok(user + system < 500_000, `${name}: ${Math.round((user + system) / 1000)} ms`);
+  }
+});
+
+// ---- #283: a command whose program cannot be read
+
+test("a known name put together from readable pieces is found by its own rule (#283, O2)", () => {
+  const wrong = resolved.filter(([rule, command]) => !policy[rule]({ rawInput: { command } }));
+  assert.deepEqual(wrong, []);
+  assert.deepEqual(resolved.filter(([, command]) => policy.isUnread({ rawInput: { command } })), [], "found by name, not as unread");
+});
+
+test("every command that cannot be read needs a click, everyday ones and the listed misses do not (#283)", () => {
+  const click = (command) => policy.isClickOnly({ rawInput: { command } });
+  assert.deepEqual(computed.filter(([, command]) => !click(command)), []);
+  assert.deepEqual(everyday.filter(click), []);
+  assert.deepEqual(missed.filter(([, command]) => click(command)), []);
+});
+
+test("the words of a list stay words, for the rules too (#283, D7)", () => {
+  const unread = (command) => policy.isUnread({ rawInput: { command } });
+  assert.equal(unread(["ls", "$(x); $Y"]), false);
+  assert.equal(unread("ls $(x); $Y"), true);
+  assert.equal(unread(["bash", "-lc", "$Y a"]), true);
+  assert.equal(policy.isHerdrWrite({ rawInput: { command: ["bash", "-lc", "a=her; ${a}dr agent list"] } }), true);
+});
+
+test("a tool without a shell command is not judged as one (#283)", () => {
+  for (const rawInput of [undefined, {}, { command: undefined }, { command: null }, { path: "$X" }]) assert.equal(policy.isClickOnly({ rawInput }), false);
+});
+
+test("all rules together take bounded time on hostile commands (#283, O6)", () => {
+  for (const [name, command] of Object.entries(hostile)) {
+    const start = performance.now();
+    policy.isClickOnly({ rawInput: { command } });
+    assert.ok(performance.now() - start < 2000, `${name}: ${Math.round(performance.now() - start)} ms`);
   }
 });

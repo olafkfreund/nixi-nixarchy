@@ -40,7 +40,7 @@ let
 
   # The bridge's node_modules, built from the lockfile alone so that editing the
   # bridge's JavaScript does not invalidate npmDepsHash. After the adapters and
-  # the native file index were dropped, every dependency is MIT or Apache-2.0
+  # the native file index were dropped, every dependency is MIT, ISC or Apache-2.0
   # and none of them ships a binary, so nothing here needs patchelf.
   bridgeModules = buildNpmPackage {
     pname = "nixi-bridge-modules";
@@ -49,7 +49,7 @@ let
       root = ../bridge;
       fileset = lib.fileset.unions [ ../bridge/package.json ../bridge/package-lock.json ];
     };
-    npmDepsHash = "sha256-w8U8QY+4ravbZTB9wxQtPnsch0m7lPi40CyHhFMDz2E=";
+    npmDepsHash = "sha256-/AiKNnRU4dGIDAA7EW7VRr5GyYlbLYhCOXdMpSYr5cI=";
     dontNpmBuild = true;
     installPhase = ''
       runHook preInstall

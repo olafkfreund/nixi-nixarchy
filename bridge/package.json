@@ -4,6 +4,7 @@
   "type": "module",
   "dependencies": {
     "@agentclientprotocol/sdk": "1.4.0",
-    "mathjs": "15.2.0"
+    "mathjs": "15.2.0",
+    "unbash": "6.0.6"
   }
 }

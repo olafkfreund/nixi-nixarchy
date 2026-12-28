@@ -136,20 +136,34 @@ The durable mode is `permission` or `yolo`, stored in
 - The command rules in `bridge/send-policy.js` (herdr, WhatsApp, `gog`, flux,
   phone, Omarchy's agent tools and Nixi's settings files) read a command through
   one shared list, `spellings()`: the text with quotes and backslashes removed,
-  and with `${…}` either dropped or replaced by its default word (#279).
-  **This is not a shell parser, and it cannot be complete.** It misses, in
-  general terms:
-  - names put together by the shell when it runs the command: from variables,
-    from the output of another command, from brace lists or from escape codes;
-  - several kinds of `${…}` at once, or one inside another;
-  - quoting that is too deeply nested to follow;
-  - names that are not in the command at all: an alias, a wrapper or a script.
+  and with `${…}` either dropped or replaced by its default word (#279). That
+  list is closed: a new disguise is not answered with another reading.
+- `bridge/command-programs.js` parses the command as Bash (the `unbash` package,
+  nothing is run) and looks at every program in it, wherever it stands: loops,
+  `$(…)`, the text of `sh -c`, the program behind `sudo` or `xargs` (#283). A name
+  that comes from plain text in the same command is filled in, and the rules above
+  read the result too. Of `"$dir"/name` the last part counts; without the quotes it
+  could split into other words. **A program whose name cannot be read needs a click**, also
+  in YOLO, without "always", and is logged as `kind: "unread"`. So do `eval`,
+  text given to a shell, `source` of anything but a file, text that Bash
+  evaluates later, a wrapper's unknown option, a syntax error, a command over
+  16 KB or nested over 8 deep, and any syntax the module does not know. In doubt
+  the answer is a click.
+  What is still missed is this list, and nothing else. `missed` in
+  `bridge/testing/command-cases.js` has a test for the entries a command can show:
+  1. what a script does, or a command or code handed to another program
+     (`python3 -c`, `ssh`, a launcher the module does not know), and text that
+     only arrives while the command runs and that Bash then evaluates;
+  2. names that mean something else on this machine: an alias, a function of your
+     shell, a program earlier in `PATH`;
+  3. file names put together while the command runs, for the WhatsApp rule and
+     Nixi's settings rule (`cat "$(…)"`);
+  4. commands the agent's own rules let through without asking Nixi.
 
-  Such a command gets the ordinary card at Mechanic, and in YOLO it runs without
+  A missed command gets the ordinary card at Mechanic, and in YOLO it runs without
   one. Guide cancels every request, whatever the command says. Claude's own ask
   rules match before the bridge sees a command, and have limits of their own.
-- Known limits: `$H agent prompt` with `H` set earlier has no "herdr" text and
-  is not caught. In YOLO, a non-herdr command injected through a session
+- Known limits: in YOLO, a non-herdr command injected through a session
   summary still runs on its own. A send to a session whose own agent runs with
   bypass permissions then acts under that agent's mode. `herdr agent list`
   exposes no herdr session name, so the companion always uses the default
