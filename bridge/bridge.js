@@ -57,8 +57,8 @@ const omarchyAgent = startupValue(() => {
   const pin = resolveOmarchyAgent();
   return pin && { command: process.execPath, args: [fileURLToPath(new URL("./omarchy-mcp.js", import.meta.url))], path: pin.path };
 });
-// The agent runs in nixi's config directory when it exists: Codex and OpenCode
-// read the tutor brief (AGENTS.md) there, and Claude is handed it (claudeBrief).
+// The agent runs in nixi's config directory when it exists: Codex reads the tutor
+// brief (AGENTS.md) there; Claude and OpenCode are handed it (claudeBrief, opencodeBrief).
 // Without it, HOME, as upstream did.
 const nixiConfigDir = join(process.env.HOME || "", ".config", "nixi");
 const cwd = process.env.NIXI_CWD
@@ -496,8 +496,9 @@ else if (agentName === "claude")
   childEnvironment.CLAUDE_CODE_EXECUTABLE = startupValue(() => resolveExecutable(agentName));
 // Replaces any value from the environment: Nixi's permission rules are what
 // make Guide safe with OpenCode, so the user's env must not be able to weaken them.
+let noBrief = "";                // said by start(): emit() does not work this early
 if (agentName === "opencode") {
-  childEnvironment.OPENCODE_CONFIG_CONTENT = JSON.stringify(opencodePermissions(askBeforeReading));
+  childEnvironment.OPENCODE_CONFIG_CONTENT = JSON.stringify({ ...opencodePermissions(askBeforeReading), ...opencodeBrief() });
   // ...and the cwd must not be able to weaken them either (#63). The agent's
   // cwd is ~/.config/nixi, which is unmanaged, so OpenCode was reading a second
   // config layer from a directory the agent can write to. Nixi's rules do not
@@ -1075,6 +1076,15 @@ async function startGrantSocket() {
 // Claude's tutor brief, for a session in nixi's config directory. settingSources ["user"] (#63) also drops the
 // CLAUDE.md there (measured with Claude Code 2.1.358, #275), so it is sent as an appended system prompt. Read from
 // the package, never from the config directory: the agent can write there.
+// OPENCODE_DISABLE_PROJECT_CONFIG also drops the AGENTS.md in the cwd (#284).
+function opencodeBrief() {
+  if (resolve(cwd) !== resolve(nixiConfigDir)) return {};
+  const path = fileURLToPath(new URL("../share/CLAUDE.md", import.meta.url));
+  if (existsSync(path)) return { instructions: [path] };
+  noBrief = "Nixi's brief could not be read, so OpenCode starts without it.";
+  return {};
+}
+
 function claudeBrief() {
   if (resolve(cwd) !== resolve(nixiConfigDir)) return {};
   try {
@@ -1087,6 +1097,7 @@ function claudeBrief() {
 
 async function start() {
   if (notWatching) emit({ type: "diagnostic", text: notWatching });
+  if (noBrief) emit({ type: "diagnostic", text: noBrief });
   startBroker();
   settingsApplied = true;
   if (followPending) followAgain();

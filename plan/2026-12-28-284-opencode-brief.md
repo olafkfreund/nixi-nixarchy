@@ -97,9 +97,18 @@ Revert the merge.
 
 ## Deviations
 
-None yet.
+- Step 1: the message about a missing file is kept in `noBrief` and sent by `start()`. Sent where the config is built, it
+  crashed the bridge, because `emit()` does not work that early; the new test caught it.
 
 ## Evidence
+
+- 1: `cd bridge && node --test ./*.test.js` → 797 pass, 0 fail
+- 1 red: `node --test brief.test.js` with the old `bridge.js` → the three tests for a brief at Guide, Mechanic and missing fail
+- 1: `python3 -B tools/test_nixi.py` → all checks passed
+- 1: `nix build .#nixi` → exit 0
+- O1: the marker test with real OpenCode at Guide on the final code → 3 of 3, no tool call and no read request
+- O2: `node --test trust-policy.test.js` → unchanged and passing; `brief.test.js` compares the rules
+- O3: `node --test brief.test.js` → no brief elsewhere; one diagnostic and a session without the file
 
 ## Review triage
 
