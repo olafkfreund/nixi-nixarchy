@@ -18,7 +18,7 @@ import { blockMarkdown, prepareMediaDir } from "./media.js";
 import { createChartFilter } from "./chart.js";
 import { SETTINGS_CAP, readLocalSettings, readLocalSettingsSync, resolveDesktopAgents, resolveTrust, trustPolicy, trustModes, claudePermissions, opencodePermissions, isSecretPath, touchesSecret, isWhatsappRead } from "./trust-policy.js";
 import { leanOptions } from "./lean.js";
-import { isClickOnly, isGogSend, isWhatsapp, herdrWriteDetail, gogSendDetail, isOmarchyAgent, omarchyScreenVerb, omarchyVerb } from "./send-policy.js";
+import { isClickOnly, isUnread, isGogSend, isWhatsapp, herdrWriteDetail, gogSendDetail, isOmarchyAgent, omarchyScreenVerb, omarchyVerb } from "./send-policy.js";
 import { desktopAgentOf, desktopStepOf } from "./desktop-tool.js";
 import { admitDecision, createBroker, grantCard, serveBroker } from "./grant-broker.js";
 import { createRunner, launcherEnv } from "./omarchy-runner.js";
@@ -806,7 +806,8 @@ const client = {
         emit({ type: "status", text: "Read refused: WhatsApp data" });
         return guarded(params.toolCall, choose(options, "reject_once"), options, reqTurn);
       }
-      if (agentName === "opencode" && params.toolCall?.kind === "read") {
+      // A request with a command in it is not a read, whatever it calls itself (#283).
+      if (agentName === "opencode" && params.toolCall?.kind === "read" && params.toolCall.rawInput?.command === undefined) {
         try {
           const path = resolve(cwd, params.toolCall.locations?.[0]?.path ?? params.toolCall.rawInput?.path);
           if (isSecretPath(await realpath(path))) {
@@ -1306,7 +1307,7 @@ function auditSend(toolCall, picked) {
   const gog = !omarchy && isGogSend(toolCall);
   const detail = omarchy ? { kind: "omarchy", verb: omarchyVerb(toolCall) } : whatsapp ? { kind: "whatsapp" }
     : gog ? gogSendDetail(toolCall) : (herdrWriteDetail(toolCall)
-    || { pane: "", text: String(Array.isArray(command) ? command.join(" ") : (command ?? "")) });
+    || { ...(isUnread(toolCall) ? { kind: "unread" } : { pane: "" }), text: String(Array.isArray(command) ? command.join(" ") : (command ?? "")) });
   try {
     const path = join(learnedDir, "sends.log");
     mkdirSync(learnedDir, { recursive: true });

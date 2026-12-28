@@ -142,6 +142,9 @@ None yet.
 
 - 1: `nix build .#nixi` → exit 0, `unbash` in the built package's `bridge/node_modules`
 - 2: `node --test bridge/command-programs.test.js` → 9 of 9 pass; slowest hostile input 0.5 s
+- 2 red: `node -e isClickOnly` of master's `send-policy.js` over the table → a click for 0 of 149 computed and 0 of 10 resolved commands
+- 3: `node --test bridge/send-policy.test.js bridge/unread-bridge.test.js` → 40 of 40 pass
+- 3 red: `node --test unread-bridge.test.js` with master's `send-policy.js` and `bridge.js` → YOLO card, remembered "always" and OpenCode read tests fail
 
 ## Review triage
 

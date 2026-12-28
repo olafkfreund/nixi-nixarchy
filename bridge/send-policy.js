@@ -1,11 +1,19 @@
+import { readCommand } from "./command-programs.js";
+
 // A herdr write is a command that types into another agent's session (#95).
 // The bridge forces a card for it in every mode, so detection must not miss one.
 // Fail-safe, not a parser: ANY command that mentions herdr (or its socket) counts, in any of the shared readings():
 // quotes and backslashes removed (`her""dr`, `h\erdr`), and ${…} resolved either way (`her${X}dr`, `her${U:-d}r`) (#279).
 // See spellings() for what the readings do not cover.
 // A false positive is an extra card, never a hidden write.
-// Known residual: `$H agent prompt` with H set earlier has no "herdr" text.
 const MENTIONS_HERDR = /herdr/i;
+
+// The command with every value filled in that can be read, a text per command in it (#283). Made from the command as it
+// came, so a list of words is not joined first. Always the last readings: refusable() counts the ones before them.
+function filled(toolCall) {
+  const { text } = readCommand(toolCall.rawInput.command);
+  return text ? text.split("\n") : [];
+}
 
 export function isHerdrWrite(toolCall) {
   return readings(toolCall).some((text) => MENTIONS_HERDR.test(text));
@@ -69,9 +77,8 @@ function unquoted(command) {
 // What every rule reads besides the command itself (#279): ${…} as its default word and ${…} dropped, each over the
 // plain quote removal and over unquoted(), and the plain quote removal alone, which stays because it cannot get out of
 // step with the quotes. `: '${'; her${X}dr` and `her${X:+'}'}dr` are only read through unquoted().
-// This is not a shell parser, and a determined spelling still gets past it: a name built by other expansions (parameters,
-// command substitution, brace expansion, escape codes), by several kinds of ${…} at once or nested, or with quotes that
-// put unquoted() out of step. A rule that must hold against those has to ask for every expansion, not add a reading.
+// This is not a shell parser, and is no longer added to: command-programs.js reads the command as Bash does, filled() adds
+// what that finds, and a program whose name it cannot read needs a click by itself (#283).
 function spellings(command) {
   const plain = command.replace(/\\\n/g, "").replace(/['"\\]/g, ""), literal = unquoted(command);
   return [withDefaults(plain), withoutSubstitutions(plain).replace(/\$/g, ""), plain,
@@ -97,7 +104,7 @@ export function isGogSend(toolCall) {
   // the shell (#219 reviews).
   // Any shell expansion or pattern ($…, `…`, {a,b}, s{e..e}nd, *, ?, [..]) in a gog command can assemble a send word,
   // so it counts (#219 reviews). A false positive costs a card.
-  return spellings(command).some((words) =>
+  return [...spellings(command), ...filled(toolCall)].some((words) =>
     GOG.test(words) && (API.test(words) || /[$`{}*?[]/.test(command) || SEND.test(words.replace(DRAFT_ONLY, ""))));
 }
 
@@ -112,7 +119,7 @@ function isFlux(toolCall) {
   if (Array.isArray(command)) command = command.join(" ");
   if (typeof command !== "string") return false;
   const expands = /[$`\{\}*?[]/.test(command);   // (markers checked on the raw command: cleaning erases them)
-  return commandReadings(command).some((text) => fluxSends(text) || (/\bflux(?:-cli|d)?\b/i.test(text) && expands));
+  return [...commandReadings(command), ...filled(toolCall)].some((text) => fluxSends(text) || (/\bflux(?:-cli|d)?\b/i.test(text) && expands));
 }
 
 // Twin of app/server.py _is_phone_act in nixoarchy-snowflake.
@@ -127,7 +134,7 @@ export function isPhoneAct(toolCall) {
   let command = toolCall?.rawInput?.command;
   if (Array.isArray(command)) command = command.join(" ");
   if (typeof command !== "string") return false;
-  if (!commandReadings(command).some((text) => PHONE.test(text)) && !(PHONE_OMARCHY.test(command) && (/\bphone\b/.test(command) || PHONE_EXPAND.test(command)))) return false;
+  if (![...commandReadings(command), ...filled(toolCall)].some((text) => PHONE.test(text)) && !(PHONE_OMARCHY.test(command) && (/\bphone\b/.test(command) || PHONE_EXPAND.test(command)))) return false;
   if (/[$`{}*?\[;|&<>\r\n]/.test(command)) return true;
   const match = /^[ \t]*(?:[\w./+-]*\/)?(?:omarchy[ \t]+phone[ \t]+|omarchy-phone[ \t]+|omarchy-phone-(?=[a-z]))([^ \t](?:.*\S)?)[ \t]*$/.exec(command);   // upstream ships one omarchy-phone-<verb> per verb
   if (!match) return true;
@@ -155,7 +162,7 @@ export function isWhatsapp(toolCall) {
   let command = toolCall?.rawInput?.command;
   if (Array.isArray(command)) command = command.join(" ");
   if (typeof command !== "string") return false;
-  return [command, ...spellings(command)]
+  return [command, ...spellings(command), ...filled(toolCall)]
     .some((text) => WHATSAPP.test(text) || (WA_EXPAND.test(command) && WA_HINT.test(text)));
 }
 
@@ -165,7 +172,7 @@ function readings(toolCall) {
   let command = toolCall?.rawInput?.command;
   if (Array.isArray(command)) command = command.join(" ");
   if (typeof command !== "string") return [];
-  return [command, ...spellings(command)].map((text) => text.replace(/\s+/g, " "));
+  return [command, ...spellings(command), ...filled(toolCall)].map((text) => text.replace(/\s+/g, " "));
 }
 // Any spelling that may name a launcher (review F2): `omarchy agent <anything>`, `omarchy-agent-…`, the Python module,
 // or a bare `omarchy` whose first argument is computed (`omarchy $(echo agent) computer`).
@@ -226,8 +233,14 @@ export const omarchyScreenVerb = (toolCall) => isOmarchyAgent(toolCall) && readi
 
 export const isNixiSettings = (toolCall) => readings(toolCall).some((text) => NIXI_SETTINGS.test(text));
 
-export const isClickOnly = (toolCall) => isHerdrWrite(toolCall) || isGogSend(toolCall) || isFlux(toolCall) || isWhatsapp(toolCall)
+const isListed = (toolCall) => isHerdrWrite(toolCall) || isGogSend(toolCall) || isFlux(toolCall) || isWhatsapp(toolCall)
   || readings(toolCall).some((text) => OMARCHY_AGENT.test(text)) || isNixiSettings(toolCall) || isPhoneAct(toolCall);
+// A command none of the rules above knows, and of which it cannot be read which programs it runs (#283).
+export function isUnread(toolCall) {
+  const command = toolCall?.rawInput?.command;
+  return (typeof command === "string" || Array.isArray(command)) && !isListed(toolCall) && readCommand(command).unread.length > 0;
+}
+export const isClickOnly = (toolCall) => isListed(toolCall) || isUnread(toolCall);
 
 const GOG_COMMANDS = [
   "chat messages create", "chat messages post", "chat messages send", "gmail drafts post",

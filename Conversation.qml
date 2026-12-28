@@ -2159,7 +2159,7 @@ Item {
             width: parent.width
             visible: prompt.text.length > 0 || root.pendingPermission.confirm === "click"
             text: root.pendingPermission.confirm === "click"
-              ? "Click yes or no: a send can't be answered by a key"
+              ? "Click yes or no: this can't be answered by a key"
               : "Clear the message box to answer with Y or N"
             color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.5)
             font.family: Style.font.family
