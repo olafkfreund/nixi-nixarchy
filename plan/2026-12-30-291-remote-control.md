@@ -61,8 +61,9 @@ Decisions from the approved spec:
    Skills: none
 3. Live checks with `bridge.js` and `NIXI_AGENT=claude`, on one machine, with the same Claude and adapter versions and
    the person's Claude setting on. No code changes; the results go under Evidence → verify by the results there
-   - Every run starts in a throwaway Guide session: `XDG_CONFIG_HOME` points at a new empty folder, so neither the
-     person's trust level nor YOLO is read, and nothing is written to their settings. `ready` must say `trust: guide`
+   - Every run starts in a throwaway Guide session: `HOME` points at a new folder that holds only links to the person's
+     `.claude` and `.claude.json`. Claude is signed in and sees the Remote Control setting, but Nixi finds no trust
+     level or YOLO there. Tried once with 0.12.0: it started at Guide and connected. `ready` must say `trust: guide`
      and `permissionMode: permission`. If it says anything else, close the run at once.
    - Every run ends with `{"type":"close"}`, also after a failure or a timeout. Wait until the bridge has exited before
      recording anything or opening an issue.
@@ -77,7 +78,8 @@ Decisions from the approved spec:
      silence is inconclusive. This is information for the owner, not a condition for the merge. If it connects, close
      the run first and then open a follow-up issue.
    Deps: 1
-   Traps: do not write session links or ids into the plan, an issue or the PR.
+   Traps: do not write session links or ids into the plan, an issue or the PR. `XDG_CONFIG_HOME` does not move Nixi's
+   settings; the bridge looks in `HOME`. Remove the links before removing the folder.
    Skills: none
 
 ## Post-merge
