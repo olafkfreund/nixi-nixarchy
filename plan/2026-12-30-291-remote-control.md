@@ -57,8 +57,8 @@ Risks:
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 a Nixi conversation does not connect to Remote Control | the bridge started with the user's setting on: no connection and no `text` event before a question | pre-merge |
-| O2 text with no open question leaves the status alone | the card test, and a new card on a real desktop | pre-merge |
+| O1 a Nixi conversation does not connect to Remote Control | the live comparison under Tests: the unpatched bridge connects, the patched one does not | pre-merge |
+| O2 text with no open question leaves the status alone | the card test runs the real `text` branch with `waiting` off and on | pre-merge |
 | O3 both have a regression test | each test fails without its fix | pre-merge |
 
 ## Steps
@@ -70,7 +70,9 @@ Risks:
    Traps: `settings` appears once in `options`; a second key would be overwritten silently.
    Skills: none
 2. `Conversation.qml`, the `text` branch in `handleAgentLine`: set the status only `if (waiting)`.
-   `bridge/settings-model.test.js`: check that branch → verify by `cd bridge && node --test settings-model.test.js`
+   `bridge/settings-model.test.js`: cut the real `text` branch out of the file and run it with stand-ins. With `waiting`
+   false an existing status stays exactly as it was; with `waiting` true the chunk reaches `appendReply` and the status
+   is "Replying…" → verify by `cd bridge && node --test settings-model.test.js`
    Deps: none
    Traps: a steered reply arrives while `waiting` is already true and must keep showing "Replying…".
    Skills: none
@@ -79,8 +81,11 @@ Risks:
 
 - `cd bridge && npm ci && node --test ./*.test.js` and `python3 tools/test_nixi.py`: all pass.
 - Each new assertion fails once with its fix removed.
-- Live: start `bridge.js` with `NIXI_AGENT=claude` and the user's setting on, and send nothing. Expected: `ready`, no
-  `bridge_state` connection and no `text` event.
+- Live comparison, same machine, same Claude and adapter versions, the user's setting on, about 15 seconds each, nothing
+  sent. `bridge.js` with `NIXI_AGENT=claude`:
+  1. From `master`: the adapter's diagnostics must report `bridge_state` with `connected`, and the announcement must
+     arrive as a `text` event. If they do not, the comparison is inconclusive and proves nothing.
+  2. From this branch: `ready` arrives, and neither of the two does.
 
 ## Rollback
 
@@ -97,3 +102,8 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- codex-plan r1: 3 findings
+- codex-plan r1 F1 [blocker] the live check could pass with a broken fix, because it had no baseline => fixed (Tests)
+- codex-plan r1 F2 [blocker] step 1 changes remote access, so its tier could be `heavy` => OPEN, the owner decides before approval
+- codex-plan r1 F3 the check for O2 did not send text to a card => fixed (step 2)
