@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.olafkfreund.nixi",
   "name": "Nixi",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "author": "Olaf K. Freund (overlay by Clickety Clacks, omarchy-ask)",
   "license": "MIT",
   "description": "Your nixarchy guide: ask anything about this machine, grounded in the local nixarchy manual.",
