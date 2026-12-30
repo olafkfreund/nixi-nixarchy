@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 291
 spec: spec/2026-12-30-291-remote-control.md
 tiers:
