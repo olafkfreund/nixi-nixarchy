@@ -59,3 +59,16 @@ test("Conversation.qml drops the waiting cards on any trust ack that says Guide,
   const branch = qml.slice(qml.indexOf('if (of === "trust") {'));
   assert.match(branch.slice(0, branch.indexOf("if (event.ok)")), /if \(trust === "guide"\) clearPermissions\(\)/);
 });
+
+test("Conversation.qml says Replying only while a question is open, and always hands the text on (#291)", () => {
+  const qml = readFileSync(new URL("../Conversation.qml", import.meta.url), "utf8");
+  const branch = /\} else if \(event\.type === "text"\) \{\n([\s\S]*?)\n +\} else if \(event\.type === "done"\)/.exec(qml);
+  assert.ok(branch, "the text branch was not found");
+  const receive = new Function("event", "waiting", "statusText", "appendReply", `${branch[1]}\nreturn statusText;`);
+  for (const [waiting, before, after] of [[false, "", ""], [false, "Session lost", "Session lost"], [true, "Thinking…", "Replying…"]]) {
+    const replies = [];
+    const status = receive({ type: "text", text: "hi", messageId: "m1" }, waiting, before, (...args) => replies.push(args));
+    assert.equal(status, after);
+    assert.deepEqual(replies, [["hi", "m1"]]);
+  }
+});

@@ -1029,7 +1029,7 @@ Item {
         sendQueuedPrompt()
       } else if (event.type === "text") {
         appendReply(String(event.text || ""), String(event.messageId || ""))
-        statusText = "Replying…"
+        if (waiting) statusText = "Replying…"   // #291: text can arrive before any question
       } else if (event.type === "done") {
         waiting = false
         settleAck("steer")

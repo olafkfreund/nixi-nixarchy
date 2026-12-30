@@ -25,6 +25,8 @@ for (const [name, env, trust] of [
     const { meta, events } = await run({ configDir: true, env, settings: { trust } });
     assert.deepEqual(meta.systemPrompt, { append: brief });
     assert.deepEqual(meta.claudeCode.options.settingSources, ["user"], "the brief must not reopen #63");
+    // #291: the person's "Remote Control at startup" must not reach a Nixi session.
+    assert.equal(meta.claudeCode.options.settings.remoteControlAtStartup, false);
     assert.equal(aboutBrief(events).length, 0);
   });
 }
