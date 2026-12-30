@@ -108,12 +108,14 @@ None yet.
 - 1 red: `node --test brief.test.js` → without the setting, the Mechanic, Guide and Light mode tests fail
 - 2: 21d3f6a
 - 2 red: `node --test settings-model.test.js` → without the condition, 'Replying…' !== ''
-- 3: `bridge.js at 638279c (master), adapter 0.120.1, Guide, nothing sent` → ready after 2.7 s, connected 0.7 s later, 1 text event, alive to the end
-- 3: `bridge.js with steps 1 and 2, same adapter, Guide, nothing sent` → ready after 2.9 s, no connection and no text event in 15 s, alive to the end
+- 3: `bridge.js at 638279c (master), adapter 0.120.1, Claude Code 2.1.358, Guide, nothing sent` → ready after 3.7 s, connected 0.8 s later, 1 text event, alive to the end
+- 3: `bridge.js at ae620ac (this branch), same versions, at the same time, Guide, nothing sent` → ready after 3.7 s, no connection and no text event in 15 s, alive to the end
 - 3: `/remote-control sent once on this branch, Guide` → it connected; run closed, follow-up issue #292
 - O1: `the two comparison runs above` → master connects, this branch does not
 - O2: `node --test settings-model.test.js` → status unchanged with no open question, text handed on in every case
 - O3: `the red runs above` → each test fails without its fix
+- O3: `node --test ./*.test.js` → all pass; `mode-guard` and `signin` ran on their own, because a time limit of the first run cut them off
+- O3: `python3 tools/test_nixi.py` → all checks passed
 
 ## Review triage
 
@@ -122,3 +124,5 @@ None yet.
 - codex-plan r1 F2 the comparison could pass when the changed bridge stops early => fixed (step 3)
 - codex-plan r1 F3 the `/remote-control` check had no inconclusive result, and the release note promised too much => fixed (step 3, Post-merge)
 - codex-plan r1 F4 the O2 test missed that the text is always handed on => fixed (step 2)
+- codex-diff r1: 1 finding
+- codex-diff r1 F1 the comparison did not name the branch commit and the Claude Code version => fixed (Evidence, step 3: repeated on the committed code)
