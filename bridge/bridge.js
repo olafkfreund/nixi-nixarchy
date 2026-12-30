@@ -1156,6 +1156,7 @@ async function start() {
         // Light mode (snowflake#175): only removes tools; strict at this session's own Guide.
         ...leanOptions(process.env, agentName, effectiveTrust()),
         settings: {
+          remoteControlAtStartup: false,   // #291: the person's own setting must not open a Nixi session to other devices
           ...(model ? { model, availableModels: [model] } : {}),
           permissions: claudePermissions(askBeforeReading, trust, enabledAtStart),
         },
