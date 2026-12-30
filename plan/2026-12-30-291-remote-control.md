@@ -103,6 +103,18 @@ None yet.
 
 ## Evidence
 
+- 1: b3a5647
+- 1: `node --test brief.test.js settings-model.test.js` → 19 pass, 0 fail
+- 1 red: `node --test brief.test.js` → without the setting, the Mechanic, Guide and Light mode tests fail
+- 2: 21d3f6a
+- 2 red: `node --test settings-model.test.js` → without the condition, 'Replying…' !== ''
+- 3: `bridge.js at 638279c (master), adapter 0.120.1, Guide, nothing sent` → ready after 2.7 s, connected 0.7 s later, 1 text event, alive to the end
+- 3: `bridge.js with steps 1 and 2, same adapter, Guide, nothing sent` → ready after 2.9 s, no connection and no text event in 15 s, alive to the end
+- 3: `/remote-control sent once on this branch, Guide` → it connected; run closed, follow-up issue #292
+- O1: `the two comparison runs above` → master connects, this branch does not
+- O2: `node --test settings-model.test.js` → status unchanged with no open question, text handed on in every case
+- O3: `the red runs above` → each test fails without its fix
+
 ## Review triage
 
 - codex-plan r1: 4 findings
