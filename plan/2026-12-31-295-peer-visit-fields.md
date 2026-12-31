@@ -71,8 +71,14 @@ None yet.
 
 ## Evidence
 
-None yet.
+- 1: e9eecd5
+- 1 red: `nix build .#checks.x86_64-linux.hm-companion-peers` → error: the option `peers.*.visitKeyFile` does not exist
+- 1: `nix build .#checks.x86_64-linux.hm-companion-peers` → exit 0
+- O1: `nix build .#checks.x86_64-linux.hm-companion-peers` → exit 0; only the peer with a key has the two fields
+- O2: `nix build .#checks.x86_64-linux.hm-companion-peers` → exit 0; a key path in the store does not evaluate
+- O1: `nix flake check -L` → exit 0
 
 ## Review triage
 
-None yet.
+- codex-diff r1: 1 finding
+- codex-diff r1 F1 `visitPort = 0` is accepted here and refused by the companion => rejected: `types.port` is what NixOS uses for ports, the `port` option beside it is the same, and no door can listen on port 0
