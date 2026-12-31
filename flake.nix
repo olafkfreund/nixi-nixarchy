@@ -264,12 +264,21 @@
             empty = eval { };                                       # the default: no peers
             inStore = eval { inherit peers; peerTokenFile = "/nix/store/42psygl9aaaaaaaaaaaaaaaaaaaaaaaa-tok"; };
             json = ok.xdg.configFile."nixi-companion/peers.json".text;
+            visitPeers = key: [ (builtins.head peers) ((builtins.elemAt peers 1) // { visitKeyFile = key; }) ];
+            visits = eval { peers = visitPeers "/run/agenix/visit"; peerTokenFile = "/run/agenix/tok"; };
+            visitInStore = eval { peers = visitPeers "/nix/store/42psygl9aaaaaaaaaaaaaaaaaaaaaaaa-key"; peerTokenFile = "/run/agenix/tok"; };
           in
           assert builtins.fromJSON json == {
             peers = [ ((builtins.head peers) // { port = 9188; }) (builtins.elemAt peers 1) ];
             token_file = "/run/agenix/tok";
           };
           assert builtins.all (a: a.assertion) ok.assertions;
+          # only the peer with a key can be visited
+          assert (builtins.fromJSON visits.xdg.configFile."nixi-companion/peers.json".text).peers == [
+            ((builtins.head peers) // { port = 9188; })
+            ((builtins.elemAt peers 1) // { visit_port = 9189; visit_key_file = "/run/agenix/visit"; })
+          ];
+          assert !(builtins.tryEval (builtins.deepSeq visitInStore.xdg.configFile."nixi-companion/peers.json".text true)).success;
           # peers without a token file must fail, and for that reason
           assert builtins.any (a: !a.assertion && pkgs.lib.hasInfix "peerTokenFile" a.message) bad.assertions;
           # no peers (every user's default): no peer assertion, no peers.json
