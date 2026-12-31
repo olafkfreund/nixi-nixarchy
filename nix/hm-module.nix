@@ -232,6 +232,17 @@ in
               default = 9188;
               description = "The peer's `nixi-status` port.";
             };
+            visitKeyFile = lib.mkOption {
+              type = lib.types.nullOr (lib.types.pathWith { inStore = false; absolute = true; });  # a store path is world-readable
+              default = null;
+              example = "/run/agenix/nixi-visit-key";
+              description = "File holding the key this machine and the peer share for visits. When set, you can ask the peer's own Nixi. Only the path is written to `peers.json`; never a store path.";
+            };
+            visitPort = lib.mkOption {
+              type = lib.types.port;
+              default = 9189;
+              description = "The peer's `nixi-visit` port; used only with `visitKeyFile`.";
+            };
           };
         });
         default = [ ];
@@ -504,7 +515,12 @@ in
       };
       xdg.configFile."nixi-companion/peers.json" = lib.mkIf (cfg.companion.peers != [ ]) {
         text = builtins.toJSON {
-          peers = map (p: { inherit (p) name address port; }) cfg.companion.peers;
+          peers = map
+            (p: { inherit (p) name address port; } // lib.optionalAttrs (p.visitKeyFile != null) {
+              visit_port = p.visitPort;
+              visit_key_file = toString p.visitKeyFile;
+            })
+            cfg.companion.peers;
           token_file = toString cfg.companion.peerTokenFile;
         };
       };
