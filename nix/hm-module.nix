@@ -243,6 +243,12 @@ in
               default = 9189;
               description = "The peer's `nixi-visit` port; used only with `visitKeyFile`.";
             };
+            commandKeyFile = lib.mkOption {
+              type = lib.types.nullOr (lib.types.pathWith { inStore = false; absolute = true; });
+              default = null;
+              example = "/run/agenix/nixi-command-key";
+              description = "File holding a second key, for asking the peer's Nixi to do one of its fixed commands. Needs `visitKeyFile`, and must be another file. What may be run is set on the peer, in `services.nixi-visit.callers.*.commands`. Only the path is written; never a store path.";
+            };
           };
         });
         default = [ ];
@@ -512,6 +518,9 @@ in
         }] ++ lib.optional (cfg.companion.peers != [ ] && cfg.companion.peerTokenFile == null) {
         assertion = false;
         message = "services.nixi.companion.peerTokenFile must be set when services.nixi.companion.peers is not empty.";
+      } ++ lib.optional (lib.any (p: p.commandKeyFile != null && (p.visitKeyFile == null || toString p.commandKeyFile == toString p.visitKeyFile)) cfg.companion.peers) {
+        assertion = false;
+        message = "services.nixi.companion.peers.*.commandKeyFile needs a visitKeyFile, and must be another file.";
       };
       xdg.configFile."nixi-companion/peers.json" = lib.mkIf (cfg.companion.peers != [ ]) {
         text = builtins.toJSON {
@@ -519,6 +528,8 @@ in
             (p: { inherit (p) name address port; } // lib.optionalAttrs (p.visitKeyFile != null) {
               visit_port = p.visitPort;
               visit_key_file = toString p.visitKeyFile;
+            } // lib.optionalAttrs (p.commandKeyFile != null) {
+              command_key_file = toString p.commandKeyFile;
             })
             cfg.companion.peers;
           token_file = toString cfg.companion.peerTokenFile;

@@ -65,4 +65,9 @@ None yet.
 
 ## Evidence
 
+- 1: `nix build .#checks.x86_64-linux.hm-companion-peers` → builds
+- 1 red: `nix build .#checks.x86_64-linux.hm-companion-peers` with the check extended first → error: the option `peers.*.commandKeyFile` does not exist
+- O1: `nix build .#checks.x86_64-linux.hm-companion-peers` → builds
+- O2: `nix build .#checks.x86_64-linux.hm-companion-peers` → builds
+
 ## Review triage

@@ -266,6 +266,11 @@
             json = ok.xdg.configFile."nixi-companion/peers.json".text;
             visitPeers = key: [ (builtins.head peers) ((builtins.elemAt peers 1) // { visitKeyFile = key; }) ];
             visits = eval { peers = visitPeers "/run/agenix/visit"; peerTokenFile = "/run/agenix/tok"; };
+            command = keys: eval { peers = [ (builtins.head peers) ((builtins.elemAt peers 1) // keys) ]; peerTokenFile = "/run/agenix/tok"; };
+            commands = command { visitKeyFile = "/run/agenix/visit"; commandKeyFile = "/run/agenix/command"; };
+            commandOnly = command { commandKeyFile = "/run/agenix/command"; };
+            commandSame = command { visitKeyFile = "/run/agenix/visit"; commandKeyFile = "/run/agenix/visit"; };
+            commandInStore = command { visitKeyFile = "/run/agenix/visit"; commandKeyFile = "/nix/store/42psygl9aaaaaaaaaaaaaaaaaaaaaaaa-key"; };
             visitInStore = eval { peers = visitPeers "/nix/store/42psygl9aaaaaaaaaaaaaaaaaaaaaaaa-key"; peerTokenFile = "/run/agenix/tok"; };
           in
           assert builtins.fromJSON json == {
@@ -279,6 +284,13 @@
             ((builtins.elemAt peers 1) // { visit_port = 9189; visit_key_file = "/run/agenix/visit"; })
           ];
           assert !(builtins.tryEval (builtins.deepSeq visitInStore.xdg.configFile."nixi-companion/peers.json".text true)).success;
+          # ... and asked to do something only with a second key
+          assert builtins.elemAt (builtins.fromJSON commands.xdg.configFile."nixi-companion/peers.json".text).peers 1
+            == (builtins.elemAt peers 1) // { visit_port = 9189; visit_key_file = "/run/agenix/visit"; command_key_file = "/run/agenix/command"; };
+          assert builtins.all (a: a.assertion) commands.assertions;
+          assert !(builtins.all (a: a.assertion) commandOnly.assertions);
+          assert !(builtins.all (a: a.assertion) commandSame.assertions);
+          assert !(builtins.tryEval (builtins.deepSeq commandInStore.xdg.configFile."nixi-companion/peers.json".text true)).success;
           # peers without a token file must fail, and for that reason
           assert builtins.any (a: !a.assertion && pkgs.lib.hasInfix "peerTokenFile" a.message) bad.assertions;
           # no peers (every user's default): no peer assertion, no peers.json
