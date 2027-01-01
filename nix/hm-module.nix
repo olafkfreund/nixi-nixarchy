@@ -518,7 +518,7 @@ in
         }] ++ lib.optional (cfg.companion.peers != [ ] && cfg.companion.peerTokenFile == null) {
         assertion = false;
         message = "services.nixi.companion.peerTokenFile must be set when services.nixi.companion.peers is not empty.";
-      } ++ lib.optional (lib.any (p: p.commandKeyFile != null && (p.visitKeyFile == null || toString p.commandKeyFile == toString p.visitKeyFile)) cfg.companion.peers) {
+      } ++ lib.optional (lib.any (p: p.commandKeyFile != null && (p.visitKeyFile == null || /. + p.commandKeyFile == /. + p.visitKeyFile)) cfg.companion.peers) {
         assertion = false;
         message = "services.nixi.companion.peers.*.commandKeyFile needs a visitKeyFile, and must be another file.";
       };

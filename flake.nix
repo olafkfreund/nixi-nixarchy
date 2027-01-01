@@ -269,7 +269,7 @@
             command = keys: eval { peers = [ (builtins.head peers) ((builtins.elemAt peers 1) // keys) ]; peerTokenFile = "/run/agenix/tok"; };
             commands = command { visitKeyFile = "/run/agenix/visit"; commandKeyFile = "/run/agenix/command"; };
             commandOnly = command { commandKeyFile = "/run/agenix/command"; };
-            commandSame = command { visitKeyFile = "/run/agenix/visit"; commandKeyFile = "/run/agenix/visit"; };
+            commandSame = command { visitKeyFile = "/run/agenix/visit"; commandKeyFile = "/run/agenix//visit"; };
             commandInStore = command { visitKeyFile = "/run/agenix/visit"; commandKeyFile = "/nix/store/42psygl9aaaaaaaaaaaaaaaaaaaaaaaa-key"; };
             visitInStore = eval { peers = visitPeers "/nix/store/42psygl9aaaaaaaaaaaaaaaaaaaaaaaa-key"; peerTokenFile = "/run/agenix/tok"; };
           in
@@ -285,8 +285,10 @@
           ];
           assert !(builtins.tryEval (builtins.deepSeq visitInStore.xdg.configFile."nixi-companion/peers.json".text true)).success;
           # ... and asked to do something only with a second key
-          assert builtins.elemAt (builtins.fromJSON commands.xdg.configFile."nixi-companion/peers.json".text).peers 1
-            == (builtins.elemAt peers 1) // { visit_port = 9189; visit_key_file = "/run/agenix/visit"; command_key_file = "/run/agenix/command"; };
+          assert (builtins.fromJSON commands.xdg.configFile."nixi-companion/peers.json".text).peers == [
+            ((builtins.head peers) // { port = 9188; })
+            ((builtins.elemAt peers 1) // { visit_port = 9189; visit_key_file = "/run/agenix/visit"; command_key_file = "/run/agenix/command"; })
+          ];
           assert builtins.all (a: a.assertion) commands.assertions;
           assert !(builtins.all (a: a.assertion) commandOnly.assertions);
           assert !(builtins.all (a: a.assertion) commandSame.assertions);

@@ -71,3 +71,6 @@ None yet.
 - O2: `nix build .#checks.x86_64-linux.hm-companion-peers` → builds
 
 ## Review triage
+- codex-diff r1: 2 findings
+- codex-diff r1 F1 two spellings of one path pass as two files => fixed (paths are compared, tested)
+- codex-diff r1 F2 the check looks at one peer only => fixed (the whole list is compared)
