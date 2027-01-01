@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 297
 tiers:
   1: "light — one option, its output and one assertion, with the existing flake check extended first; two files, about 25 lines"
